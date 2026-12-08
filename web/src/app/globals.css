@@ -225,7 +225,12 @@ body {
   padding: 0 17px;
   border-radius: 999px;
   font-size: 12px;
+  cursor: pointer;
+  font-family: inherit;
 }
+
+.header-demo:disabled { cursor: wait; opacity: .72; }
+.header-demo-error { position: absolute; top: calc(100% + 8px); right: 0; max-width: 260px; padding: 8px 10px; border: 1px solid #f4d2cf; border-radius: 8px; background: var(--status-danger-bg); box-shadow: var(--shadow-card); color: #b42318; font-size: 9px; }
 
 .button-large {
   min-height: 52px;

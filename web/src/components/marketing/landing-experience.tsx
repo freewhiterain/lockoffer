@@ -1,7 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import React, { useEffect, useState } from "react";
+
+import { apiRequest } from "@/lib/api";
+import { saveAuthSession, type AuthSession } from "@/lib/auth";
 
 const sourceOptions = [
   { label: "真实面试 1.0", reliability: 1, kind: "interview" },
@@ -111,7 +115,10 @@ function CompassMark({ inverse = false }: { inverse?: boolean }) {
 }
 
 function SiteHeader() {
+  const router = useRouter();
   const [compact, setCompact] = useState(false);
+  const [demoBusy, setDemoBusy] = useState(false);
+  const [demoError, setDemoError] = useState("");
 
   useEffect(() => {
     const update = () => setCompact(window.scrollY > 40);
@@ -119,6 +126,20 @@ function SiteHeader() {
     window.addEventListener("scroll", update, { passive: true });
     return () => window.removeEventListener("scroll", update);
   }, []);
+
+  async function enterDemo() {
+    setDemoError("");
+    setDemoBusy(true);
+    try {
+      const session = await apiRequest<AuthSession>("/auth/demo-login", { method: "POST" });
+      saveAuthSession(session);
+      router.replace("/dashboard");
+    } catch (cause) {
+      setDemoError(cause instanceof Error ? cause.message : "暂时无法进入演示空间");
+    } finally {
+      setDemoBusy(false);
+    }
+  }
 
   return (
     <header className={compact ? "site-header is-compact" : "site-header"}>
@@ -136,9 +157,15 @@ function SiteHeader() {
           <Link className="header-login" href="/login">
             登录
           </Link>
-          <Link className="button button-primary header-demo" href="/login?demo=1">
-            一键体验 Demo
-          </Link>
+          <button
+            className="button button-primary header-demo"
+            disabled={demoBusy}
+            onClick={() => void enterDemo()}
+            type="button"
+          >
+            {demoBusy ? "正在进入…" : "一键体验 Demo"}
+          </button>
+          {demoError && <span className="header-demo-error" role="alert">{demoError}</span>}
         </div>
       </div>
     </header>

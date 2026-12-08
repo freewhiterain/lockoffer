@@ -7,7 +7,7 @@ from typing import Annotated, Any
 from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Request, UploadFile
 from sqlalchemy import select
 
 from app.api.v1.auth import CurrentUser, Database
@@ -236,6 +236,7 @@ async def decide_resume_suggestion(
     request: Request,
     user: CurrentUser,
     db: Database,
+    background_tasks: BackgroundTasks,
 ) -> dict[str, Any]:
     resume = await _owned_resume(db, resume_id, user.id, lock=True)
     suggestion = await db.scalar(
@@ -286,7 +287,12 @@ async def decide_resume_suggestion(
             change_summary="采纳 AI 简历建议",
         )
     )
-    await _invalidate_resume_sources(db, resume.id, user.id)
+    await _invalidate_resume_sources(
+        db,
+        resume.id,
+        user.id,
+        background_tasks=background_tasks,
+    )
     await db.commit()
     await db.refresh(resume)
     await db.refresh(suggestion)
@@ -374,6 +380,7 @@ async def add_jd_gap_to_preparation(
     request: Request,
     user: CurrentUser,
     db: Database,
+    background_tasks: BackgroundTasks,
 ) -> dict[str, Any]:
     resume = await _owned_resume(db, resume_id, user.id)
     if body.topic_key not in TOPIC_ALIASES:
@@ -402,7 +409,11 @@ async def add_jd_gap_to_preparation(
             content_text=body.jd_requirement,
         )
         db.add(source)
-        await request_memory_recalculation(db, user.id)
+        await request_memory_recalculation(
+            db,
+            user.id,
+            background_tasks=background_tasks,
+        )
         await db.commit()
         await db.refresh(source)
     return _success(

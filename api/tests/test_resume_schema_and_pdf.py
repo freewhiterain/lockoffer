@@ -235,8 +235,8 @@ async def test_delete_resume_invalidates_memory_source_and_requests_recalculatio
     await db_session.commit()
     calls = []
 
-    async def record_recalculation(db, user_id):
-        calls.append((db, user_id))
+    async def record_recalculation(db, user_id, *, background_tasks):
+        calls.append((db, user_id, background_tasks))
 
     monkeypatch.setattr("app.api.v1.resumes.request_memory_recalculation", record_recalculation)
     response = await client.delete(f"/api/v1/resumes/{created['id']}", headers=headers)
@@ -245,6 +245,7 @@ async def test_delete_resume_invalidates_memory_source_and_requests_recalculatio
     await db_session.refresh(source)
     assert source.is_superseded is True
     assert len(calls) == 1 and calls[0][1] == user.id
+    assert calls[0][2] is not None
 
 
 @pytest.mark.asyncio

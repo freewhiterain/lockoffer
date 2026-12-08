@@ -5,7 +5,7 @@ from typing import Any
 from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import Response
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -90,7 +90,13 @@ async def _validate_job_owner(db: AsyncSession, job_id: UUID | None, user_id: UU
         raise APIError(404, 40401, "关联岗位不存在")
 
 
-async def _invalidate_resume_sources(db: AsyncSession, resume_id: UUID, user_id: UUID) -> None:
+async def _invalidate_resume_sources(
+    db: AsyncSession,
+    resume_id: UUID,
+    user_id: UUID,
+    *,
+    background_tasks: BackgroundTasks,
+) -> None:
     await db.execute(
         update(MemorySource)
         .where(
@@ -101,7 +107,11 @@ async def _invalidate_resume_sources(db: AsyncSession, resume_id: UUID, user_id:
         )
         .values(is_superseded=True)
     )
-    await request_memory_recalculation(db, user_id)
+    await request_memory_recalculation(
+        db,
+        user_id,
+        background_tasks=background_tasks,
+    )
 
 
 @router.get("")
@@ -214,6 +224,7 @@ async def patch_resume(
     request: Request,
     user: CurrentUser,
     db: Database,
+    background_tasks: BackgroundTasks,
 ) -> dict[str, Any]:
     resume = await _owned_resume(db, resume_id, user.id, lock=True)
     changes = body.model_dump(exclude_unset=True)
@@ -242,7 +253,12 @@ async def patch_resume(
         )
     )
     if "content_json" in changes or "target_job_id" in changes:
-        await _invalidate_resume_sources(db, resume.id, user.id)
+        await _invalidate_resume_sources(
+            db,
+            resume.id,
+            user.id,
+            background_tasks=background_tasks,
+        )
     await db.commit()
     await db.refresh(resume)
     return _success(request, _resume_data(resume))
@@ -287,9 +303,15 @@ async def delete_resume(
     request: Request,
     user: CurrentUser,
     db: Database,
+    background_tasks: BackgroundTasks,
 ) -> dict[str, Any]:
     resume = await _owned_resume(db, resume_id, user.id, lock=True)
-    await _invalidate_resume_sources(db, resume.id, user.id)
+    await _invalidate_resume_sources(
+        db,
+        resume.id,
+        user.id,
+        background_tasks=background_tasks,
+    )
     await db.delete(resume)
     await db.commit()
     return _success(request, {"deleted": True})
@@ -320,6 +342,7 @@ async def restore_resume_revision(
     request: Request,
     user: CurrentUser,
     db: Database,
+    background_tasks: BackgroundTasks,
 ) -> dict[str, Any]:
     resume = await _owned_resume(db, resume_id, user.id, lock=True)
     revision = await db.scalar(
@@ -340,7 +363,12 @@ async def restore_resume_revision(
             change_summary=f"恢复至 v{revision.version}",
         )
     )
-    await _invalidate_resume_sources(db, resume.id, user.id)
+    await _invalidate_resume_sources(
+        db,
+        resume.id,
+        user.id,
+        background_tasks=background_tasks,
+    )
     await db.commit()
     await db.refresh(resume)
     return _success(request, _resume_data(resume))

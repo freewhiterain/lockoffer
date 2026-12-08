@@ -69,3 +69,42 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
   }
   return envelope.data;
 }
+
+export async function apiDownload(path: string, accessToken: string, fallbackName: string): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path.startsWith("/") ? path : `/${path}`}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+  } catch {
+    throw new ApiError("无法连接 LockOffer 服务，请稍后重试", { code: 50301, requestId: "", status: 0 });
+  }
+  if (!response.ok) {
+    let envelope: ApiEnvelope<unknown> | null = null;
+    try { envelope = (await response.json()) as ApiEnvelope<unknown>; } catch { /* use generic error */ }
+    throw new ApiError(envelope?.message ?? "PDF 导出失败，请稍后重试", {
+      code: envelope?.code ?? 50001,
+      requestId: envelope?.request_id ?? response.headers.get("X-Request-ID") ?? "",
+      status: response.status,
+    });
+  }
+
+  const blob = await response.blob();
+  if (blob.type !== "application/pdf" || blob.size === 0) {
+    throw new ApiError("服务没有返回有效的 PDF 文件", {
+      code: 50001,
+      requestId: response.headers.get("X-Request-ID") ?? "",
+      status: response.status,
+    });
+  }
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const encodedName = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  const filename = encodedName ? decodeURIComponent(encodedName) : fallbackName;
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = objectUrl;
+  anchor.download = filename;
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}

@@ -12,7 +12,7 @@ from sqlalchemy import select
 from app.api.v1 import jobs as jobs_api
 from app.api.v1.jobs import get_jobs_llm
 from app.main import app
-from app.models import JobDescription, MemorySource
+from app.models import JobDescription, MemorySource, User
 from app.providers.llm import MockLLMProvider
 from app.services.jd_fetcher import assert_safe_public_url, extract_jd_text, fetch_jd_html
 
@@ -249,3 +249,91 @@ async def test_jd_parse_rejects_invalid_structured_output(client) -> None:
         app.dependency_overrides.pop(get_jobs_llm, None)
     assert response.status_code == 422
     assert response.json()["code"] == 42201
+
+
+async def _direct_job(db_session, *, email: str) -> JobDescription:
+    owner = await db_session.scalar(select(User).where(User.email == email))
+    assert owner is not None
+    job = JobDescription(
+        user_id=owner.id,
+        company="面试科技",
+        title="后端工程师",
+        role_category="software",
+        employment_type="campus",
+        city="台北",
+        salary_range=None,
+        raw_text=_RAW_JD,
+        parsed_requirements=[],
+    )
+    db_session.add(job)
+    await db_session.flush()
+    return job
+
+
+@pytest.mark.asyncio
+async def test_kanban_move_order_and_suggest_schedule(client, db_session) -> None:
+    headers = await _job_headers(client, "board-order@example.com")
+    job = await _direct_job(db_session, email="board-order@example.com")
+    created_ids: list[str] = []
+    for _ in range(2):
+        response = await client.post(
+            "/api/v1/applications", json={"job_id": str(job.id)}, headers=headers
+        )
+        assert response.status_code == 201
+        created_ids.append(response.json()["data"]["id"])
+
+    moved = await client.patch(
+        f"/api/v1/applications/{created_ids[1]}/move",
+        json={"target_stage": "wishlist", "target_order": 0},
+        headers=headers,
+    )
+    assert moved.status_code == 200
+    assert moved.json()["data"]["suggest_schedule"] is False
+    before_interview = await client.patch(
+        f"/api/v1/applications/{created_ids[0]}/move",
+        json={"target_stage": "interview_1", "target_order": 0},
+        headers=headers,
+    )
+    assert before_interview.status_code == 200
+    assert before_interview.json()["data"]["suggest_schedule"] is True
+
+    board = await client.get("/api/v1/applications/board", headers=headers)
+    data = board.json()["data"]
+    assert len(data["columns"]) == 7
+    wishlist = next(column for column in data["columns"] if column["id"] == "wishlist")
+    first_round = next(column for column in data["columns"] if column["id"] == "interview_1")
+    assert [item["id"] for item in wishlist["items"]] == [created_ids[1]]
+    assert [item["id"] for item in first_round["items"]] == [created_ids[0]]
+    assert data["metrics"] == {
+        "total": 2,
+        "active": 2,
+        "interviewed": 1,
+        "offers": 0,
+        "interview_rate": 50.0,
+    }
+
+
+@pytest.mark.asyncio
+async def test_application_resources_are_user_scoped(client, db_session) -> None:
+    owner_headers = await _job_headers(client, "board-owner@example.com")
+    other_headers = await _job_headers(client, "board-other@example.com")
+    job = await _direct_job(db_session, email="board-owner@example.com")
+    rejected = await client.post(
+        "/api/v1/applications", json={"job_id": str(job.id)}, headers=other_headers
+    )
+    assert rejected.status_code == 404
+    created = await client.post(
+        "/api/v1/applications", json={"job_id": str(job.id)}, headers=owner_headers
+    )
+    assert created.status_code == 201
+    application_id = created.json()["data"]["id"]
+    patch = await client.patch(
+        f"/api/v1/applications/{application_id}",
+        json={"notes": "cross-user"},
+        headers=other_headers,
+    )
+    delete = await client.delete(f"/api/v1/applications/{application_id}", headers=other_headers)
+    board = await client.get("/api/v1/applications/board", headers=other_headers)
+    assert patch.status_code == 404
+    assert delete.status_code == 404
+    assert board.json()["data"]["metrics"]["total"] == 0

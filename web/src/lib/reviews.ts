@@ -77,6 +77,29 @@ export interface AudioReviewReport {
   turns: AudioReviewTurn[];
 }
 
+export interface InterviewSessionReportResponse {
+  session: {
+    id: string;
+    session_kind: string;
+    interview_type: string;
+    status: string;
+    application_id: string | null;
+    job_id: string | null;
+    resume_id: string | null;
+    total_score: number | null;
+    verdict: string | null;
+    created_at: string | null;
+    completed_at: string | null;
+  };
+  source_reliability: number;
+  report: AudioReviewReport;
+  post_checklist: {
+    asked_topics: string[];
+    notes: string;
+    updated_at?: string;
+  } | null;
+}
+
 export function validateAudioFile(file: Pick<File, "name" | "size">): string | null {
   const extension = file.name.split(".").pop()?.toLowerCase();
   if (!extension || !SUPPORTED_AUDIO_EXTENSIONS.includes(extension as (typeof SUPPORTED_AUDIO_EXTENSIONS)[number])) {

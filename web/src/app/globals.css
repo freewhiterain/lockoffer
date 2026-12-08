@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "./resume-ai.css";
 @import "./interview.css";
+@import "./review.css";
 
 :root {
   /* Canvas and surfaces */

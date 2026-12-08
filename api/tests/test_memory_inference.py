@@ -6,10 +6,13 @@ from uuid import uuid4
 
 import pytest
 from fastapi import BackgroundTasks
+from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.core.config import get_settings
 from app.core.jobs import execute_async_job
+from app.core.security import create_token
 from app.models import (
     AsyncJob,
     KnowledgeEdge,
@@ -18,6 +21,10 @@ from app.models import (
     MemoryObservation,
     MemorySource,
     User,
+)
+from app.services.memory_engine.corrections import (
+    extract_correction_note,
+    replace_correction_note,
 )
 from app.services.memory_engine.gate import GateResult, apply_evidence_gate
 from app.services.memory_engine.inferencer import (
@@ -512,6 +519,11 @@ def _projection_observation(
     )
 
 
+def _memory_auth_headers(user: User) -> dict[str, str]:
+    token = create_token(str(user.id), token_type="access", settings=get_settings())
+    return {"Authorization": f"Bearer {token}"}
+
+
 @pytest.mark.asyncio
 async def test_issue_lifecycle_open_resolved_recurred_stable_key(db_session) -> None:
     user = await _create_memory_user(db_session)
@@ -586,6 +598,11 @@ async def test_issue_lifecycle_open_resolved_recurred_stable_key(db_session) -> 
     )
     assert original_issue.status == "resolved"
 
+    original_issue.evidence_ids = replace_correction_note(
+        original_issue.evidence_ids,
+        "项目复盘中承担了故障演练和告警治理。",
+    )
+    await db_session.flush()
     await project_memory(
         db_session,
         user_id=user.id,
@@ -595,6 +612,9 @@ async def test_issue_lifecycle_open_resolved_recurred_stable_key(db_session) -> 
     )
     assert original_issue.issue_key == original_key
     assert original_issue.status == "recurred"
+    assert extract_correction_note(original_issue.evidence_ids) == (
+        "项目复盘中承担了故障演练和告警治理。"
+    )
 
 
 @pytest.mark.asyncio
@@ -997,3 +1017,178 @@ async def test_background_job_records_failure_and_progress(db_session) -> None:
     assert job.status == "failed"
     assert job.progress == 1
     assert job.error_message == "ValueError: memory recomputation failed"
+
+
+@pytest.mark.asyncio
+async def test_memory_issue_api_is_user_scoped_filters_and_persists_corrections(
+    client: AsyncClient,
+    db_session,
+) -> None:
+    user_a = await _create_memory_user(db_session)
+    user_b = await _create_memory_user(db_session)
+    open_issue = MemoryIssue(
+        issue_key=f"api:{user_a.id}:open",
+        user_id=user_a.id,
+        issue_type="knowledge_gap",
+        topic_key="redis.persistence",
+        title="需要加强 Redis 持久化",
+        evidence_ids=["evidence-1"],
+        severity="high",
+        status="open",
+    )
+    resolved_issue = MemoryIssue(
+        issue_key=f"api:{user_a.id}:resolved",
+        user_id=user_a.id,
+        issue_type="knowledge_gap",
+        topic_key="redis.replication",
+        title="需要加强 Redis 主从复制",
+        evidence_ids=["evidence-2"],
+        severity="medium",
+        status="resolved",
+    )
+    private_issue = MemoryIssue(
+        issue_key=f"api:{user_b.id}:private",
+        user_id=user_b.id,
+        issue_type="story_unclear",
+        topic_key="beh.project_ownership",
+        title="私人项目经历",
+        evidence_ids=["private-evidence"],
+        severity="low",
+        status="open",
+    )
+    db_session.add_all([open_issue, resolved_issue, private_issue])
+    await db_session.commit()
+    headers_a = _memory_auth_headers(user_a)
+    headers_b = _memory_auth_headers(user_b)
+
+    all_issues = await client.get("/api/v1/memory/issues", headers=headers_a)
+    open_issues = await client.get(
+        "/api/v1/memory/issues?status=open",
+        headers=headers_a,
+    )
+    resolved_issues = await client.get(
+        "/api/v1/memory/issues?status=resolved",
+        headers=headers_a,
+    )
+
+    assert {item["id"] for item in all_issues.json()["data"]} == {
+        str(open_issue.id),
+        str(resolved_issue.id),
+    }
+    assert [item["id"] for item in open_issues.json()["data"]] == [str(open_issue.id)]
+    assert [item["id"] for item in resolved_issues.json()["data"]] == [
+        str(resolved_issue.id)
+    ]
+
+    patched = await client.patch(
+        f"/api/v1/memory/issues/{open_issue.id}",
+        headers=headers_a,
+        json={"status": "dismissed", "correction_note": "实际负责的是持久化告警治理。"},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["data"]["status"] == "dismissed"
+    assert patched.json()["data"]["correction_note"] == "实际负责的是持久化告警治理。"
+    assert patched.json()["data"]["evidence_ids"] == ["evidence-1"]
+
+    private_patch = await client.patch(
+        f"/api/v1/memory/issues/{private_issue.id}",
+        headers=headers_a,
+        json={"status": "dismissed"},
+    )
+    assert private_patch.status_code == 404
+    own_get = await client.get("/api/v1/memory/issues", headers=headers_b)
+    assert [item["id"] for item in own_get.json()["data"]] == [str(private_issue.id)]
+
+
+@pytest.mark.asyncio
+async def test_memory_source_delete_cascades_and_job_api_is_user_scoped(
+    client: AsyncClient,
+    db_session,
+) -> None:
+    user_a = await _create_memory_user(db_session)
+    user_b = await _create_memory_user(db_session)
+    occurred_at = datetime(2026, 12, 1, tzinfo=UTC)
+    source_a = await upsert_source(
+        db_session,
+        user_id=user_a.id,
+        source_type="real_interview",
+        ref_id=uuid4(),
+        version=1,
+        occurred_at=occurred_at,
+        content_text="Redis AOF 持久化回答",
+    )
+    source_b = await upsert_source(
+        db_session,
+        user_id=user_b.id,
+        source_type="real_interview",
+        ref_id=uuid4(),
+        version=1,
+        occurred_at=occurred_at,
+        content_text="Redis 主从复制回答",
+    )
+    observation = MemoryObservation(
+        user_id=user_a.id,
+        source_id=source_a.id,
+        input_hash="a" * 64,
+        observer_version="v1.0",
+        topic_key="redis.persistence",
+        topic_label="Redis 持久化",
+        domain_group="缓存与中间件",
+        observation_type="answer_eval",
+        score_normalized=0.7,
+        difficulty_level=2,
+        weight_fraction=1.0,
+        quote="Redis AOF 持久化回答",
+        observed_at=occurred_at,
+    )
+    private_job = AsyncJob(
+        user_id=user_b.id,
+        job_type="memory_recompute",
+        status="completed",
+        progress=100,
+        payload={},
+        result={"topics": 1},
+    )
+    db_session.add_all([observation, private_job])
+    await db_session.commit()
+    headers_a = _memory_auth_headers(user_a)
+    headers_b = _memory_auth_headers(user_b)
+
+    listed = await client.get("/api/v1/memory/sources", headers=headers_a)
+    listed_b = await client.get("/api/v1/memory/sources", headers=headers_b)
+    assert [item["id"] for item in listed.json()["data"]] == [str(source_a.id)]
+    assert [item["id"] for item in listed_b.json()["data"]] == [str(source_b.id)]
+    denied_delete = await client.delete(
+        f"/api/v1/memory/sources/{source_b.id}",
+        headers=headers_a,
+    )
+    assert denied_delete.status_code == 404
+
+    deleted = await client.delete(
+        f"/api/v1/memory/sources/{source_a.id}",
+        headers=headers_a,
+    )
+    assert deleted.status_code == 200
+    job_id = deleted.json()["data"]["job_id"]
+    assert deleted.json()["data"]["deleted"] is True
+    assert await db_session.get(MemorySource, source_a.id) is None
+    assert (
+        await db_session.scalar(
+            select(MemoryObservation).where(MemoryObservation.id == observation.id)
+        )
+        is None
+    )
+
+    polled = await client.get(f"/api/v1/jobs/{job_id}", headers=headers_a)
+    assert polled.status_code == 200
+    assert polled.json()["data"]["status"] == "pending"
+    denied_poll = await client.get(
+        f"/api/v1/jobs/{private_job.id}",
+        headers=headers_a,
+    )
+    assert denied_poll.status_code == 404
+
+    queued = await client.post("/api/v1/memory/recompute", headers=headers_a)
+    assert queued.status_code == 202
+    assert queued.json()["data"]["status"] == "pending"
+    assert queued.json()["data"]["job_id"]

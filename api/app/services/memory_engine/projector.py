@@ -11,6 +11,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import KnowledgeEdge, KnowledgeState, MemoryIssue
+from app.services.memory_engine.corrections import (
+    extract_correction_note,
+    replace_correction_note,
+)
 from app.services.memory_engine.gate import GateResult
 from app.services.memory_engine.inferencer import InferenceState
 from app.services.memory_engine.taxonomy import TAXONOMY
@@ -321,7 +325,10 @@ async def project_memory(
             elif issue.status not in _ISSUE_STATUS_ACTIVE:
                 issue.status = "open"
         issue.title = candidate.title
-        issue.evidence_ids = list(candidate.evidence_ids)
+        issue.evidence_ids = replace_correction_note(
+            list(candidate.evidence_ids),
+            extract_correction_note(issue.evidence_ids),
+        )
         issue.severity = candidate.severity
 
     for issue in existing_issues:

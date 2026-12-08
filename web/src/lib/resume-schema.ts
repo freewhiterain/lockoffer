@@ -124,3 +124,16 @@ export type ResumeContent = z.infer<typeof ResumeContentSchema>;
 export type ResumeStyleConfig = z.infer<typeof ResumeStyleConfigSchema>;
 export type ResumeBullet = ResumeContent["internships"][number]["bullets"][number];
 export type ResumeTemplateIdValue = (typeof RESUME_TEMPLATE_IDS)[number];
+
+export function reorderResumeSections(
+  sections: readonly ResumeSectionId[],
+  activeId: ResumeSectionId,
+  overId: ResumeSectionId,
+): ResumeSectionId[] {
+  const from = sections.indexOf(activeId);
+  const to = sections.indexOf(overId);
+  if (from < 0 || to < 0 || from === to) return [...sections];
+  const reordered = [...sections];
+  reordered.splice(to, 0, reordered.splice(from, 1)[0]);
+  return reordered;
+}

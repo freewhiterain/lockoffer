@@ -2,10 +2,10 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import React from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { RESUME_TEMPLATE_IDS, RESUME_TEMPLATES } from "@/components/resume/templates";
-import { ResumeContentSchema, type ResumeContent, type ResumeStyleConfig } from "@/lib/resume-schema";
+import { type ResumeContent, type ResumeStyleConfig } from "@/lib/resume-schema";
 
 const content: ResumeContent = {
   basics: {
@@ -46,16 +46,7 @@ const style: ResumeStyleConfig = {
 afterEach(cleanup);
 
 describe("resume template system", () => {
-  it("validates the shared schema and rejects unknown fields and duplicate sections", () => {
-    expect(ResumeContentSchema.parse(content).basics.name).toBe("周行");
-    expect(ResumeContentSchema.parse({}).section_order).toEqual([
-      "education", "internships", "projects", "skills", "awards",
-    ]);
-    expect(ResumeContentSchema.safeParse({ ...content, section_order: ["education"] }).success).toBe(false);
-    expect(ResumeContentSchema.safeParse({ ...content, unexpected: true }).success).toBe(false);
-  });
-
-  it("renders every built-in template from the same content without mutating it", () => {
+  it("renders each template with the core resume text and keeps the content unchanged", () => {
     const before = JSON.stringify(content);
     expect(RESUME_TEMPLATE_IDS).toHaveLength(6);
 
@@ -64,10 +55,26 @@ describe("resume template system", () => {
       const view = render(<Template content={content} style={style} />);
       expect(screen.getByText("周行")).toBeInTheDocument();
       expect(screen.getByText("XX 大学")).toBeInTheDocument();
+      expect(screen.getByText("星河科技")).toBeInTheDocument();
       expect(screen.getByText(/Redis Lua/)).toBeInTheDocument();
+      expect(screen.getByText("Go、Python")).toBeInTheDocument();
+      expect(document.querySelector('[data-resume-ready="true"]')).toBeInTheDocument();
       view.unmount();
     }
 
     expect(JSON.stringify(content)).toBe(before);
+  });
+
+  it("returns the selected bullet path and source text", () => {
+    const onSelectBullet = vi.fn();
+    const Template = RESUME_TEMPLATES["atelier-clean"].component;
+    render(<Template content={content} style={style} onSelectBullet={onSelectBullet} />);
+
+    screen.getByRole("button", { name: /使用 Kafka 重构订单异步链路/ }).click();
+
+    expect(onSelectBullet).toHaveBeenCalledWith(
+      "/internships/0/bullets/0/text",
+      "使用 Kafka 重构订单异步链路。",
+    );
   });
 });

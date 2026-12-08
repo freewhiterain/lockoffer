@@ -13,6 +13,7 @@ import {
 export interface ResumeTemplateProps {
   content: ResumeContent;
   style: ResumeStyleConfig;
+  paperId?: string;
   highlights?: Readonly<Record<string, "added" | "removed" | "changed">>;
   onSelectBullet?: (path: string, text: string) => void;
 }
@@ -156,6 +157,7 @@ function ResumeHeader({ content, variant }: { content: ResumeContent; variant: s
 function ResumePaper({
   content,
   style,
+  paperId,
   templateId,
   sections,
   onSelectBullet,
@@ -165,7 +167,7 @@ function ResumePaper({
     <article
       className={`resume-document template-${templateId}`}
       data-resume-ready="true"
-      id="resume-paper"
+      id={paperId ?? "resume-paper"}
       style={{
         "--resume-accent": style.accent_color,
         "--resume-font-size": `${style.font_size_pt}pt`,
@@ -202,10 +204,23 @@ function ExecutiveSplit(props: ResumeTemplateProps) {
   const sidebar = props.content.section_order.filter((section) => section === "education" || section === "skills");
   const main = props.content.section_order.filter((section) => section !== "education" && section !== "skills");
   return (
-    <div className="resume-executive-layout">
-      <aside><ResumeHeader content={props.content} variant="executive-split" />{sidebar.map((section) => <RenderSection content={props.content} highlights={props.highlights} key={section} onSelectBullet={props.onSelectBullet} section={section} />)}</aside>
-      <div className="resume-executive-main">{main.map((section) => <RenderSection content={props.content} highlights={props.highlights} key={section} onSelectBullet={props.onSelectBullet} section={section} />)}</div>
-    </div>
+    <article
+      className="resume-document template-executive-split"
+      data-resume-ready="true"
+      id={props.paperId ?? "resume-paper"}
+      style={{
+        "--resume-accent": props.style.accent_color,
+        "--resume-font-size": `${props.style.font_size_pt}pt`,
+        "--resume-line-height": props.style.line_height,
+        "--resume-margin": `${props.style.page_margin_mm}mm`,
+        fontFamily: props.style.font_family === "noto-serif" ? "'Noto Serif SC', 'Songti SC', serif" : "'Noto Sans SC', 'Microsoft YaHei', sans-serif",
+      } as React.CSSProperties}
+    >
+      <div className="resume-executive-layout">
+        <aside><ResumeHeader content={props.content} variant="executive-split" />{sidebar.map((section) => <RenderSection content={props.content} highlights={props.highlights} key={section} onSelectBullet={props.onSelectBullet} section={section} />)}</aside>
+        <div className="resume-executive-main">{main.map((section) => <RenderSection content={props.content} highlights={props.highlights} key={section} onSelectBullet={props.onSelectBullet} section={section} />)}</div>
+      </div>
+    </article>
   );
 }
 

@@ -29,7 +29,7 @@ services:
       INTERNAL_RENDER_TOKEN: ${INTERNAL_RENDER_TOKEN:?Set INTERNAL_RENDER_TOKEN to a random 64-character hex value}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-lockoffer}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-lockoffer}
       CORS_ORIGINS: "[\"${PUBLIC_ORIGIN:-http://localhost}\"]"
-      FRONTEND_INTERNAL_URL: http://web:3000
+      FRONTEND_INTERNAL_URL: http://nginx
       LOCAL_STORAGE_DIR: /app/api/uploads
       SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
       LLM_PROVIDER: ${LLM_PROVIDER:-mock}

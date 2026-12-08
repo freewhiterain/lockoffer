@@ -5,9 +5,13 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from fastapi import BackgroundTasks
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.core.jobs import execute_async_job
 from app.models import (
+    AsyncJob,
     KnowledgeEdge,
     KnowledgeState,
     MemoryIssue,
@@ -31,6 +35,7 @@ from app.services.memory_engine.quotes import verify_quote
 from app.services.memory_engine.recompute import recompute_user_memory
 from app.services.memory_engine.source import upsert_source
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
+from app.services.memory_recalculation import request_memory_recalculation
 
 
 def test_taxonomy_normalization_and_dirty_node_blocking() -> None:
@@ -910,3 +915,85 @@ async def test_source_deletion_erases_conclusion_and_perf_3000(db_session) -> No
         as_of=first_at + timedelta(days=180),
     )
     assert time.perf_counter() - started < 0.5
+
+
+@pytest.mark.asyncio
+async def test_memory_recompute_background_job_persists_progress(db_session) -> None:
+    user = await _create_memory_user(db_session)
+    occurred_at = datetime(2026, 12, 1, tzinfo=UTC)
+    await upsert_source(
+        db_session,
+        user_id=user.id,
+        source_type="real_interview",
+        ref_id=uuid4(),
+        version=1,
+        occurred_at=occurred_at,
+        content_text=(
+            '{"observations":[{"topic_key":"redis.persistence",'
+            '"observation_type":"answer_eval","score_normalized":0.7,'
+            '"difficulty_level":2,"weight_fraction":1.0,'
+            '"quote":"Redis AOF 回答"}]}'
+        ),
+    )
+    background_tasks = BackgroundTasks()
+    job = await request_memory_recalculation(
+        db_session,
+        user.id,
+        background_tasks=background_tasks,
+    )
+    await db_session.commit()
+
+    assert job.job_type == "memory_recompute"
+    assert job.status == "pending"
+    assert job.progress == 0
+    assert len(background_tasks.tasks) == 1
+
+    session_factory = async_sessionmaker(
+        bind=db_session.bind,
+        expire_on_commit=False,
+        join_transaction_mode="create_savepoint",
+    )
+    await execute_async_job(job.id, session_factory=session_factory)
+    await db_session.refresh(job)
+
+    assert job.status == "completed"
+    assert job.progress == 100
+    assert job.result == {
+        "active_sources": 1,
+        "observations": 1,
+        "topics": 5,
+        "active_issues": 0,
+    }
+    state = await db_session.scalar(
+        select(KnowledgeState).where(
+            KnowledgeState.user_id == user.id,
+            KnowledgeState.topic_key == "redis.persistence",
+        )
+    )
+    assert state is not None
+
+
+@pytest.mark.asyncio
+async def test_background_job_records_failure_and_progress(db_session) -> None:
+    user = await _create_memory_user(db_session)
+    job = AsyncJob(
+        user_id=user.id,
+        job_type="unsupported_job",
+        status="pending",
+        progress=0,
+        payload={},
+    )
+    db_session.add(job)
+    await db_session.commit()
+    session_factory = async_sessionmaker(
+        bind=db_session.bind,
+        expire_on_commit=False,
+        join_transaction_mode="create_savepoint",
+    )
+
+    await execute_async_job(job.id, session_factory=session_factory)
+    await db_session.refresh(job)
+
+    assert job.status == "failed"
+    assert job.progress == 1
+    assert job.error_message == "ValueError: memory recomputation failed"

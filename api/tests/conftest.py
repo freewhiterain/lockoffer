@@ -64,7 +64,15 @@ async def db_session(test_engine) -> AsyncIterator[AsyncSession]:
 
 
 @pytest_asyncio.fixture
-async def client(db_session: AsyncSession) -> AsyncIterator[AsyncClient]:
+async def client(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[AsyncClient]:
+    async def defer_memory_job(job_id) -> None:
+        del job_id
+
+    monkeypatch.setattr("app.services.memory_recalculation.execute_async_job", defer_memory_job)
+
     async def override_db() -> AsyncIterator[AsyncSession]:
         yield db_session
 

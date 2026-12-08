@@ -10,6 +10,7 @@ from app.api.v1.library import router as library_router
 from app.api.v1.memory import router as memory_router
 from app.api.v1.resume_ai import router as resume_ai_router
 from app.api.v1.resumes import router as resumes_router
+from app.api.v1.reviews import router as reviews_router
 from app.api.v1.schedules import router as schedules_router
 from app.api.v1.sprint import router as sprint_router
 
@@ -26,3 +27,4 @@ api_v1_router.include_router(schedules_router, prefix="/schedules", tags=["sched
 api_v1_router.include_router(sprint_router, prefix="/sprint", tags=["sprint"])
 api_v1_router.include_router(resumes_router, prefix="/resumes", tags=["resumes"])
 api_v1_router.include_router(resume_ai_router, prefix="/resumes", tags=["resume-ai"])
+api_v1_router.include_router(reviews_router, prefix="/reviews", tags=["reviews"])

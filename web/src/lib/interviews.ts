@@ -77,6 +77,37 @@ export interface InterviewRetryComparison {
   retry_evaluation: Record<string, unknown>;
 }
 
+export interface SprintPackContent {
+  application_id: string;
+  company: string;
+  job_title: string;
+  generated_at: string;
+  hours_until_interview: number | null;
+  top_questions: Array<{
+    topic_key: string;
+    topic_label: string;
+    question_text: string;
+    answer_skeleton: string[];
+  }>;
+  rescue_cards: Array<{
+    topic_key: string;
+    topic_label: string;
+    status: string;
+    severity: string;
+    tips: string[];
+  }>;
+  resume_metrics: string[];
+  reverse_questions: string[];
+}
+
+export interface SprintPackResponse {
+  id: string;
+  application_id: string;
+  content: SprintPackContent;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface InterviewStrategyPreview {
   days_until: number;
   target_weight: number;

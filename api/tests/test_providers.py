@@ -263,19 +263,26 @@ async def test_local_storage_round_trip_and_traversal_rejection(tmp_path: Path) 
 @pytest.mark.asyncio
 async def test_s3_storage_put_get_delete_uses_bucket_object_calls() -> None:
     class FakeBody:
+        def __init__(self) -> None:
+            self.closed = False
+
         def read(self) -> bytes:
             return b"s3-object"
+
+        def close(self) -> None:
+            self.closed = True
 
     class FakeS3Client:
         def __init__(self) -> None:
             self.calls: list[tuple[str, dict[str, object]]] = []
+            self.body = FakeBody()
 
         def put_object(self, **kwargs: object) -> None:
             self.calls.append(("put_object", kwargs))
 
         def get_object(self, **kwargs: object) -> dict[str, FakeBody]:
             self.calls.append(("get_object", kwargs))
-            return {"Body": FakeBody()}
+            return {"Body": self.body}
 
         def delete_object(self, **kwargs: object) -> None:
             self.calls.append(("delete_object", kwargs))
@@ -288,6 +295,7 @@ async def test_s3_storage_put_get_delete_uses_bucket_object_calls() -> None:
     await provider.delete(key)
 
     assert content == b"s3-object"
+    assert client.body.closed
     assert [name for name, _ in client.calls] == ["put_object", "get_object", "delete_object"]
     assert client.calls[0][1] == {
         "Bucket": "lockoffer-test",

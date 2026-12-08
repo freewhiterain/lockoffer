@@ -1,3 +1,4 @@
+import math
 import random
 import time
 from datetime import UTC, datetime, timedelta
@@ -7,7 +8,12 @@ import pytest
 from sqlalchemy import select
 
 from app.models import MemoryObservation, MemorySource, User
-from app.services.memory_engine.inferencer import InferenceObservation, infer_all
+from app.services.memory_engine.gate import apply_evidence_gate
+from app.services.memory_engine.inferencer import (
+    InferenceObservation,
+    InferenceState,
+    infer_all,
+)
 from app.services.memory_engine.observer import observe_source
 from app.services.memory_engine.quotes import verify_quote
 from app.services.memory_engine.source import upsert_source
@@ -319,3 +325,147 @@ def test_performance_3000_observations() -> None:
 
     assert states
     assert elapsed < 0.5
+
+
+def test_resume_claim_cannot_bypass_evidence_gate() -> None:
+    occurred_at = datetime(2026, 12, 1, tzinfo=UTC)
+    claim = InferenceObservation(
+        id="resume-claim-1",
+        topic_key="redis.persistence",
+        observed_at=occurred_at,
+        source_type="resume_claim",
+        reliability=0.3,
+        score_normalized=1.0,
+        difficulty_level=3,
+        weight_fraction=1.0,
+        observation_type="resume_claim",
+    )
+    state = infer_all([claim], as_of=occurred_at)["redis.persistence"]
+
+    result = apply_evidence_gate(
+        topic_key="redis.persistence",
+        state=state,
+        observations=[claim],
+        as_of=occurred_at,
+    )
+
+    assert result.status == "unassessed"
+    assert result.direct_weight == 0.0
+
+
+def test_single_day_failure_is_at_risk_not_gap() -> None:
+    occurred_at = datetime(2026, 12, 1, 10, tzinfo=UTC)
+    failure = InferenceObservation(
+        id="redis-failure-1",
+        topic_key="redis.persistence",
+        observed_at=occurred_at,
+        source_type="real_interview",
+        reliability=1.0,
+        score_normalized=0.0,
+        difficulty_level=2,
+        weight_fraction=1.0,
+    )
+    state = infer_all([failure], as_of=occurred_at)["redis.persistence"]
+
+    result = apply_evidence_gate(
+        topic_key="redis.persistence",
+        state=state,
+        observations=[failure],
+        as_of=occurred_at,
+    )
+
+    assert result.status == "at_risk"
+    assert result.probability_below_threshold >= 0.7
+    assert result.distinct_days == 1
+
+
+def test_multi_day_failure_becomes_gap() -> None:
+    first_at = datetime(2026, 12, 1, 10, tzinfo=UTC)
+    failures = [
+        InferenceObservation(
+            id=f"redis-failure-{index}",
+            topic_key="redis.persistence",
+            observed_at=first_at + timedelta(days=index - 1),
+            source_type="real_interview",
+            reliability=1.0,
+            score_normalized=0.0,
+            difficulty_level=2,
+            weight_fraction=1.0,
+        )
+        for index in (1, 2)
+    ]
+    state = infer_all(failures, as_of=failures[-1].observed_at)["redis.persistence"]
+
+    result = apply_evidence_gate(
+        topic_key="redis.persistence",
+        state=state,
+        observations=failures,
+        as_of=failures[-1].observed_at,
+    )
+
+    assert result.status == "gap"
+    assert result.probability_below_threshold >= 0.7
+    assert result.distinct_days == 2
+
+
+def test_gate_uses_180_day_window_and_category_weight() -> None:
+    as_of = datetime(2026, 12, 1, tzinfo=UTC)
+    state = InferenceState(
+        mu=4.0,
+        variance=0.04,
+        stability_days=90.0,
+        mastery_score=99,
+        last_assessed_at=None,
+    )
+    observations = [
+        InferenceObservation(
+            id="boundary-question",
+            topic_key="pm.requirement",
+            observed_at=as_of - timedelta(days=180),
+            source_type="real_interview",
+            reliability=0.5,
+            score_normalized=0.9,
+        ),
+        InferenceObservation(
+            id="outside-window-question",
+            topic_key="pm.requirement",
+            observed_at=as_of - timedelta(days=181),
+            source_type="real_interview",
+            reliability=0.5,
+            score_normalized=0.9,
+        ),
+    ]
+
+    result = apply_evidence_gate(
+        topic_key="pm.requirement",
+        state=state,
+        observations=observations,
+        as_of=as_of,
+    )
+
+    assert result.direct_weight == 0.5
+    assert result.minimum_direct_weight == 2.0
+    assert result.status == "unassessed"
+
+
+def test_gate_returns_finite_probabilities_for_zero_variance() -> None:
+    as_of = datetime(2026, 12, 1, tzinfo=UTC)
+    state = InferenceState(
+        mu=0.0,
+        variance=0.0,
+        stability_days=90.0,
+        mastery_score=50,
+        last_assessed_at=None,
+    )
+
+    result = apply_evidence_gate(
+        topic_key="redis.persistence",
+        state=state,
+        observations=[],
+        as_of=as_of,
+    )
+
+    assert result.status == "unassessed"
+    assert math.isfinite(result.probability_below_threshold)
+    assert math.isfinite(result.probability_at_or_above_threshold)
+    assert math.isfinite(result.probability_at_or_above_mastery)

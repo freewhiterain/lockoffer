@@ -1,3 +1,5 @@
+import random
+import time
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -5,6 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from app.models import MemoryObservation, MemorySource, User
+from app.services.memory_engine.inferencer import InferenceObservation, infer_all
 from app.services.memory_engine.observer import observe_source
 from app.services.memory_engine.quotes import verify_quote
 from app.services.memory_engine.source import upsert_source
@@ -182,3 +185,137 @@ async def test_observer_drops_unverified_quotes(db_session) -> None:
     )
     assert stored == []
     assert provider.calls == 1
+
+
+def test_determinism_under_shuffled_input() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    observations = [
+        InferenceObservation(
+            id=f"observation-{index:03}",
+            topic_key="redis.persistence",
+            observed_at=start + timedelta(days=index % 31),
+            source_type="real_interview",
+            reliability=1.0,
+            score_normalized=(index % 10) / 10,
+            difficulty_level=(index % 3) + 1,
+            weight_fraction=0.5,
+        )
+        for index in range(100)
+    ]
+    shuffled = list(observations)
+    random.Random(2026).shuffle(shuffled)
+    as_of = start + timedelta(days=40)
+
+    first = infer_all(observations, as_of=as_of)
+    second = infer_all(shuffled, as_of=as_of)
+
+    assert first.keys() == second.keys()
+    for topic_key in first:
+        assert abs(first[topic_key].mu - second[topic_key].mu) < 1e-12
+        assert abs(first[topic_key].variance - second[topic_key].variance) < 1e-12
+        assert abs(first[topic_key].stability_days - second[topic_key].stability_days) < 1e-12
+
+
+def test_jd_target_has_zero_effect_on_ability_mu() -> None:
+    start = datetime(2026, 12, 1, tzinfo=UTC)
+    targets = [
+        InferenceObservation(
+            id=f"jd-{index}",
+            topic_key="redis.persistence",
+            observed_at=start + timedelta(days=index),
+            source_type="jd_target",
+            reliability=0.0,
+            score_normalized=1.0,
+            difficulty_level=3,
+            weight_fraction=1.0,
+        )
+        for index in range(10)
+    ]
+
+    states = infer_all(targets, as_of=start + timedelta(days=9))
+
+    assert states["redis.persistence"].mu == 0.0
+    assert states["redis.persistence"].variance == 1.0
+
+
+def test_shared_factor_propagation_without_shrinking_sibling_variance() -> None:
+    occurred_at = datetime(2026, 12, 1, tzinfo=UTC)
+    observation = InferenceObservation(
+        id="redis-answer-1",
+        topic_key="redis.persistence",
+        observed_at=occurred_at,
+        source_type="real_interview",
+        reliability=1.0,
+        score_normalized=0.9,
+        difficulty_level=2,
+        weight_fraction=1.0,
+    )
+
+    states = infer_all([observation], as_of=occurred_at)
+    sibling = states["redis.replication"]
+
+    assert sibling.mu > 0.0
+    assert sibling.variance == 1.0
+
+
+def test_forgetting_decay_and_stability_update() -> None:
+    occurred_at = datetime(2026, 1, 1, tzinfo=UTC)
+    correct = InferenceObservation(
+        id="correct-answer",
+        topic_key="redis.persistence",
+        observed_at=occurred_at,
+        source_type="mock_interview",
+        reliability=0.8,
+        score_normalized=0.9,
+        difficulty_level=2,
+        weight_fraction=1.0,
+    )
+    wrong = InferenceObservation(
+        id="wrong-answer",
+        topic_key="redis.persistence",
+        observed_at=occurred_at,
+        source_type="mock_interview",
+        reliability=0.8,
+        score_normalized=0.2,
+        difficulty_level=2,
+        weight_fraction=1.0,
+    )
+
+    recent = infer_all([correct], as_of=occurred_at)["redis.persistence"]
+    forgotten = infer_all([correct], as_of=occurred_at + timedelta(days=180))["redis.persistence"]
+    after_wrong = infer_all([wrong], as_of=occurred_at)["redis.persistence"]
+
+    assert recent.stability_days == 130.5
+    assert after_wrong.stability_days == 45.0
+    assert abs(forgotten.mu) < abs(recent.mu)
+    assert forgotten.variance > recent.variance
+
+
+def test_performance_3000_observations() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    topic_keys = (
+        "redis.persistence",
+        "redis.replication",
+        "redis.cluster",
+        "redis.consistency",
+    )
+    observations = [
+        InferenceObservation(
+            id=f"perf-{index:04}",
+            topic_key=topic_keys[index % len(topic_keys)],
+            observed_at=start + timedelta(days=index % 180),
+            source_type="real_interview",
+            reliability=1.0,
+            score_normalized=(index % 11) / 10,
+            difficulty_level=(index % 3) + 1,
+            weight_fraction=0.5,
+        )
+        for index in range(3000)
+    ]
+
+    started = time.perf_counter()
+    states = infer_all(observations, as_of=start + timedelta(days=180))
+    elapsed = time.perf_counter() - started
+
+    assert states
+    assert elapsed < 0.5

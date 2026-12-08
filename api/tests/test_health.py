@@ -41,3 +41,30 @@ def test_production_rejects_development_secret() -> None:
         assert "SECRET_KEY" in str(error)
     else:
         raise AssertionError("production settings accepted the development secret")
+
+
+def test_production_rejects_placeholder_secrets() -> None:
+    for field_name, placeholder in (
+        ("secret_key", "replace-with-64-char-random-hex"),
+        ("internal_render_token", "replace-with-32-char-random-hex"),
+    ):
+        values = {
+            "app_env": "production",
+            "secret_key": "K0a9-Vw2-4C3_pN8-bG5x-Rt1-yM7q-Hz0s",
+            "internal_render_token": "r9m4-Xp2-7vN8-kC5q-T3s1-Fg6h-Bw0j",
+            field_name: placeholder,
+            "_env_file": None,
+        }
+        with pytest.raises(ValueError, match=field_name.upper()):
+            Settings(**values)
+
+
+def test_production_accepts_strong_non_placeholder_secrets() -> None:
+    settings = Settings(
+        app_env="production",
+        secret_key="K0a9-Vw2-4C3_pN8-bG5x-Rt1-yM7q-Hz0s",
+        internal_render_token="r9m4-Xp2-7vN8-kC5q-T3s1-Fg6h-Bw0j",
+        _env_file=None,
+    )
+
+    assert settings.app_env == "production"

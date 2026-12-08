@@ -53,9 +53,15 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def reject_development_secrets_in_production(self) -> "Settings":
         if self.app_env == "production":
-            if self.secret_key.get_secret_value().startswith("development-only-"):
+            secret_key = self.secret_key.get_secret_value().strip()
+            if len(secret_key) < 32 or secret_key.lower().startswith(
+                ("development-", "replace-with", "change-me", "changeme")
+            ):
                 raise ValueError("SECRET_KEY must be replaced before production use")
-            if self.internal_render_token.get_secret_value().startswith("development-"):
+            render_token = self.internal_render_token.get_secret_value().strip()
+            if len(render_token) < 32 or render_token.lower().startswith(
+                ("development-", "replace-with", "change-me", "changeme")
+            ):
                 raise ValueError("INTERNAL_RENDER_TOKEN must be replaced before production use")
         return self
 

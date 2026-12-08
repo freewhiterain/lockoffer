@@ -106,6 +106,3 @@ describe("看板拖放映射", () => {
     expect(result).toEqual({ target_stage: "applied", target_order: 0 });
   });
 });
-
-
-

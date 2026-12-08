@@ -87,4 +87,3 @@ describe("面试日程", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "日程冲突" })).not.toBeInTheDocument());
   });
 });
-

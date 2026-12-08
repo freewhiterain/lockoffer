@@ -3,6 +3,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import socket
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import httpx
@@ -337,3 +338,161 @@ async def test_application_resources_are_user_scoped(client, db_session) -> None
     assert patch.status_code == 404
     assert delete.status_code == 404
     assert board.json()["data"]["metrics"]["total"] == 0
+
+
+async def _direct_application(client, db_session, *, email: str, headers: dict[str, str]) -> str:
+    job = await _direct_job(db_session, email=email)
+    response = await client.post(
+        "/api/v1/applications", json={"job_id": str(job.id)}, headers=headers
+    )
+    assert response.status_code == 201
+    return response.json()["data"]["id"]
+
+
+def _schedule_payload(
+    start_at: datetime,
+    end_at: datetime,
+    *,
+    title: str = "后端一面",
+    status: str = "upcoming",
+    force_overlap: bool = False,
+    application_id: str | None = None,
+) -> dict:
+    return {
+        "title": title,
+        "event_type": "interview",
+        "start_at": start_at.isoformat(),
+        "end_at": end_at.isoformat(),
+        "status": status,
+        "force_overlap": force_overlap,
+        "application_id": application_id,
+    }
+
+
+@pytest.mark.asyncio
+async def test_schedule_conflict_detection_boundaries(client, db_session) -> None:
+    email = "schedule-boundaries@example.com"
+    headers = await _job_headers(client, email)
+    application_id = await _direct_application(client, db_session, email=email, headers=headers)
+    start = (datetime.now(UTC) + timedelta(days=1)).replace(second=0, microsecond=0)
+    end = start + timedelta(hours=1)
+    base = await client.post(
+        "/api/v1/schedules",
+        json=_schedule_payload(start, end, application_id=application_id),
+        headers=headers,
+    )
+    assert base.status_code == 201
+
+    exact = await client.post(
+        "/api/v1/schedules",
+        json=_schedule_payload(start, end, title="完全重叠"),
+        headers=headers,
+    )
+    partial = await client.post(
+        "/api/v1/schedules",
+        json=_schedule_payload(
+            start + timedelta(minutes=30), end + timedelta(minutes=30), title="部分重叠"
+        ),
+        headers=headers,
+    )
+    assert exact.status_code == partial.status_code == 409
+    assert exact.json()["code"] == partial.json()["code"] == 40901
+    assert exact.json()["data"]["conflicting_event"]["id"] == base.json()["data"]["id"]
+
+    adjacent = await client.post(
+        "/api/v1/schedules",
+        json=_schedule_payload(end, end + timedelta(hours=1), title="首尾相接"),
+        headers=headers,
+    )
+    cancelled_start = end + timedelta(hours=1)
+    cancelled_end = cancelled_start + timedelta(hours=1)
+    cancelled = await client.post(
+        "/api/v1/schedules",
+        json=_schedule_payload(cancelled_start, cancelled_end, title="已取消", status="cancelled"),
+        headers=headers,
+    )
+    after_cancelled = await client.post(
+        "/api/v1/schedules",
+        json=_schedule_payload(cancelled_start, cancelled_end, title="取消时段可复用"),
+        headers=headers,
+    )
+    assert adjacent.status_code == 201
+    assert cancelled.status_code == 201
+    assert after_cancelled.status_code == 201
+
+
+@pytest.mark.asyncio
+async def test_schedule_force_overlap_and_urgent_banner(client, db_session) -> None:
+    email = "schedule-force@example.com"
+    headers = await _job_headers(client, email)
+    application_id = await _direct_application(client, db_session, email=email, headers=headers)
+    start = (datetime.now(UTC) + timedelta(hours=24)).replace(second=0, microsecond=0)
+    end = start + timedelta(hours=1)
+    first = await client.post(
+        "/api/v1/schedules",
+        json=_schedule_payload(start, end, application_id=application_id),
+        headers=headers,
+    )
+    forced = await client.post(
+        "/api/v1/schedules",
+        json=_schedule_payload(start, end, title="强行添加", force_overlap=True),
+        headers=headers,
+    )
+    assert first.status_code == forced.status_code == 201
+    overview = await client.get("/api/v1/dashboard/overview", headers=headers)
+    assert overview.json()["data"]["urgent_interview"]["application_id"] == application_id
+    assert overview.json()["data"]["urgent_interview"]["hours_left"] <= 72
+
+
+@pytest.mark.asyncio
+async def test_schedule_update_excludes_self_and_checks_owner(client, db_session) -> None:
+    owner_email = "schedule-owner@example.com"
+    owner_headers = await _job_headers(client, owner_email)
+    other_headers = await _job_headers(client, "schedule-other@example.com")
+    application_id = await _direct_application(
+        client, db_session, email=owner_email, headers=owner_headers
+    )
+    start = (datetime.now(UTC) + timedelta(days=2)).replace(second=0, microsecond=0)
+    end = start + timedelta(hours=1)
+    created = await client.post(
+        "/api/v1/schedules",
+        json=_schedule_payload(start, end, application_id=application_id),
+        headers=owner_headers,
+    )
+    schedule_id = created.json()["data"]["id"]
+    second_start = end + timedelta(hours=1)
+    second = await client.post(
+        "/api/v1/schedules",
+        json=_schedule_payload(second_start, second_start + timedelta(hours=1)),
+        headers=owner_headers,
+    )
+    assert second.status_code == 201
+    self_patch = await client.patch(
+        f"/api/v1/schedules/{schedule_id}", json={"title": "更新标题"}, headers=owner_headers
+    )
+    conflict_patch = await client.patch(
+        f"/api/v1/schedules/{schedule_id}",
+        json={
+            "start_at": (second_start + timedelta(minutes=30)).isoformat(),
+            "end_at": (second_start + timedelta(hours=1)).isoformat(),
+        },
+        headers=owner_headers,
+    )
+    owner_detail = await client.get(
+        "/api/v1/schedules",
+        params={"from": start.isoformat(), "to": (end + timedelta(days=1)).isoformat()},
+        headers=owner_headers,
+    )
+    other_detail = await client.get(
+        "/api/v1/schedules",
+        params={"from": start.isoformat(), "to": (end + timedelta(days=1)).isoformat()},
+        headers=other_headers,
+    )
+    other_delete = await client.delete(f"/api/v1/schedules/{schedule_id}", headers=other_headers)
+    assert self_patch.status_code == 200
+    assert conflict_patch.status_code == 409
+    assert conflict_patch.json()["code"] == 40901
+    assert owner_detail.json()["data"][0]["company"] == "面试科技"
+    assert owner_detail.json()["data"][0]["has_sprint_pack"] is False
+    assert other_detail.json()["data"] == []
+    assert other_delete.status_code == 404

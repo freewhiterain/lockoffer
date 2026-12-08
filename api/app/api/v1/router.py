@@ -2,6 +2,7 @@ from fastapi import APIRouter
 
 from app.api.v1.applications import router as applications_router
 from app.api.v1.auth import router as auth_router
+from app.api.v1.chat import router as chat_router
 from app.api.v1.dashboard import router as dashboard_router
 from app.api.v1.jobs import router as jobs_router
 from app.api.v1.library import router as library_router
@@ -13,6 +14,7 @@ from app.api.v1.schedules import router as schedules_router
 api_v1_router = APIRouter()
 api_v1_router.include_router(applications_router, prefix="/applications", tags=["applications"])
 api_v1_router.include_router(auth_router, prefix="/auth", tags=["auth"])
+api_v1_router.include_router(chat_router, prefix="/chat", tags=["chat"])
 api_v1_router.include_router(dashboard_router, prefix="/dashboard", tags=["dashboard"])
 api_v1_router.include_router(memory_router, prefix="/memory", tags=["memory"])
 api_v1_router.include_router(jobs_router, prefix="/jobs", tags=["jobs"])

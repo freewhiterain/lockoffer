@@ -1,7 +1,6 @@
 from uuid import UUID
 
 from fastapi import BackgroundTasks
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.jobs import execute_async_job
@@ -12,7 +11,7 @@ async def request_memory_recalculation(
     db: AsyncSession,
     user_id: UUID,
     *,
-    background_tasks: BackgroundTasks | None = None,
+    background_tasks: BackgroundTasks,
 ) -> AsyncJob:
     """Persist a memory job and dispatch it after the API response is sent."""
     job = AsyncJob(
@@ -24,10 +23,5 @@ async def request_memory_recalculation(
     )
     db.add(job)
     await db.flush()
-    if background_tasks is None:
-        # Keep older internal callers compatible while they are upgraded to
-        # pass FastAPI's post-response task collection.
-        await db.execute(select(func.pg_notify("lockoffer_memory_recalculate", str(user_id))))
-    else:
-        background_tasks.add_task(execute_async_job, job.id)
+    background_tasks.add_task(execute_async_job, job.id)
     return job

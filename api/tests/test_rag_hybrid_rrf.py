@@ -4,10 +4,16 @@ from uuid import uuid4
 import pymupdf
 import pytest
 from docx import Document
-from sqlalchemy import func
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.core.jobs import execute_async_job
+from app.models.jobs import AsyncJob
 from app.models.library import LibraryChunk, LibraryDocument
+from app.models.memory import MemorySource
 from app.models.users import User
+from app.providers.embedding import MockEmbeddingProvider
+from app.providers.storage import LocalStorageProvider
 from app.services.rag.chunker import (
     MAX_DOCUMENT_BYTES,
     DocumentParseError,
@@ -167,3 +173,127 @@ async def test_hybrid_rrf_boosts_exact_keyword_and_semantic_hit(db_session) -> N
         document_ids=[docs[1].id],
     )
     assert [row["document_id"] for row in filtered] == [docs[1].id]
+
+
+async def test_document_index_job_persists_chunks_embeddings_and_source(
+    db_session, monkeypatch, tmp_path
+) -> None:
+    import app.services.rag.indexer as indexer
+
+    user = User(email=f"index-{uuid4()}@example.test", password_hash="hash", name="Indexer")
+    db_session.add(user)
+    await db_session.flush()
+    storage = LocalStorageProvider(tmp_path)
+    content = (
+        "# Kafka\n\n## 幂等消费\n\n"
+        + "消费者使用幂等键避免重复写入数据库。\n\n" * 36
+    ).encode()
+    key = await storage.put(f"users/{user.id}/library/notes.md", content, "text/markdown")
+    document = LibraryDocument(
+        user_id=user.id,
+        folder="project",
+        title="Kafka notes.md",
+        file_type=".md",
+        file_url=key,
+        file_size_bytes=len(content),
+        parse_status="pending",
+        chunk_count=0,
+    )
+    db_session.add(document)
+    await db_session.flush()
+    job = AsyncJob(
+        user_id=user.id,
+        job_type="doc_index",
+        status="pending",
+        progress=0,
+        payload={"document_id": str(document.id)},
+    )
+    db_session.add(job)
+    await db_session.commit()
+
+    monkeypatch.setattr(indexer, "create_storage_provider", lambda: storage)
+    monkeypatch.setattr(
+        indexer, "create_embedding_provider", lambda: MockEmbeddingProvider(dimensions=1024)
+    )
+    session_factory = async_sessionmaker(
+        bind=db_session.bind,
+        expire_on_commit=False,
+        join_transaction_mode="create_savepoint",
+    )
+    await execute_async_job(job.id, session_factory=session_factory)
+    await db_session.refresh(job)
+    await db_session.refresh(document)
+
+    chunks = list(
+        (
+            await db_session.scalars(
+                select(LibraryChunk)
+                .where(LibraryChunk.document_id == document.id)
+                .order_by(LibraryChunk.chunk_index)
+            )
+        ).all()
+    )
+    source = await db_session.scalar(
+        select(MemorySource).where(
+            MemorySource.user_id == user.id,
+            MemorySource.source_type == "library_doc",
+            MemorySource.ref_id == document.id,
+        )
+    )
+
+    assert job.status == "succeeded"
+    assert job.progress == 100
+    assert job.result == {"document_id": str(document.id), "chunk_count": len(chunks)}
+    assert document.parse_status == "indexed"
+    assert document.chunk_count == len(chunks) >= 2
+    assert all(len(chunk.embedding) == 1024 for chunk in chunks)
+    assert chunks[0].heading_path == "Kafka > 幂等消费"
+    assert source is not None and source.reliability == 0.0
+
+
+async def test_document_index_job_marks_invalid_document_failed(
+    db_session, monkeypatch, tmp_path
+) -> None:
+    import app.services.rag.indexer as indexer
+
+    user = User(email=f"index-fail-{uuid4()}@example.test", password_hash="hash", name="Indexer")
+    db_session.add(user)
+    await db_session.flush()
+    storage = LocalStorageProvider(tmp_path)
+    key = await storage.put(f"users/{user.id}/library/broken.md", b"\xff")
+    document = LibraryDocument(
+        user_id=user.id,
+        folder="notes",
+        title="broken.md",
+        file_type=".md",
+        file_url=key,
+        file_size_bytes=1,
+        parse_status="pending",
+        chunk_count=0,
+    )
+    db_session.add(document)
+    await db_session.flush()
+    job = AsyncJob(
+        user_id=user.id,
+        job_type="doc_index",
+        status="pending",
+        progress=0,
+        payload={"document_id": str(document.id)},
+    )
+    db_session.add(job)
+    await db_session.commit()
+
+    monkeypatch.setattr(indexer, "create_storage_provider", lambda: storage)
+    session_factory = async_sessionmaker(
+        bind=db_session.bind,
+        expire_on_commit=False,
+        join_transaction_mode="create_savepoint",
+    )
+    await execute_async_job(job.id, session_factory=session_factory)
+    await db_session.refresh(job)
+    await db_session.refresh(document)
+
+    assert job.status == "failed"
+    assert job.error_message == "DocumentParseError: document indexing failed"
+    assert document.parse_status == "failed"
+    assert document.chunk_count == 0

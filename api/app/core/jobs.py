@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.database import AsyncSessionLocal
-from app.models import AsyncJob
+from app.models import AsyncJob, LibraryDocument
 from app.services.memory_engine.recompute import recompute_user_memory
 
 SessionFactory = async_sessionmaker[AsyncSession]
@@ -30,21 +30,37 @@ async def execute_async_job(
         await db.commit()
 
         try:
-            if job.job_type != "memory_recompute":
-                raise ValueError("unsupported async job type")
-
             async def record_progress(progress: int) -> None:
                 job.progress = max(job.progress, min(99, max(1, progress)))
                 await db.commit()
 
-            result = await recompute_user_memory(
-                db,
-                user_id=job.user_id,
-                progress_callback=record_progress,
-            )
-            job.status = "completed"
+            if job.job_type == "memory_recompute":
+                result = await recompute_user_memory(
+                    db,
+                    user_id=job.user_id,
+                    progress_callback=record_progress,
+                )
+                job.status = "completed"
+                job.result = result
+            elif job.job_type == "doc_index":
+                document_id = UUID(str(job.payload.get("document_id", "")))
+                from app.services.rag.indexer import index_library_document
+
+                chunk_count = await index_library_document(
+                    db,
+                    document_id=document_id,
+                    user_id=job.user_id,
+                    progress_callback=record_progress,
+                )
+                job.status = "succeeded"
+                job.result = {
+                    "document_id": str(document_id),
+                    "chunk_count": chunk_count,
+                }
+            else:
+                raise ValueError("unsupported async job type")
+
             job.progress = 100
-            job.result = result
             job.error_message = None
             await db.commit()
         except Exception as error:
@@ -56,7 +72,23 @@ async def execute_async_job(
                 return
             failed_job.status = "failed"
             failed_job.progress = max(1, failed_job.progress)
-            failed_job.error_message = (
-                f"{type(error).__name__}: memory recomputation failed"
-            )
+            if failed_job.job_type == "doc_index":
+                try:
+                    document_id = UUID(str(failed_job.payload.get("document_id", "")))
+                except ValueError:
+                    document_id = None
+                if document_id is not None:
+                    document = await db.scalar(
+                        select(LibraryDocument).where(
+                            LibraryDocument.id == document_id,
+                            LibraryDocument.user_id == failed_job.user_id,
+                        )
+                    )
+                    if document is not None:
+                        document.parse_status = "failed"
+                failed_job.error_message = f"{type(error).__name__}: document indexing failed"
+            else:
+                failed_job.error_message = (
+                    f"{type(error).__name__}: memory recomputation failed"
+                )
             await db.commit()

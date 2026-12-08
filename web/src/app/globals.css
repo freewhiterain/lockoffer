@@ -1,0 +1,98 @@
+@import "tailwindcss";
+
+:root {
+  /* Canvas and surfaces */
+  --bg-canvas: #F6F8F7;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #EEF2F0;
+  --bg-elevated: rgba(255, 255, 255, 0.86);
+
+  /* Text hierarchy */
+  --text-primary: #0E1715;
+  --text-secondary: #475854;
+  --text-muted: #7C8D88;
+
+  /* Borders and dividers */
+  --border-subtle: #E4EAE7;
+  --border-strong: #CBD5D0;
+
+  /* LockOffer brand */
+  --brand-primary: #0F3D3E;
+  --brand-primary-hover: #155253;
+  --brand-soft: #E6F1F0;
+  --brand-ring: rgba(15, 61, 62, 0.16);
+
+  /* Semantic status colors */
+  --status-mastered: #0D9488;
+  --status-mastered-bg: #E6F7F5;
+  --status-warning: #D97706;
+  --status-warning-bg: #FEF5E7;
+  --status-danger: #DC2626;
+  --status-danger-bg: #FDECEC;
+  --status-neutral: #64748B;
+  --status-neutral-bg: #F1F5F9;
+
+  /* Restrained shadows and radii */
+  --shadow-card: 0 1px 2px rgba(14, 23, 21, 0.04), 0 4px 16px -4px rgba(14, 23, 21, 0.04);
+  --shadow-float: 0 8px 30px -6px rgba(15, 61, 62, 0.12), 0 2px 8px rgba(14, 23, 21, 0.05);
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+}
+
+@theme inline {
+  --color-bg-canvas: var(--bg-canvas);
+  --color-bg-surface: var(--bg-surface);
+  --color-bg-subtle: var(--bg-subtle);
+  --color-bg-elevated: var(--bg-elevated);
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-muted: var(--text-muted);
+  --color-border-subtle: var(--border-subtle);
+  --color-border-strong: var(--border-strong);
+  --color-brand-primary: var(--brand-primary);
+  --color-brand-primary-hover: var(--brand-primary-hover);
+  --color-brand-soft: var(--brand-soft);
+  --color-brand-ring: var(--brand-ring);
+  --color-status-mastered: var(--status-mastered);
+  --color-status-mastered-bg: var(--status-mastered-bg);
+  --color-status-warning: var(--status-warning);
+  --color-status-warning-bg: var(--status-warning-bg);
+  --color-status-danger: var(--status-danger);
+  --color-status-danger-bg: var(--status-danger-bg);
+  --color-status-neutral: var(--status-neutral);
+  --color-status-neutral-bg: var(--status-neutral-bg);
+  --shadow-soft-card: var(--shadow-card);
+  --shadow-soft-float: var(--shadow-float);
+  --radius-badge: var(--radius-sm);
+  --radius-control: var(--radius-md);
+  --radius-card: var(--radius-lg);
+  --radius-panel: var(--radius-xl);
+  --font-sans: "Plus Jakarta Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-display: "Newsreader", "Noto Serif SC", Georgia, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  min-height: 100%;
+}
+
+body {
+  min-height: 100vh;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+
+::selection {
+  background-color: var(--brand-soft);
+  color: var(--brand-primary);
+}

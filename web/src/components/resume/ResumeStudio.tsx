@@ -1,0 +1,215 @@
+"use client";
+
+import { AlertCircle, ArrowDownToLine, ChevronDown, History, RotateCcw, Sparkles, X } from "lucide-react";
+import Link from "next/link";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+
+import { ResumeContentEditor } from "@/components/resume/ResumeContentEditor";
+import { RESUME_TEMPLATES, type ResumeTemplateProps } from "@/components/resume/templates";
+import { RESUME_TEMPLATE_IDS, type ResumeRecord, type ResumeRevisionRecord, type ResumeSavePayload, type ResumeTemplateId } from "@/lib/resume-schema";
+
+interface ResumeStudioProps {
+  resume: ResumeRecord;
+  revisions: ResumeRevisionRecord[];
+  onSave: (payload: ResumeSavePayload) => Promise<ResumeRecord>;
+  onRestore: (revisionId: string) => Promise<ResumeRecord>;
+  onExport: () => Promise<void>;
+}
+
+type ResumeDraft = ResumeSavePayload;
+
+function toDraft(resume: ResumeRecord): ResumeDraft {
+  return {
+    title: resume.title,
+    template_id: resume.template_id,
+    target_job_id: resume.target_job_id,
+    content_json: resume.content_json,
+    style_config: resume.style_config,
+  };
+}
+
+function makeFingerprint(draft: ResumeDraft): string {
+  return JSON.stringify(draft);
+}
+
+function formatRevisionDate(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "时间未知";
+  return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(date);
+}
+
+export function ResumeStudio({ resume, revisions, onSave, onRestore, onExport }: ResumeStudioProps) {
+  const [draft, setDraft] = useState<ResumeDraft>(() => toDraft(resume));
+  const [version, setVersion] = useState(resume.version);
+  const [saveState, setSaveState] = useState<"saved" | "dirty" | "saving" | "error">("saved");
+  const [saveError, setSaveError] = useState("");
+  const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportError, setExportError] = useState("");
+  const [selectedBullet, setSelectedBullet] = useState<{ path: string; text: string } | null>(null);
+  const [pages, setPages] = useState(1);
+  const savedFingerprint = useRef(makeFingerprint(toDraft(resume)));
+  const saveCallback = useRef(onSave);
+  const fingerprint = useMemo(() => makeFingerprint(draft), [draft]);
+  const template = RESUME_TEMPLATES[draft.template_id];
+  const Template = template.component as React.ComponentType<ResumeTemplateProps>;
+
+  useEffect(() => { saveCallback.current = onSave; }, [onSave]);
+
+  useEffect(() => {
+    if (fingerprint === savedFingerprint.current) return;
+    setSaveState("dirty");
+    const timer = window.setTimeout(async () => {
+      setSaveState("saving");
+      setSaveError("");
+      try {
+        const saved = await saveCallback.current(draft);
+        savedFingerprint.current = fingerprint;
+        setVersion(saved.version);
+        setSaveState("saved");
+      } catch (cause) {
+        setSaveError(cause instanceof Error ? cause.message : "保存失败，请稍后重试");
+        setSaveState("error");
+      }
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [draft, fingerprint]);
+
+  useEffect(() => {
+    const paper = document.getElementById("resume-paper");
+    if (!paper) return;
+    const updatePages = () => setPages(Math.max(1, Math.ceil(paper.scrollHeight / 1122)));
+    updatePages();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(updatePages);
+    observer.observe(paper);
+    return () => observer.disconnect();
+  }, [draft, template]);
+
+  function updateDraft(patch: Partial<ResumeDraft>) {
+    setDraft((current) => ({ ...current, ...patch }));
+  }
+
+  async function restoreRevision(revisionId: string) {
+    setRestoreBusy(true);
+    try {
+      const restored = await onRestore(revisionId);
+      const nextDraft = toDraft(restored);
+      setDraft(nextDraft);
+      savedFingerprint.current = makeFingerprint(nextDraft);
+      setVersion(restored.version);
+      setSaveState("saved");
+      setHistoryOpen(false);
+    } catch (cause) {
+      setSaveError(cause instanceof Error ? cause.message : "恢复版本失败");
+      setSaveState("error");
+    } finally {
+      setRestoreBusy(false);
+    }
+  }
+
+  async function exportPdf() {
+    setExportBusy(true);
+    setExportError("");
+    try {
+      await onExport();
+    } catch (cause) {
+      setExportError(cause instanceof Error ? cause.message : "PDF 导出失败，请稍后重试");
+    } finally {
+      setExportBusy(false);
+    }
+  }
+
+  const saveLabel = saveState === "saving"
+    ? "保存中…"
+    : saveState === "dirty"
+      ? "等待自动保存…"
+      : saveState === "error"
+        ? "保存失败"
+        : `已保存 · v${version}`;
+
+  return (
+    <div className="resume-studio-page">
+      <header className="resume-studio-toolbar">
+        <div className="resume-title-control">
+          <label className="workspace-eyebrow" htmlFor="resume-title">简历名称</label>
+          <input id="resume-title" onChange={(event) => updateDraft({ title: event.target.value })} value={draft.title} />
+          <span className={`resume-save-state save-${saveState}`} role={saveState === "error" ? "alert" : "status"}>{saveLabel}</span>
+        </div>
+        <div className="resume-toolbar-actions">
+          <div className="resume-template-picker">
+            <button aria-expanded={templateMenuOpen} aria-label="切换简历模板" onClick={() => setTemplateMenuOpen((open) => !open)} type="button">
+              <span>模板 · {template.name}</span><ChevronDown size={14} />
+            </button>
+            {templateMenuOpen && (
+              <div aria-label="选择模板" className="resume-template-menu" role="listbox">
+                {RESUME_TEMPLATE_IDS.map((id) => (
+                  <button aria-selected={draft.template_id === id} key={id} onClick={() => {
+                    updateDraft({ template_id: id });
+                    setTemplateMenuOpen(false);
+                  }} role="option" type="button">
+                    <strong>{RESUME_TEMPLATES[id].name}</strong><span>{RESUME_TEMPLATES[id].direction}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <label className="resume-smart-toggle"><input checked={draft.style_config.smart_one_page} onChange={(event) => updateDraft({ style_config: { ...draft.style_config, smart_one_page: event.target.checked } })} type="checkbox" />智能一页</label>
+          <button className="resume-history-button" onClick={() => setHistoryOpen(true)} type="button"><History size={15} />版本历史</button>
+          <button className="button button-primary resume-export-button" disabled={exportBusy} onClick={() => void exportPdf()} type="button">
+            <ArrowDownToLine size={15} />{exportBusy ? "导出中…" : "导出 PDF"}
+          </button>
+        </div>
+      </header>
+
+      {(saveError || exportError) && <div className="resume-error-banner" role="alert"><AlertCircle size={15} />{saveError || exportError}</div>}
+
+      <div className="resume-studio-layout">
+        <aside aria-label="简历内容编辑" className="resume-edit-column">
+          <ResumeContentEditor content={draft.content_json} onChange={(content_json) => updateDraft({ content_json })} />
+        </aside>
+
+        <section aria-label="简历实时预览" className="resume-preview-column">
+          <div className="resume-preview-heading"><div><p className="workspace-eyebrow">LIVE PREVIEW</p><h2>A4 纸面预览</h2></div><span className="resume-page-count">当前 {pages} 页</span></div>
+          <div className="resume-preview-viewport">
+            <div className="resume-preview-paper">
+              <Template content={draft.content_json} highlights={selectedBullet ? { [selectedBullet.path]: "changed" } : undefined} onSelectBullet={(path, text) => setSelectedBullet({ path, text })} paperId="resume-paper" style={draft.style_config} />
+            </div>
+            {pages > 1 && <div className="resume-page-break-note" role="note">开启智能一页或精简约 {Math.max(1, Math.ceil(pages * 2))} 行，即可压成一页。</div>}
+          </div>
+          {selectedBullet && <div aria-label="所选经历快捷工具" className="resume-inline-tools" role="toolbar"><span>已选择一条经历</span><button disabled title="将在简历 AI 模块启用" type="button">AI 精修此条</button><button disabled title="将在简历 AI 模块启用" type="button">STAR 重写</button><button disabled title="将在简历 AI 模块启用" type="button">检查是否写高了</button></div>}
+          <div className="resume-preview-meta"><span>Noto Sans SC · {draft.style_config.font_size_pt.toFixed(1)}pt · 行距 {draft.style_config.line_height.toFixed(2)}</span><span>210 × 297 mm</span></div>
+        </section>
+
+        <aside aria-label="简历准备助手" className="resume-assistant-column">
+          <div className="resume-assistant-heading"><span><Sparkles size={15} /></span><div><p className="workspace-eyebrow">STUDIO ASSISTANT</p><h2>简历搭档</h2></div></div>
+          {resume.pending_suggestions?.length ? (
+            <div className="resume-pending-suggestions"><p>待审阅建议 · {resume.pending_suggestions.length}</p>{resume.pending_suggestions.map((item) => <article key={item.id}><strong>{item.suggestion_type}</strong><p>{item.reason}</p></article>)}</div>
+          ) : (
+            <div className="resume-assistant-empty"><span>◇</span><strong>先把经历写进来</strong><p>完成内容整理后，可在下一步对照岗位、审阅改写建议，并回看每条建议的依据。</p></div>
+          )}
+          <div className="resume-style-panel">
+            <div className="resume-edit-section-heading"><div><p className="workspace-eyebrow">PAGE STYLE</p><h3>版式微调</h3></div></div>
+            <label className="resume-field" htmlFor="resume-font-size"><span>正文字号</span><input id="resume-font-size" max="14" min="8.8" onChange={(event) => updateDraft({ style_config: { ...draft.style_config, font_size_pt: Number(event.target.value) } })} step="0.1" type="number" value={draft.style_config.font_size_pt} /></label>
+            <label className="resume-field" htmlFor="resume-line-height"><span>行距</span><input id="resume-line-height" max="1.8" min="1.15" onChange={(event) => updateDraft({ style_config: { ...draft.style_config, line_height: Number(event.target.value) } })} step="0.01" type="number" value={draft.style_config.line_height} /></label>
+            <label className="resume-field" htmlFor="resume-page-margin"><span>页边距</span><input id="resume-page-margin" max="24" min="8" onChange={(event) => updateDraft({ style_config: { ...draft.style_config, page_margin_mm: Number(event.target.value) } })} type="number" value={draft.style_config.page_margin_mm} /></label>
+            <label className="resume-color-field" htmlFor="resume-accent"><span>主题色</span><input id="resume-accent" onChange={(event) => updateDraft({ style_config: { ...draft.style_config, accent_color: event.target.value } })} type="color" value={draft.style_config.accent_color} /></label>
+            <label className="resume-field" htmlFor="resume-font-family"><span>字体风格</span><select id="resume-font-family" onChange={(event) => updateDraft({ style_config: { ...draft.style_config, font_family: event.target.value as ResumeDraft["style_config"]["font_family"] } })} value={draft.style_config.font_family}><option value="noto-sans">Noto Sans SC</option><option value="noto-serif">Noto Serif SC</option></select></label>
+          </div>
+          <Link className="resume-assistant-link" href="/templates">浏览全部模板 <ChevronDown size={14} /></Link>
+        </aside>
+      </div>
+
+      {historyOpen && (
+        <div className="resume-history-backdrop" onClick={() => setHistoryOpen(false)}>
+          <section aria-label="简历版本历史" aria-modal="true" className="resume-history-dialog" onClick={(event) => event.stopPropagation()} role="dialog">
+            <div className="resume-history-heading"><div><p className="workspace-eyebrow">VERSION HISTORY</p><h2>简历版本历史</h2></div><button aria-label="关闭版本历史" onClick={() => setHistoryOpen(false)} type="button"><X size={16} /></button></div>
+            {revisions.length ? <ol className="resume-revision-list">{[...revisions].sort((a, b) => b.version - a.version).map((revision) => <li key={revision.id}><div><strong>v{revision.version} <span>{revision.change_summary || "手动保存"}</span></strong><time>{formatRevisionDate(revision.created_at)}</time></div><button disabled={restoreBusy} onClick={() => void restoreRevision(revision.id)} type="button"><RotateCcw size={13} />{restoreBusy ? "恢复中…" : `恢复 v${revision.version}`}</button></li>)}</ol> : <div className="resume-history-empty">保存后的简历版本会保留在这里。</div>}
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}

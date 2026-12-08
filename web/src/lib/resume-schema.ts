@@ -124,6 +124,49 @@ export type ResumeContent = z.infer<typeof ResumeContentSchema>;
 export type ResumeStyleConfig = z.infer<typeof ResumeStyleConfigSchema>;
 export type ResumeBullet = ResumeContent["internships"][number]["bullets"][number];
 export type ResumeTemplateIdValue = (typeof RESUME_TEMPLATE_IDS)[number];
+export type EducationEntry = ResumeContent["education"][number];
+export type InternshipEntry = ResumeContent["internships"][number];
+export type ProjectEntry = ResumeContent["projects"][number];
+export type SkillEntry = ResumeContent["skills"][number];
+export type AwardEntry = ResumeContent["awards"][number];
+
+export interface ResumeRecord {
+  id: string;
+  user_id: string;
+  title: string;
+  template_id: ResumeTemplateId;
+  target_job_id: string | null;
+  target_job?: { id: string; company: string; title: string } | null;
+  content_json: ResumeContent;
+  style_config: ResumeStyleConfig;
+  version: number;
+  is_primary: boolean;
+  pending_suggestions_count?: number;
+  pending_suggestions?: Array<{
+    id: string;
+    section_path: string;
+    suggestion_type: string;
+    original_text: string;
+    suggested_text: string | null;
+    reason: string;
+    evidence_source: Record<string, unknown>;
+  }>;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ResumeRevisionRecord {
+  id: string;
+  version: number;
+  content_json: ResumeContent;
+  change_summary: string | null;
+  created_at: string;
+}
+
+export type ResumeSavePayload = Pick<
+  ResumeRecord,
+  "title" | "template_id" | "target_job_id" | "content_json" | "style_config"
+>;
 
 export function reorderResumeSections(
   sections: readonly ResumeSectionId[],

@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+from uuid import uuid4
+
 import pytest
 from pydantic import ValidationError
+from sqlalchemy import select
 
+from app.models import MemorySource, Resume, ResumeRevision, User
 from app.schemas.resume import TEMPLATE_IDS, ResumeContent, ResumeStyleConfig
 
 
@@ -18,33 +22,39 @@ def sample_resume() -> dict:
             "avatar_url": None,
         },
         "section_order": ["education", "internships", "projects", "skills", "awards"],
-        "education": [{
-            "id": "edu_1",
-            "school": "XX 大学",
-            "degree": "本科 · 计算机科学与技术",
-            "start_date": "2023.09",
-            "end_date": "2027.06",
-            "gpa": "3.82/4.0（前 10%）",
-            "highlights": ["核心课程：操作系统、计算机网络、数据库系统"],
-        }],
-        "internships": [{
-            "id": "int_1",
-            "company": "星河科技",
-            "role": "后端开发实习生",
-            "start_date": "2026.06",
-            "end_date": "2026.09",
-            "city": "上海",
-            "bullets": [{"id": "b_1", "text": "使用 Kafka 重构订单异步链路。"}],
-        }],
-        "projects": [{
-            "id": "proj_1",
-            "name": "库存扣减系统",
-            "role": "核心开发者",
-            "start_date": "2025.11",
-            "end_date": "2026.03",
-            "tech_stack": ["Go", "Redis"],
-            "bullets": [{"id": "b_2", "text": "使用 Redis Lua 实现原子预扣减。"}],
-        }],
+        "education": [
+            {
+                "id": "edu_1",
+                "school": "XX 大学",
+                "degree": "本科 · 计算机科学与技术",
+                "start_date": "2023.09",
+                "end_date": "2027.06",
+                "gpa": "3.82/4.0（前 10%）",
+                "highlights": ["核心课程：操作系统、计算机网络、数据库系统"],
+            }
+        ],
+        "internships": [
+            {
+                "id": "int_1",
+                "company": "星河科技",
+                "role": "后端开发实习生",
+                "start_date": "2026.06",
+                "end_date": "2026.09",
+                "city": "上海",
+                "bullets": [{"id": "b_1", "text": "使用 Kafka 重构订单异步链路。"}],
+            }
+        ],
+        "projects": [
+            {
+                "id": "proj_1",
+                "name": "库存扣减系统",
+                "role": "核心开发者",
+                "start_date": "2025.11",
+                "end_date": "2026.03",
+                "tech_stack": ["Go", "Redis"],
+                "bullets": [{"id": "b_2", "text": "使用 Redis Lua 实现原子预扣减。"}],
+            }
+        ],
         "skills": [{"id": "sk_1", "category": "编程语言", "items": "Go、Python"}],
         "awards": [{"id": "aw_1", "title": "区域赛银奖", "date": "2025.11", "detail": ""}],
     }
@@ -96,3 +106,236 @@ def test_template_allowlist_contains_exactly_six_templates() -> None:
         "executive-split",
         "academic-minimal",
     )
+
+
+async def resume_auth(client) -> dict[str, str]:
+    response = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": f"resume-{uuid4().hex}@example.com",
+            "password": "ValidPass123",
+            "name": "周行",
+        },
+    )
+    assert response.status_code == 201
+    return {"Authorization": f"Bearer {response.json()['data']['access_token']}"}
+
+
+async def create_resume(client, headers: dict[str, str], *, content: dict | None = None) -> dict:
+    response = await client.post(
+        "/api/v1/resumes",
+        headers=headers,
+        json={"title": "后端工程师简历", "content_json": content or sample_resume()},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["data"]
+
+
+@pytest.mark.asyncio
+async def test_create_update_resume_increments_version_and_revision(client, db_session) -> None:
+    headers = await resume_auth(client)
+    created = await create_resume(client, headers)
+    updated_content = sample_resume()
+    updated_content["basics"]["headline"] = "资深后端开发工程师"
+
+    response = await client.patch(
+        f"/api/v1/resumes/{created['id']}",
+        headers=headers,
+        json={"content_json": updated_content},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"]["version"] == 2
+    assert response.json()["data"]["content_json"]["basics"]["headline"] == "资深后端开发工程师"
+    revisions = (
+        await db_session.scalars(
+            select(ResumeRevision).where(ResumeRevision.resume_id == created["id"])
+        )
+    ).all()
+    assert [revision.version for revision in revisions] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_switch_template_preserves_content_json(client) -> None:
+    headers = await resume_auth(client)
+    created = await create_resume(client, headers)
+
+    response = await client.patch(
+        f"/api/v1/resumes/{created['id']}",
+        headers=headers,
+        json={"template_id": "compact-tech"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"]["template_id"] == "compact-tech"
+    assert response.json()["data"]["content_json"] == created["content_json"]
+    assert (
+        response.json()["data"]["content_json"]["section_order"]
+        == created["content_json"]["section_order"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_duplicate_and_restore_revision(client, db_session) -> None:
+    headers = await resume_auth(client)
+    created = await create_resume(client, headers)
+    initial_content = created["content_json"]
+    changed = sample_resume()
+    changed["basics"]["headline"] = "更新后的求职方向"
+    edited = await client.patch(
+        f"/api/v1/resumes/{created['id']}", headers=headers, json={"content_json": changed}
+    )
+    assert edited.status_code == 200
+
+    duplicate = await client.post(f"/api/v1/resumes/{created['id']}/duplicate", headers=headers)
+    assert duplicate.status_code == 201
+    clone = duplicate.json()["data"]
+    assert clone["id"] != created["id"]
+    assert clone["content_json"] == changed
+
+    history = await client.get(f"/api/v1/resumes/{created['id']}/revisions", headers=headers)
+    assert history.status_code == 200
+    first_revision = next(item for item in history.json()["data"] if item["version"] == 1)
+    restored = await client.post(
+        f"/api/v1/resumes/{created['id']}/revisions/{first_revision['id']}/restore",
+        headers=headers,
+    )
+    assert restored.status_code == 200
+    assert restored.json()["data"]["version"] == 3
+    assert restored.json()["data"]["content_json"] == initial_content
+    revision_versions = (
+        await db_session.scalars(
+            select(ResumeRevision.version).where(ResumeRevision.resume_id == created["id"])
+        )
+    ).all()
+    assert revision_versions == [1, 2, 3]
+
+
+@pytest.mark.asyncio
+async def test_delete_resume_invalidates_memory_source_and_requests_recalculation(
+    client, db_session, monkeypatch
+) -> None:
+    headers = await resume_auth(client)
+    created = await create_resume(client, headers)
+    resume = await db_session.get(Resume, created["id"])
+    assert resume is not None
+    user = await db_session.scalar(select(User).where(User.email.like("resume-%@example.com")))
+    assert user is not None
+    source = MemorySource(
+        source_key=f"resume:{resume.id}:v1",
+        user_id=user.id,
+        source_type="resume",
+        ref_id=resume.id,
+        version=1,
+        reliability=0.3,
+        occurred_at=resume.created_at,
+        content_text="resume evidence",
+    )
+    db_session.add(source)
+    await db_session.commit()
+    calls = []
+
+    async def record_recalculation(db, user_id):
+        calls.append((db, user_id))
+
+    monkeypatch.setattr("app.api.v1.resumes.request_memory_recalculation", record_recalculation)
+    response = await client.delete(f"/api/v1/resumes/{created['id']}", headers=headers)
+
+    assert response.status_code == 200
+    await db_session.refresh(source)
+    assert source.is_superseded is True
+    assert len(calls) == 1 and calls[0][1] == user.id
+
+
+@pytest.mark.asyncio
+async def test_print_route_signature_verification() -> None:
+    from app.providers.pdf_renderer import generate_print_signature, verify_print_signature
+
+    resume_id = "94f17e45-e12e-4c31-9650-32491174bf13"
+    now = 1_800_000_000
+    token = generate_print_signature(resume_id, now=now)
+
+    assert verify_print_signature(resume_id, token, now=now + 1)
+    assert not verify_print_signature(resume_id, token, now=now + 61)
+    assert not verify_print_signature("f584ad2f-fb3e-4dd2-a7ea-af5fc85870a3", token, now=now + 1)
+
+
+def test_smart_one_page_compression_steps() -> None:
+    from app.providers.pdf_renderer import compute_compression_plan
+
+    assert compute_compression_plan(1080).pages == 1
+    assert compute_compression_plan(1080).steps == ()
+    assert compute_compression_plan(1240).pages == 1
+    assert len(compute_compression_plan(1240).steps) > 0
+    assert compute_compression_plan(2100).pages == 2
+
+
+@pytest.mark.asyncio
+async def test_pdf_export_returns_valid_pdf_bytes(client, monkeypatch) -> None:
+    headers = await resume_auth(client)
+    created = await create_resume(client, headers)
+
+    async def fake_render_resume_pdf(*args, **kwargs):
+        return b"%PDF-1.7\nmock resume pdf"
+
+    monkeypatch.setattr("app.api.v1.resumes.render_resume_pdf", fake_render_resume_pdf)
+    response = await client.post(f"/api/v1/resumes/{created['id']}/export-pdf", headers=headers)
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/pdf")
+    assert response.headers["x-resume-pages"] == "1"
+    assert response.content.startswith(b"%PDF-")
+
+
+@pytest.mark.asyncio
+async def test_print_route_requires_a_resume_bound_signature(client) -> None:
+    from app.providers.pdf_renderer import generate_print_signature
+
+    headers = await resume_auth(client)
+    created = await create_resume(client, headers)
+    resume_id = created["id"]
+
+    missing = await client.get(f"/api/v1/resumes/{resume_id}/print")
+    assert missing.status_code == 403
+    valid_token = generate_print_signature(resume_id)
+    valid = await client.get(f"/api/v1/resumes/{resume_id}/print", params={"token": valid_token})
+    assert valid.status_code == 200
+    assert valid.json()["data"]["id"] == resume_id
+    assert valid.headers["cache-control"] == "no-store"
+    swapped_token = generate_print_signature("f584ad2f-fb3e-4dd2-a7ea-af5fc85870a3")
+    swapped = await client.get(
+        f"/api/v1/resumes/{resume_id}/print", params={"token": swapped_token}
+    )
+    assert swapped.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_resume_mutation_and_history_routes_are_owner_scoped(client) -> None:
+    owner_headers = await resume_auth(client)
+    created = await create_resume(client, owner_headers)
+    other_headers = await resume_auth(client)
+    resume_id = created["id"]
+
+    own_list = await client.get("/api/v1/resumes", headers=other_headers)
+    assert own_list.status_code == 200
+    assert own_list.json()["data"] == []
+    assert (
+        await client.get(f"/api/v1/resumes/{resume_id}", headers=other_headers)
+    ).status_code == 404
+    assert (
+        await client.patch(
+            f"/api/v1/resumes/{resume_id}", headers=other_headers, json={"title": "越权修改"}
+        )
+    ).status_code == 404
+    assert (
+        await client.post(f"/api/v1/resumes/{resume_id}/duplicate", headers=other_headers)
+    ).status_code == 404
+    assert (
+        await client.get(f"/api/v1/resumes/{resume_id}/revisions", headers=other_headers)
+    ).status_code == 404
+    assert (
+        await client.delete(f"/api/v1/resumes/{resume_id}", headers=other_headers)
+    ).status_code == 404
+    assert (
+        await client.post(f"/api/v1/resumes/{resume_id}/export-pdf", headers=other_headers)
+    ).status_code == 404

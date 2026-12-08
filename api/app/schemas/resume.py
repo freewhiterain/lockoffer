@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -132,7 +133,7 @@ class ResumeStyleConfig(StrictModel):
 class ResumeCreateBody(StrictModel):
     title: Annotated[str, Field(min_length=1, max_length=120)] = "我的简历"
     template_id: ResumeTemplateId = "atelier-clean"
-    target_job_id: str | None = None
+    target_job_id: UUID | None = None
     content_json: ResumeContent = Field(default_factory=ResumeContent)
     style_config: ResumeStyleConfig = Field(default_factory=ResumeStyleConfig)
 
@@ -140,6 +141,6 @@ class ResumeCreateBody(StrictModel):
 class ResumePatchBody(StrictModel):
     title: Annotated[str, Field(min_length=1, max_length=120)] | None = None
     template_id: ResumeTemplateId | None = None
-    target_job_id: str | None = None
+    target_job_id: UUID | None = None
     content_json: ResumeContent | None = None
     style_config: ResumeStyleConfig | None = None

@@ -6,9 +6,11 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 
 import { ApiError, apiRequest } from "@/lib/api";
 import { loadAuthSession } from "@/lib/auth";
+import InterviewRetryCompare from "@/components/interview/InterviewRetryCompare";
 import {
   interviewTypeLabel,
   submitInterviewAnswer,
+  type InterviewRetryComparison,
   type InterviewSessionPayload,
   type InterviewTurn,
 } from "@/lib/interviews";
@@ -35,6 +37,10 @@ export default function InterviewRoomPage() {
   const [voiceMode, setVoiceMode] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [retryTurnId, setRetryTurnId] = useState<string | null>(null);
+  const [retryQuestion, setRetryQuestion] = useState("");
+  const [retryAnswer, setRetryAnswer] = useState("");
+  const [retryComparisons, setRetryComparisons] = useState<Record<string, InterviewRetryComparison>>({});
 
   const loadSession = useCallback(async (accessToken: string) => {
     const loaded = await apiRequest<InterviewSessionPayload>(
@@ -147,6 +153,48 @@ export default function InterviewRoomPage() {
     }
   }
 
+  async function startRetry(turn: InterviewTurn) {
+    if (!token || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await apiRequest<{ retry_question_text: string }>(
+        `/interviews/turns/${turn.id}/retry/start`,
+        { method: "POST", accessToken: token },
+      );
+      setRetryTurnId(turn.id);
+      setRetryQuestion(result.retry_question_text);
+      setRetryAnswer("");
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : "二刷题目生成失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitRetry(turn: InterviewTurn) {
+    if (!token || busy || !retryAnswer.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await apiRequest<{ comparison: InterviewRetryComparison }>(
+        `/interviews/turns/${turn.id}/retry/submit`,
+        {
+          method: "POST",
+          accessToken: token,
+          body: JSON.stringify({ answer_text: retryAnswer.trim() }),
+        },
+      );
+      setRetryComparisons((current) => ({ ...current, [turn.id]: result.comparison }));
+      setRetryTurnId(null);
+      setRetryAnswer("");
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : "二刷回答提交失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function speakQuestion() {
     if (!window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") return;
     window.speechSynthesis.cancel();
@@ -212,6 +260,46 @@ export default function InterviewRoomPage() {
             <section className="interview-room-report" aria-label="本场复盘报告">
               <div className="interview-room-report-score"><strong>{String(report.total_score ?? payload.session.total_score ?? 0)}</strong><span>SESSION SCORE</span></div>
               <div><span className="interview-room-report-kicker">练习完成</span><h2>{String(report.summary ?? "本场练习已完成，复盘结果已保存。")}</h2><p>低分考点可以一题二刷，系统会保留初答与重答的差异。</p></div>
+            </section>
+          )}
+
+          {finished && payload.turns.some((turn) => turn.answer_text && turn.score !== null && turn.score < 75) && (
+            <section className="interview-room-retry-list" aria-label="复测薄弱考点">
+              <div className="interview-room-retry-heading"><span>SECOND PASS</span><h2>把薄弱题再答一遍</h2><p>保留初答分数，对照你补充的证据与表达。</p></div>
+              {payload.turns.filter((turn) => turn.answer_text && turn.score !== null && turn.score < 75).map((turn) => {
+                const localComparison = retryComparisons[turn.id];
+                const evaluation = turn.evaluation ?? {};
+                const savedRetryEvaluation = evaluation.retry_evaluation;
+                const savedComparison = turn.retry_score !== null && turn.retry_answer_text
+                  ? {
+                    turn_id: turn.id,
+                    topic_key: turn.topic_key,
+                    initial_score: turn.score ?? 0,
+                    retry_score: turn.retry_score,
+                    delta: turn.retry_score - (turn.score ?? 0),
+                    initial_answer: turn.answer_text,
+                    retry_answer: turn.retry_answer_text,
+                    diff_summary: turn.retry_diff_summary ?? "二刷结果已保存。",
+                    initial_evaluation: Object.fromEntries(Object.entries(evaluation).filter(([key]) => !["retry_evaluation", "retry_score_delta"].includes(key))),
+                    retry_evaluation: savedRetryEvaluation && typeof savedRetryEvaluation === "object" ? savedRetryEvaluation as Record<string, unknown> : {},
+                  } satisfies InterviewRetryComparison
+                  : null;
+                const comparison = localComparison ?? savedComparison;
+                return (
+                  <article className="interview-room-retry-card" key={turn.id}>
+                    <div className="interview-room-retry-card-title"><strong>{turn.topic_key}</strong><span>初答 {turn.score} 分</span></div>
+                    {comparison ? <InterviewRetryCompare comparison={comparison} /> : retryTurnId === turn.id ? (
+                      <div className="interview-room-retry-editor">
+                        <p>{retryQuestion || turn.retry_question_text}</p>
+                        <textarea aria-label={`二刷回答 ${turn.topic_key}`} onChange={(event) => setRetryAnswer(event.target.value)} placeholder="用新的场景与验证结果重新组织回答…" value={retryAnswer} />
+                        <button className="interview-room-submit" disabled={busy || !retryAnswer.trim()} onClick={() => void submitRetry(turn)} type="button">{busy ? "正在保存…" : "提交二刷回答"}</button>
+                      </div>
+                    ) : (
+                      <button className="interview-room-retry-start" disabled={busy} onClick={() => void startRetry(turn)} type="button">开始二刷：{turn.topic_key}</button>
+                    )}
+                  </article>
+                );
+              })}
             </section>
           )}
 

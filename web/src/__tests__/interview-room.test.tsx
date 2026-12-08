@@ -163,4 +163,62 @@ describe("沉浸模拟面试间", () => {
     fireEvent.click(screen.getByRole("button", { name: "结束并生成报告" }));
     expect(await screen.findByText("76")).toBeInTheDocument();
   });
+
+  it("starts a low-score retry and renders the persisted comparison", async () => {
+    const completed = {
+      ...activeSession,
+      session: {
+        ...activeSession.session,
+        status: "completed",
+        total_score: 66,
+        verdict: "needs_focus",
+        report: { total_score: 66, summary: "练习完成。", weak_topics: [] },
+      },
+      current_turn_id: null,
+      turns: [
+        {
+          ...activeSession.turns[0],
+          answer_text: "我会开启 AOF。",
+          score: 52,
+          evaluation: { score: 52, improvements: ["补充线上验证数据"] },
+          status: "completed",
+        },
+        { ...activeSession.turns[1], answer_text: "完成项目验证。", score: 80, status: "completed" },
+      ],
+    };
+    apiRequestMock.mockImplementation(async (path: string) => {
+      if (path === "/interviews/sessions/session-1") return completed;
+      if (path.endsWith("/retry/start")) return { retry_question_text: "换一种线上故障场景，如何选择 Redis AOF 策略并验证恢复边界？" };
+      if (path.endsWith("/retry/submit")) {
+        return {
+          comparison: {
+            turn_id: "turn-1",
+            topic_key: "redis.persistence",
+            initial_score: 52,
+            retry_score: 84,
+            delta: 32,
+            initial_answer: "我会开启 AOF。",
+            retry_answer: "用 AOF everysec，并通过故障演练验证恢复时间和延迟。",
+            diff_summary: "重答提升 32 分，补充了线上验证证据。",
+            initial_evaluation: { improvements: ["补充线上验证数据"] },
+            retry_evaluation: { strengths: ["给出了可验证的线上证据"] },
+          },
+        };
+      }
+      return {};
+    });
+    render(<InterviewRoomPage />);
+    expect(await screen.findByRole("region", { name: "本场复盘报告" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "开始二刷：redis.persistence" }));
+    expect(await screen.findByText(/换一种线上故障场景/)).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: "二刷回答 redis.persistence" }), {
+      target: { value: "使用 AOF everysec，并安排故障演练验证恢复时间和 P99 延迟。" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "提交二刷回答" }));
+    expect(await screen.findByText("52 → 84 (+32)")).toBeInTheDocument();
+    expect(apiRequestMock).toHaveBeenCalledWith(
+      "/interviews/turns/turn-1/retry/submit",
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
 });

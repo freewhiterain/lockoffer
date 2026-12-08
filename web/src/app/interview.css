@@ -241,6 +241,21 @@
 .interview-room-report p { margin: 0; color: rgba(206, 226, 214, .55); font-size: 11px; }
 .interview-room-sprint-link { margin-top: 16px; padding: 5px 0; border: 0; background: transparent; color: #A8D0B3; font-size: 11px; }
 .interview-room-sprint-link svg { transform: rotate(180deg); }
+.interview-room-retry-list { display: grid; gap: 13px; margin-top: 24px; }
+.interview-room-retry-heading > span { color: #8AB99A; font-size: 8px; font-weight: 700; letter-spacing: .15em; }
+.interview-room-retry-heading h2 { margin: 4px 0 2px; color: #F0F6F1; font-size: 15px; font-weight: 550; }
+.interview-room-retry-heading p { margin: 0; color: rgba(206, 226, 214, .55); font-size: 10px; }
+.interview-room-retry-card { padding: 13px; border: 1px solid rgba(219, 236, 226, .12); border-radius: 14px; background: rgba(234, 245, 238, .035); }
+.interview-room-retry-card-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: rgba(224, 238, 228, .68); font-size: 10px; }
+.interview-room-retry-card-title strong { color: #DAE9DE; font-weight: 600; }
+.interview-room-retry-card-title span { color: rgba(205, 224, 212, .42); font-family: var(--font-mono); }
+.interview-room-retry-start { margin-top: 11px; padding: 7px 10px; border: 1px solid rgba(131, 184, 149, .35); border-radius: 9px; background: rgba(71, 122, 88, .14); color: #BFE1C7; font-size: 10px; cursor: pointer; }
+.interview-room-retry-start:hover { background: rgba(71, 122, 88, .24); }
+.interview-room-retry-editor { margin-top: 12px; }
+.interview-room-retry-editor p { margin: 0 0 9px; color: #E6F0E8; font-size: 12px; line-height: 1.7; }
+.interview-room-retry-editor textarea { display: block; width: 100%; min-height: 100px; resize: vertical; padding: 10px 12px; border: 1px solid rgba(219, 236, 226, .13); border-radius: 10px; outline: 0; background: rgba(234, 245, 238, .045); color: #EDF5EF; font: 11px/1.7 var(--font-sans); }
+.interview-room-retry-editor textarea:focus { border-color: #77A98A; }
+.interview-room-retry-editor .interview-room-submit { margin-top: 9px; }
 .interview-room-voice-status { display: flex; align-items: center; justify-content: center; gap: 9px; min-height: 38px; border-top: 1px solid rgba(222, 240, 231, .08); color: rgba(218, 234, 224, .48); font-size: 9px; }
 .interview-room-wave { display: flex; height: 14px; align-items: center; gap: 2px; }
 .interview-room-wave i { display: block; width: 2px; height: 5px; border-radius: 3px; background: #7FB08F; animation: interview-wave 1s ease-in-out infinite alternate; }

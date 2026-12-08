@@ -3,7 +3,7 @@ import "@xyflow/react/dist/style.css";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "LockOffer",
+  title: process.env.NEXT_PUBLIC_APP_NAME?.trim() || "LockOffer",
   description: "一个以可验证长期记忆为核心的求职准备工作台。",
 };
 

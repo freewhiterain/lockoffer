@@ -109,3 +109,47 @@ async def fetch_jd_html(
                 content_type = response.headers.get("content-type", "")
                 return str(response.url), content_type, b"".join(chunks)
 
+
+class _VisibleTextParser(__import__("html.parser", fromlist=["HTMLParser"]).HTMLParser):
+    _hidden_tags = {"script", "style", "noscript", "svg", "head"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._hidden_depth = 0
+        self.parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        del attrs
+        if tag.lower() in self._hidden_tags:
+            self._hidden_depth += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in self._hidden_tags and self._hidden_depth:
+            self._hidden_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if not self._hidden_depth and data.strip():
+            self.parts.append(data.strip())
+
+
+def extract_jd_text(content: bytes, content_type: str = "") -> str:
+    """Decode a fetched page and return visible text without active markup."""
+    import re
+
+    match = re.search(r"charset\s*=\s*['\"]?([^;\s'\"]+)", content_type, re.IGNORECASE)
+    encodings = [match.group(1) if match else "utf-8", "utf-8", "gb18030"]
+    decoded = ""
+    for encoding in dict.fromkeys(encodings):
+        try:
+            decoded = content.decode(encoding)
+            break
+        except (LookupError, UnicodeDecodeError):
+            continue
+    if not decoded:
+        decoded = content.decode("utf-8", errors="replace")
+    if "html" not in content_type.lower() and "<html" not in decoded[:500].lower():
+        return "\n".join(line.strip() for line in decoded.splitlines() if line.strip())
+
+    parser = _VisibleTextParser()
+    parser.feed(decoded)
+    return "\n".join(parser.parts)

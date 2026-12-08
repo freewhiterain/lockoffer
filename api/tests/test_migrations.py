@@ -1,0 +1,102 @@
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import create_async_engine
+
+API_ROOT = Path(__file__).resolve().parents[1]
+EXPECTED_TABLES = {
+    "users",
+    "async_jobs",
+    "resumes",
+    "resume_revisions",
+    "resume_ai_suggestions",
+    "job_descriptions",
+    "applications",
+    "interview_schedules",
+    "memory_sources",
+    "memory_observations",
+    "knowledge_states",
+    "knowledge_edges",
+    "memory_issues",
+    "interview_sessions",
+    "interview_turns",
+    "sprint_packs",
+    "library_documents",
+    "library_chunks",
+    "chat_threads",
+    "chat_messages",
+}
+
+
+def _run_alembic(database_url: str, *args: str) -> subprocess.CompletedProcess[str]:
+    environment = os.environ.copy()
+    environment["APP_ENV"] = "test"
+    environment["DATABASE_URL"] = database_url
+    environment["DATABASE_URL_TEST"] = database_url
+    return subprocess.run(
+        [sys.executable, "-m", "alembic", *args],
+        cwd=API_ROOT,
+        env=environment,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_initial_migration_round_trip_creates_schema_and_vector_index() -> None:
+    database_url = os.getenv("DATABASE_URL_TEST")
+    assert database_url, (
+        "DATABASE_URL_TEST must point to a disposable PostgreSQL 16 + pgvector database"
+    )
+    database_name = make_url(database_url).database or ""
+    assert database_name.endswith("_test"), (
+        "migration round-trip requires a database ending in _test"
+    )
+
+    upgrade = _run_alembic(database_url, "upgrade", "head")
+    assert upgrade.returncode == 0, upgrade.stdout + upgrade.stderr
+
+    engine = create_async_engine(database_url)
+    try:
+        async with engine.connect() as connection:
+            tables = await connection.execute(
+                text(
+                    "SELECT tablename FROM pg_tables "
+                    "WHERE schemaname = 'public' AND tablename <> 'alembic_version'"
+                )
+            )
+            assert set(tables.scalars()) == EXPECTED_TABLES
+
+            extension = await connection.execute(
+                text("SELECT count(*) FROM pg_extension WHERE extname = 'vector'")
+            )
+            assert extension.scalar_one() == 1
+
+            vector_type = await connection.execute(
+                text(
+                    "SELECT udt_name FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = 'library_chunks' "
+                    "AND column_name = 'embedding'"
+                )
+            )
+            assert vector_type.scalar_one() == "vector"
+
+            hnsw_index = await connection.execute(
+                text("SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_chunks_embedding'")
+            )
+            index_definition = hnsw_index.scalar_one().lower()
+            assert "using hnsw" in index_definition
+            assert "vector_cosine_ops" in index_definition
+    finally:
+        await engine.dispose()
+
+    downgrade = _run_alembic(database_url, "downgrade", "base")
+    assert downgrade.returncode == 0, downgrade.stdout + downgrade.stderr
+    reupgrade = _run_alembic(database_url, "upgrade", "head")
+    assert reupgrade.returncode == 0, reupgrade.stdout + reupgrade.stderr

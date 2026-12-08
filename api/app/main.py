@@ -6,13 +6,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api.v1.auth import router as auth_router
+from app.api.v1.router import api_v1_router
 from app.core.config import get_settings
 from app.core.responses import APIError, error_response, success_response
 
 settings = get_settings()
 app = FastAPI(title="LockOffer API", version="0.1.0")
-app.include_router(auth_router, prefix="/api/v1/auth", tags=["auth"])
+app.include_router(api_v1_router, prefix="/api/v1")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,

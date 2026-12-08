@@ -1,0 +1,353 @@
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.security import create_token
+from app.models import (
+    Application,
+    InterviewSchedule,
+    InterviewSession,
+    JobDescription,
+    KnowledgeEdge,
+    KnowledgeState,
+    LibraryDocument,
+    MemoryIssue,
+    MemoryObservation,
+    MemorySource,
+    Resume,
+    User,
+)
+
+
+async def make_user(db: AsyncSession, email: str) -> tuple[User, dict[str, str]]:
+    user = User(email=email, password_hash="not-used", name=email.split("@")[0])
+    db.add(user)
+    await db.flush()
+    token = create_token(
+        str(user.id),
+        token_type="access",
+        settings=get_settings(),
+    )
+    return user, {"Authorization": f"Bearer {token}"}
+
+
+def envelope(response, *, code: int = 0) -> dict:
+    body = response.json()
+    assert set(body) == {"code", "message", "data", "request_id"}
+    assert body["code"] == code
+    assert body["request_id"]
+    return body["data"]
+
+
+@pytest.mark.asyncio
+async def test_overview_is_user_scoped_and_aggregates_home_cards(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    user_a, headers_a = await make_user(db_session, "overview-a@example.com")
+    user_b, _ = await make_user(db_session, "overview-b@example.com")
+    now = datetime.now(UTC)
+
+    db_session.add_all(
+        [
+            KnowledgeState(
+                user_id=user_a.id,
+                topic_key="redis.persistence",
+                topic_label="Redis 持久化",
+                domain_group="缓存与中间件",
+                mastery_score=91,
+                status="mastered",
+                prob_below_threshold=0.05,
+            ),
+            KnowledgeState(
+                user_id=user_b.id,
+                topic_key="private.topic",
+                topic_label="私有考点",
+                domain_group="私有分组",
+                mastery_score=99,
+                status="mastered",
+                prob_below_threshold=0.01,
+            ),
+            MemoryIssue(
+                issue_key="a:redis.persistence:gap",
+                user_id=user_a.id,
+                issue_type="knowledge_gap",
+                topic_key="redis.persistence",
+                title="补充持久化恢复顺序",
+                evidence_ids=[],
+                severity="medium",
+                status="open",
+            ),
+            MemoryIssue(
+                issue_key="b:private:gap",
+                user_id=user_b.id,
+                issue_type="knowledge_gap",
+                topic_key="private.topic",
+                title="不得泄漏的缺口",
+                evidence_ids=[],
+                severity="high",
+                status="open",
+            ),
+        ]
+    )
+
+    job = JobDescription(
+        user_id=user_a.id,
+        company="青松科技",
+        title="后端开发二面",
+        role_category="backend",
+        raw_text="后端岗位",
+        parsed_requirements=[],
+    )
+    db_session.add(job)
+    await db_session.flush()
+    application = Application(
+        user_id=user_a.id,
+        job_id=job.id,
+        stage="interview_2",
+        position_order=1,
+    )
+    db_session.add(application)
+    await db_session.flush()
+    db_session.add_all(
+        [
+            InterviewSchedule(
+                user_id=user_a.id,
+                application_id=application.id,
+                title="后端开发二面",
+                event_type="interview",
+                start_at=now + timedelta(hours=36),
+                end_at=now + timedelta(hours=37),
+                status="upcoming",
+            ),
+            InterviewSession(
+                user_id=user_a.id,
+                session_kind="mock",
+                status="completed",
+                total_score=82,
+                created_at=now - timedelta(hours=1),
+                completed_at=now - timedelta(minutes=50),
+            ),
+            InterviewSession(
+                user_id=user_b.id,
+                session_kind="mock",
+                status="completed",
+                total_score=99,
+                created_at=now,
+                completed_at=now,
+            ),
+            Resume(
+                user_id=user_a.id,
+                title="后端研发主简历",
+                content_json={"profile": {"name": "A"}},
+                style_config={},
+                is_primary=True,
+            ),
+            Resume(
+                user_id=user_b.id,
+                title="B 的私有简历",
+                content_json={"profile": {"name": "B"}},
+                style_config={},
+            ),
+            LibraryDocument(
+                user_id=user_a.id,
+                folder="interview",
+                title="Redis 复习笔记",
+                file_type="md",
+                file_url="local://redis.md",
+                file_size_bytes=1024,
+                parse_status="completed",
+                chunk_count=2,
+            ),
+            LibraryDocument(
+                user_id=user_b.id,
+                folder="private",
+                title="B 的私有资料",
+                file_type="md",
+                file_url="local://private.md",
+                file_size_bytes=512,
+                parse_status="completed",
+                chunk_count=1,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    response = await client.get("/api/v1/dashboard/overview", headers=headers_a)
+
+    assert response.status_code == 200
+    overview = envelope(response)
+    assert set(overview) == {
+        "headline",
+        "urgent_interview",
+        "timeline",
+        "quick_cards",
+        "open_issues_count",
+    }
+    assert "Redis 持久化" in overview["headline"]["title"]
+    assert overview["urgent_interview"]["application_id"] == str(application.id)
+    assert overview["urgent_interview"]["company"] == "青松科技"
+    assert overview["urgent_interview"]["hours_left"] == 36
+    assert len(overview["timeline"]) == 1
+    assert "82" in overview["timeline"][0]["title"]
+    assert overview["open_issues_count"] == 1
+    assert set(overview["quick_cards"]) == {
+        "schedule",
+        "interviews",
+        "resumes",
+        "board",
+        "library",
+    }
+    assert "99" not in overview["quick_cards"]["interviews"]["summary"]
+    assert "B 的私有资料" not in str(overview)
+
+
+@pytest.mark.asyncio
+async def test_graph_and_node_details_are_user_scoped(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    user_a, headers_a = await make_user(db_session, "graph-a@example.com")
+    user_b, _ = await make_user(db_session, "graph-b@example.com")
+    state = KnowledgeState(
+        user_id=user_a.id,
+        topic_key="redis.persistence",
+        topic_label="Redis 持久化",
+        domain_group="缓存与中间件",
+        mu=1.1,
+        variance=0.2,
+        mastery_score=91,
+        status="mastered",
+        prob_below_threshold=0.05,
+    )
+    neighbor = KnowledgeState(
+        user_id=user_a.id,
+        topic_key="redis.lock",
+        topic_label="Redis 分布式锁",
+        domain_group="缓存与中间件",
+        mastery_score=58,
+        status="at_risk",
+        prob_below_threshold=0.6,
+    )
+    private_state = KnowledgeState(
+        user_id=user_b.id,
+        topic_key="private.topic",
+        topic_label="B 的私有考点",
+        domain_group="私有分组",
+        mastery_score=99,
+        status="mastered",
+        prob_below_threshold=0.01,
+    )
+    db_session.add_all([state, neighbor, private_state])
+    db_session.add(
+        KnowledgeEdge(
+            user_id=user_a.id,
+            source_key=state.topic_key,
+            target_key=neighbor.topic_key,
+            edge_type="related",
+            weight=0.7,
+        )
+    )
+    resume = Resume(
+        user_id=user_a.id,
+        title="后端项目简历",
+        content_json={"profile": {"name": "A"}},
+        style_config={},
+    )
+    db_session.add(resume)
+    await db_session.flush()
+    source = MemorySource(
+        source_key="dashboard-resume-source-a",
+        user_id=user_a.id,
+        source_type="resume_claim",
+        ref_id=resume.id,
+        version=1,
+        reliability=0.3,
+        occurred_at=datetime.now(UTC) - timedelta(days=1),
+        content_text="我用 AOF 保证 Redis 数据可恢复。",
+    )
+    db_session.add(source)
+    await db_session.flush()
+    db_session.add_all(
+        [
+            MemoryObservation(
+                user_id=user_a.id,
+                source_id=source.id,
+                observer_version="v1.0",
+                topic_key=state.topic_key,
+                topic_label=state.topic_label,
+                domain_group=state.domain_group,
+                observation_type="answer_eval",
+                score_normalized=0.91,
+                quote="我说明了 AOF 重写期间的数据恢复过程。",
+                observed_at=datetime.now(UTC) - timedelta(hours=3),
+            ),
+            MemoryIssue(
+                issue_key="a:redis.persistence:explanation",
+                user_id=user_a.id,
+                issue_type="knowledge_gap",
+                topic_key=state.topic_key,
+                title="补充 AOF 重写边界",
+                evidence_ids=[str(source.id)],
+                severity="medium",
+                status="open",
+            ),
+            MemoryIssue(
+                issue_key="b:private:issue",
+                user_id=user_b.id,
+                issue_type="knowledge_gap",
+                topic_key=private_state.topic_key,
+                title="B 的私有问题",
+                evidence_ids=[],
+                severity="high",
+                status="open",
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    graph_response = await client.get("/api/v1/dashboard/graph", headers=headers_a)
+
+    assert graph_response.status_code == 200
+    graph = envelope(graph_response)
+    assert graph["summary"] == {
+        "total": 2,
+        "mastered": 1,
+        "at_risk": 1,
+        "gap": 0,
+        "unassessed": 0,
+    }
+    assert {node["id"] for node in graph["nodes"]} == {
+        "redis.persistence",
+        "redis.lock",
+    }
+    assert graph["edges"][0]["source"] == "redis.persistence"
+    assert graph["edges"][0]["target"] == "redis.lock"
+
+    detail_response = await client.get(
+        "/api/v1/dashboard/graph/node/redis.persistence", headers=headers_a
+    )
+    assert detail_response.status_code == 200
+    detail = envelope(detail_response)
+    assert detail["state"]["status"] == "mastered"
+    assert [issue["title"] for issue in detail["issues"]] == ["补充 AOF 重写边界"]
+    assert detail["recent_observations"][0]["quote"] == "我说明了 AOF 重写期间的数据恢复过程。"
+    assert detail["score_history"][0]["score"] == 0.91
+    assert detail["related_resumes"][0]["title"] == "后端项目简历"
+    assert "B 的私有" not in str(detail)
+
+
+@pytest.mark.asyncio
+async def test_graph_node_not_found_and_dashboard_requires_auth(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    unauthorized = await client.get("/api/v1/dashboard/overview")
+    assert unauthorized.status_code == 401
+    envelope(unauthorized, code=40101)
+
+    _, headers = await make_user(db_session, "missing-node@example.com")
+    missing = await client.get("/api/v1/dashboard/graph/node/unknown.topic", headers=headers)
+    assert missing.status_code == 404
+    envelope(missing, code=40401)

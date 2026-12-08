@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.database import AsyncSessionLocal
-from app.models import AsyncJob, LibraryDocument
+from app.models import AsyncJob, InterviewSession, InterviewTurn, LibraryDocument
 from app.services.memory_engine.recompute import recompute_user_memory
 
 SessionFactory = async_sessionmaker[AsyncSession]
@@ -42,6 +42,33 @@ async def execute_async_job(
                 )
                 job.status = "completed"
                 job.result = result
+            elif job.job_type == "asr_transcribe":
+                try:
+                    session_id = UUID(str(job.payload.get("session_id", "")))
+                except ValueError as error:
+                    raise ValueError("audio review job has invalid session id") from error
+                session = await db.scalar(
+                    select(InterviewSession).where(
+                        InterviewSession.id == session_id,
+                        InterviewSession.user_id == job.user_id,
+                        InterviewSession.session_kind == "real_audio_review",
+                    )
+                )
+                if (
+                    session is None
+                    or not session.audio_file_url
+                    or job.payload.get("storage_key") != session.audio_file_url
+                ):
+                    raise ValueError("audio review job does not match its owned session")
+                from app.services.interview_engine.audio_review import process_audio_review
+
+                job.result = await process_audio_review(
+                    db,
+                    session_id=session.id,
+                    user_id=job.user_id,
+                    progress_callback=record_progress,
+                )
+                job.status = "completed"
             elif job.job_type == "doc_index":
                 document_id = UUID(str(job.payload.get("document_id", "")))
                 from app.services.rag.indexer import index_library_document
@@ -87,6 +114,26 @@ async def execute_async_job(
                     if document is not None:
                         document.parse_status = "failed"
                 failed_job.error_message = f"{type(error).__name__}: document indexing failed"
+            elif failed_job.job_type == "asr_transcribe":
+                try:
+                    session_id = UUID(str(failed_job.payload.get("session_id", "")))
+                except ValueError:
+                    session_id = None
+                if session_id is not None:
+                    session = await db.scalar(
+                        select(InterviewSession).where(
+                            InterviewSession.id == session_id,
+                            InterviewSession.user_id == failed_job.user_id,
+                        )
+                    )
+                    if session is not None:
+                        session.status = "failed"
+                        await db.execute(
+                            delete(InterviewTurn).where(
+                                InterviewTurn.session_id == session.id
+                            )
+                        )
+                failed_job.error_message = f"{type(error).__name__}: audio review failed"
             else:
                 failed_job.error_message = (
                     f"{type(error).__name__}: memory recomputation failed"

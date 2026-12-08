@@ -173,7 +173,10 @@ def infer_all(
                     continue
                 sibling = mutable[sibling_key]
                 _decay(sibling, observation.observed_at)
-                sibling.mu += _SHARED_FACTOR_RHO * delta_mu
+                sibling.mu = min(
+                    _THETA_MAX,
+                    max(_THETA_MIN, sibling.mu + _SHARED_FACTOR_RHO * delta_mu),
+                )
 
     results: dict[str, InferenceState] = {}
     for topic_key in sorted(mutable):

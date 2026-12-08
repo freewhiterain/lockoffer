@@ -22,6 +22,18 @@ interface ApplicationBoardResponse {
 
 const interviewTypes: InterviewType[] = ["tech_1", "tech_2", "comprehensive", "hr"];
 
+function formatSessionDate(value: string | null | undefined): string {
+  if (!value) return "近期练习";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime()) || date.getUTCFullYear() < 2000) return "近期练习";
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date);
+}
+
 export default function InterviewSetupPage() {
   const router = useRouter();
   const [token, setToken] = useState<string | null>(null);
@@ -181,7 +193,7 @@ export default function InterviewSetupPage() {
             <h2>{strategy.mode === "sprint" ? "临考冲刺模式已开启" : strategy.mode === "balanced" ? "稳步收敛，优先补足短板" : "探索与巩固并行"}</h2>
             <p>{strategy.mode === "sprint" ? "减少新知识探索，集中练习高优先级缺口与岗位必备考点。" : "根据准备时间平衡长期记忆、岗位要求与基础考点。"}</p>
             <div className="interview-strategy-meter"><span style={{ width: `${Math.max(10, Math.round((1 - strategy.exploration) * 100))}%` }} /></div>
-            <div className="interview-strategy-legend"><span>重点巩固</span><strong>{Math.round(strategy.target_weight * 100)}%</strong><span>探索空间</span></div>
+            <div className="interview-strategy-legend"><span>重点加权 {strategy.target_weight.toFixed(1)}×</span><strong>探索 {Math.round(strategy.exploration * 100)}%</strong><span>{strategy.mode === "sprint" ? "临考收敛" : "平衡演练"}</span></div>
           </section>
 
           {overview?.continue_session && (
@@ -203,9 +215,9 @@ export default function InterviewSetupPage() {
         {loading ? <p className="interview-empty-state" role="status">正在载入面试记录…</p> : overview?.sessions.length ? (
           <div className="interview-history-list">
             {overview.sessions.slice(0, 5).map((session) => (
-              <button className="interview-history-item" key={session.id} onClick={() => router.push(`/interviews/${session.id}`)} type="button">
+              <button className="interview-history-item" key={session.id} onClick={() => router.push(session.status === "completed" ? `/interviews/${session.id}/report` : `/interviews/${session.id}`)} type="button">
                 <span className="interview-history-mark"><Mic2 size={16} /></span>
-                <span className="interview-history-copy"><b>{interviewTypeLabel(session.interview_type)}</b><small>{new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(session.created_at))}</small></span>
+                <span className="interview-history-copy"><b>{interviewTypeLabel(session.interview_type)}</b><small>{formatSessionDate(session.created_at)}</small></span>
                 <span className="interview-history-score">{session.total_score ?? "—"}<small>分</small></span>
                 <ArrowRight aria-hidden="true" size={16} />
               </button>

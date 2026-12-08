@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { ArrowUpRight, Clock3, FileText, MessageSquareQuote, X } from "lucide-react";
-import React from "react";
+import React, { useEffect } from "react";
 
 import type { KnowledgeNodeDetail } from "@/lib/dashboard";
 
@@ -46,7 +46,10 @@ function ScoreHistory({ scores }: { scores: KnowledgeNodeDetail["score_history"]
           return <circle cx={x} cy={y} key={`${x}-${y}`} r="2.3" />;
         })}
       </svg>
-      <div className="drawer-chart-labels"><span>{formatDate(scores[0].observed_at)}</span><span>{formatDate(scores[scores.length - 1].observed_at)}</span></div>
+      <div className="drawer-chart-labels">
+        <span>{formatDate(scores[0].observed_at)}</span>
+        {scores.length > 1 && <span>{formatDate(scores[scores.length - 1].observed_at)}</span>}
+      </div>
     </div>
   );
 }
@@ -57,6 +60,15 @@ export interface NodeInspectorDrawerProps {
 }
 
 export function NodeInspectorDrawer({ detail, onClose }: NodeInspectorDrawerProps) {
+  useEffect(() => {
+    if (!detail) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [detail, onClose]);
+
   if (!detail) return null;
   const state = detail.state;
   return (
@@ -89,7 +101,7 @@ export function NodeInspectorDrawer({ detail, onClose }: NodeInspectorDrawerProp
               {detail.recent_observations.map((observation) => (
                 <li key={observation.id}>
                   <blockquote>“{observation.quote}”</blockquote>
-                  <div><span>{observation.source_type === "real_interview" ? "真实面试" : "模拟面试"}</span><span>可靠度 {Math.round(observation.reliability * 100)}%</span><time>{formatDate(observation.observed_at)}</time></div>
+                  <div><span>{({ real_interview: "真实面试", mock_interview: "模拟面试", resume_claim: "简历自述", self_check: "面后自评", jd_target: "目标 JD" } as Record<string, string>)[observation.source_type] ?? observation.source_type}</span><span>可靠度 {Math.round(observation.reliability * 100)}%</span><time>{formatDate(observation.observed_at)}</time></div>
                 </li>
               ))}
             </ul>

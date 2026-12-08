@@ -96,14 +96,26 @@ def _validate_candidates(
     accepted: list[ValidatedResumeSuggestion] = []
     needs_retry: list[ResumeAiSuggestionDraft] = []
     for draft in output.suggestions:
+        path: str | None = None
+        original: str | None = None
         try:
-            path = normalize_bullet_path(draft.section_path)
-            original = get_bullet_text(content.model_dump(mode="python"), path)
+            candidate_path = normalize_bullet_path(draft.section_path)
+            candidate_orig = get_bullet_text(content.model_dump(mode="python"), candidate_path)
+            if candidate_orig.strip() == draft.original_text.strip():
+                path, original = candidate_path, candidate_orig
         except (KeyError, TypeError, ValueError):
+            pass
+        if path is None:
+            for ev_path, ev_text in resume_evidence.items():
+                if ev_text.strip() == draft.original_text.strip() or (
+                    draft.original_text.strip() and draft.original_text.strip() in ev_text
+                ):
+                    path, original = ev_path, ev_text
+                    break
+        if path is None or original is None:
             continue
-        if original != draft.original_text or not find_evidence_quote(
-            draft.evidence_quote, source_map
-        ):
+        quote_source = find_evidence_quote(draft.evidence_quote, source_map)
+        if not quote_source:
             continue
         fabricated = detect_fabricated_metrics(original, draft.suggested_text, reference_texts)
         if fabricated and not fallback:
@@ -128,6 +140,7 @@ def _validate_candidates(
         validated = draft.model_copy(
             update={
                 "section_path": path,
+                "original_text": original,
                 "suggested_text": suggested_text,
                 "suggestion_type": suggestion_type,
                 "reason": reason,
@@ -171,7 +184,8 @@ async def generate_resume_review(
         )
         return output, validated
 
-    resume_text = "\n".join(collect_resume_evidence(content).values())
+    evidence_map = collect_resume_evidence(content)
+    resume_text = "\n".join(f"[{path}] {text}" for path, text in evidence_map.items())
     references_text = "\n".join(source_texts.values())
     system_message, user_message = build_resume_review_messages(
         resume_text,

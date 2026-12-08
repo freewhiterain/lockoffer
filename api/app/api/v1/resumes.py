@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
 from uuid import UUID
@@ -20,7 +21,8 @@ from app.models import (
     ResumeRevision,
 )
 from app.providers.pdf_renderer import render_resume_pdf, verify_print_signature
-from app.schemas.resume import ResumeCreateBody, ResumePatchBody
+from app.schemas.resume import ResumeCreateBody, ResumePatchBody, ResumeStyleConfig
+from app.services.memory_engine.source import upsert_source
 from app.services.memory_recalculation import request_memory_recalculation
 
 router = APIRouter()
@@ -28,6 +30,46 @@ router = APIRouter()
 
 def _success(request: Request, data: Any) -> dict[str, Any]:
     return success_response(data, request_id=request.state.request_id)
+
+
+def _normalized_style_config(raw: Any) -> dict[str, Any]:
+    defaults = ResumeStyleConfig().model_dump(mode="json")
+    if isinstance(raw, dict):
+        merged = {**defaults, **{k: v for k, v in raw.items() if k in defaults and v is not None}}
+        try:
+            return ResumeStyleConfig.model_validate(merged).model_dump(mode="json")
+        except ValueError:
+            return defaults
+    return defaults
+
+
+def _resume_plain_text(content: Any) -> str:
+    if not isinstance(content, dict):
+        return ""
+    lines: list[str] = []
+    basics = content.get("basics") or {}
+    if isinstance(basics, dict):
+        for key in ("name", "headline"):
+            if basics.get(key):
+                lines.append(str(basics[key]))
+    for section in ("internships", "projects"):
+        for item in content.get(section) or []:
+            if not isinstance(item, dict):
+                continue
+            header = " ".join(
+                str(item.get(k, "")) for k in ("company", "name", "role") if item.get(k)
+            ).strip()
+            if header:
+                lines.append(header)
+            if isinstance(item.get("tech_stack"), list) and item["tech_stack"]:
+                lines.append("技术栈：" + ", ".join(str(t) for t in item["tech_stack"]))
+            for bullet in item.get("bullets") or []:
+                if isinstance(bullet, dict) and bullet.get("text"):
+                    lines.append(str(bullet["text"]))
+    for skill in content.get("skills") or []:
+        if isinstance(skill, dict) and (skill.get("category") or skill.get("items")):
+            lines.append(f"{skill.get('category', '')}：{skill.get('items', '')}")
+    return "\n".join(line.strip() for line in lines if line.strip())
 
 
 def _resume_data(resume: Resume, *, target_job: JobDescription | None = None) -> dict[str, Any]:
@@ -43,7 +85,7 @@ def _resume_data(resume: Resume, *, target_job: JobDescription | None = None) ->
             else None
         ),
         "content_json": resume.content_json,
-        "style_config": resume.style_config,
+        "style_config": _normalized_style_config(resume.style_config),
         "version": resume.version,
         "is_primary": resume.is_primary,
         "created_at": resume.created_at,
@@ -96,17 +138,30 @@ async def _invalidate_resume_sources(
     user_id: UUID,
     *,
     background_tasks: BackgroundTasks,
+    updated_resume: Resume | None = None,
 ) -> None:
     await db.execute(
         update(MemorySource)
         .where(
             MemorySource.user_id == user_id,
-            MemorySource.source_type == "resume",
+            MemorySource.source_type.in_(("resume", "resume_claim")),
             MemorySource.ref_id == resume_id,
             MemorySource.is_superseded.is_(False),
         )
         .values(is_superseded=True)
     )
+    if updated_resume is not None:
+        summary_text = _resume_plain_text(updated_resume.content_json)
+        if summary_text:
+            await upsert_source(
+                db,
+                user_id=user_id,
+                source_type="resume_claim",
+                ref_id=updated_resume.id,
+                version=max(1, updated_resume.version),
+                occurred_at=datetime.now(UTC),
+                content_text=summary_text,
+            )
     await request_memory_recalculation(
         db,
         user_id,
@@ -258,6 +313,7 @@ async def patch_resume(
             resume.id,
             user.id,
             background_tasks=background_tasks,
+            updated_resume=resume,
         )
     await db.commit()
     await db.refresh(resume)
@@ -311,6 +367,7 @@ async def delete_resume(
         resume.id,
         user.id,
         background_tasks=background_tasks,
+        updated_resume=resume,
     )
     await db.delete(resume)
     await db.commit()
@@ -368,6 +425,7 @@ async def restore_resume_revision(
         resume.id,
         user.id,
         background_tasks=background_tasks,
+        updated_resume=resume,
     )
     await db.commit()
     await db.refresh(resume)

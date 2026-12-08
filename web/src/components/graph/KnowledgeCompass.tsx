@@ -182,7 +182,7 @@ function KnowledgeCompassCanvas({ graph, onNodeSelect }: KnowledgeCompassProps) 
       </div>
       <div className="compass-summary-row">
         <span>{graph.summary.total} 个能力节点</span>
-        <span className="legend-item status-mastered"><i />已掌握 {graph.summary.mastered}</span>
+        <span className="legend-item status-mastered"><i />熟练/掌握 {graph.nodes.filter((n) => n.data.status === "mastered" || n.data.status === "proficient").length}</span>
         <span className="legend-item status-warning"><i />待加强 {graph.summary.at_risk}</span>
         <span className="legend-item status-danger"><i />缺口 {graph.summary.gap}</span>
         <span className="legend-item status-neutral"><i />待评估 {graph.summary.unassessed}</span>

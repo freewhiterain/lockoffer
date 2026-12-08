@@ -91,16 +91,17 @@ async def render_resume_pdf(
             await page.evaluate("document.fonts.ready")
             await page.wait_for_selector('[data-resume-ready="true"]', timeout=15_000)
             height = await page.locator("#resume-paper").evaluate("element => element.scrollHeight")
-            pages = 1
+            pages = max(1, math.ceil(height / A4_TARGET_PX))
             if style_config.get("smart_one_page"):
                 for step in compute_compression_plan(height).steps:
                     await page.locator("#resume-paper").evaluate(
                         """(element, values) => {
-                          const root = document.documentElement;
-                          root.style.setProperty('--resume-gap', `${values.section_gap_px}px`);
-                          root.style.setProperty('--resume-line-height', values.line_height);
-                          root.style.setProperty('--resume-margin', `${values.margin_mm}mm`);
-                          root.style.setProperty('--resume-font-size', `${values.font_pt}pt`);
+                          for (const t of [document.documentElement, element]) {
+                            t.style.setProperty('--resume-gap', `${values.section_gap_px}px`);
+                            t.style.setProperty('--resume-line-height', `${values.line_height}`);
+                            t.style.setProperty('--resume-margin', `${values.margin_mm}mm`);
+                            t.style.setProperty('--resume-font-size', `${values.font_pt}pt`);
+                          }
                         }""",
                         step,
                     )

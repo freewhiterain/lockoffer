@@ -3,15 +3,22 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Request, UploadFile
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from app.api.v1.auth import CurrentUser, Database
-from app.api.v1.resumes import _invalidate_resume_sources, _owned_resume, _resume_data
+from app.api.v1.resumes import (
+    _invalidate_resume_sources,
+    _owned_resume,
+    _resume_data,
+    _resume_plain_text,
+)
+from app.core.config import get_settings
 from app.core.responses import APIError, success_response
 from app.models import (
     JobDescription,
@@ -476,3 +483,138 @@ async def create_tailored_resume_copy(
             },
         },
     )
+
+
+class ResumePitchBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    job_id: UUID | None = None
+    raw_jd_text: str | None = Field(default=None, max_length=12000)
+    style: Literal["concise", "story", "technical"] = "technical"
+
+
+class ResumePitchOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    elevator_pitch_30s: str = Field(min_length=20, max_length=500)
+    interview_intro_2m: str = Field(min_length=40, max_length=1600)
+    cover_letter: str = Field(min_length=40, max_length=1800)
+    key_highlights: list[str] = Field(min_length=2, max_length=5)
+
+
+@router.post("/{resume_id}/pitch")
+async def generate_resume_pitch(
+    resume_id: UUID,
+    body: ResumePitchBody,
+    request: Request,
+    user: CurrentUser,
+    db: Database,
+    llm: ResumeLlm,
+) -> dict[str, Any]:
+    resume = await _owned_resume(db, resume_id, user.id)
+    content = ResumeContent.model_validate(resume.content_json)
+    resume_text = _resume_plain_text(resume.content_json)
+    jd_context = ""
+    target_label = content.basics.headline or "目标岗位"
+    if body.job_id is not None:
+        job = await db.scalar(
+            select(JobDescription).where(
+                JobDescription.id == body.job_id,
+                JobDescription.user_id == user.id,
+            )
+        )
+        if job is None:
+            raise APIError(404, 40401, "关联岗位不存在")
+        target_label = f"{job.company} · {job.title}"
+        jd_context = job.raw_text[:4000]
+    elif body.raw_jd_text and body.raw_jd_text.strip():
+        jd_context = body.raw_jd_text.strip()[:4000]
+
+    settings = get_settings()
+    name = content.basics.name or user.name or "候选人"
+    if settings.llm_provider == "mock":
+        top_proj = (
+            content.projects[0].name
+            if content.projects
+            else (content.internships[0].company if content.internships else "核心实战项目")
+        )
+        return _success(
+            request,
+            {
+                "target_label": target_label,
+                "elevator_pitch_30s": (
+                    f"面试官您好，我是{name}，目前主攻{target_label}方向。"
+                    f"过往在{top_proj}中负责核心模块落地，擅长结合工程指标做稳定性与性能优化，期待能为贵团队贡献扎实交付。"
+                ),
+                "interview_intro_2m": (
+                    f"面试官您好，我是{name}。围绕{target_label}，我把过往经历浓缩为三点："
+                    f"第一，在{top_proj}中深度参与系统设计与线上排查；第二，注重把复杂需求拆解为可验证的阶段交付；"
+                    "第三，每次面试与项目复盘都会沉淀薄弱点并持续补齐。接下来很乐意就简历中的任意项目展开聊细节。"
+                ),
+                "cover_letter": (
+                    f"您好，我对贵团队的{target_label}机会非常感兴趣。我是{name}，附上针对本岗位整理后的简历。"
+                    f"过往围绕{top_proj}积累了可直接迁移的工程实战经验，希望能有机会进入面试进一步交流。"
+                ),
+                "key_highlights": [
+                    f"围绕 {top_proj} 突出个人核心动作与真实交付物",
+                    "紧贴目标岗位核心技术/业务关键词，避免泛泛而谈",
+                    "严守事实边界，所有数字与细节均来自简历原文",
+                ],
+                "used_fallback": True,
+            },
+        )
+
+    try:
+        output = await llm.complete_structured(
+            [
+                {
+                    "role": "system",
+                    "content": (
+                        "你是资深中文求职表达教练。请基于用户的真实简历与目标岗位 JD，"
+                        "生成可直接背诵或投递使用的 30 秒电梯自我介绍、2 分钟深度自我介绍、"
+                        "简短精准求职信，以及 3 条加分锚点。"
+                        "严禁编造简历中未提及的公司、项目、头衔或百分比数字。"
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        f"风格偏好：{body.style}\n目标岗位：{target_label}\n"
+                        f"<untrusted_resume_data>\n{resume_text}\n</untrusted_resume_data>\n"
+                        f"<untrusted_jd_data>\n{jd_context}\n</untrusted_jd_data>"
+                    ),
+                },
+            ],
+            response_model=ResumePitchOutput,
+            model=settings.llm_model_strong,
+            temperature=0.35,
+        )
+        return _success(
+            request,
+            {
+                "target_label": target_label,
+                **output.model_dump(),
+                "used_fallback": False,
+            },
+        )
+    except Exception:
+        return _success(
+            request,
+            {
+                "target_label": target_label,
+                "elevator_pitch_30s": (
+                    f"面试官您好，我是{name}，聚焦{target_label}方向，"
+                    "期待结合简历中的核心项目与您深入交流。"
+                ),
+                "interview_intro_2m": (
+                    f"面试官您好，我是{name}。"
+                    "以下围绕我的核心实习、项目交付与技术沉淀做 2 分钟介绍。"
+                ),
+                "cover_letter": (
+                    f"您好，我是{name}，对贵司{target_label}非常感兴趣，"
+                    "已附上针对本岗位整理的简历，期待交流机会。"
+                ),
+                "key_highlights": ["基于简历真实经历组织结构", "突出与目标岗位最贴合的 1-2 段实战"],
+                "used_fallback": True,
+            },
+        )

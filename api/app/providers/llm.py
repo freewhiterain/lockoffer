@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import deque
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -47,6 +48,19 @@ class LLMProvider(Protocol):
     ) -> AsyncIterator[str]: ...
 
 
+def _strip_json_fences(raw: str) -> str:
+    cleaned = raw.strip()
+    fence_match = re.match(r"^```(?:json)?\s*([\s\S]*?)\s*```$", cleaned, re.IGNORECASE)
+    if fence_match:
+        cleaned = fence_match.group(1).strip()
+    if cleaned and not cleaned.startswith(("{", "[")):
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end > start:
+            cleaned = cleaned[start : end + 1]
+    return cleaned
+
+
 class _StructuredOutputMixin:
     async def complete_structured(
         self,
@@ -81,7 +95,7 @@ class _StructuredOutputMixin:
                 structured=True,
             )
             try:
-                payload = json.loads(response)
+                payload = json.loads(_strip_json_fences(response))
                 return response_model.model_validate(payload)
             except (json.JSONDecodeError, ValidationError, TypeError) as error:
                 last_error = error
@@ -163,13 +177,15 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
         api_key: str,
         default_model: str,
         http_client: httpx.AsyncClient | None = None,
-        timeout: float = 60.0,
+        timeout: float = 90.0,
+        reasoning_effort: str | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key
         self._default_model = default_model
         self._http_client = http_client
         self._timeout = timeout
+        self._reasoning_effort = reasoning_effort
 
     @asynccontextmanager
     async def _client(self) -> AsyncIterator[httpx.AsyncClient]:
@@ -191,8 +207,9 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
         stream: bool = False,
         structured: bool = False,
     ) -> dict[str, Any]:
+        selected_model = model or self._default_model
         payload: dict[str, Any] = {
-            "model": model or self._default_model,
+            "model": selected_model,
             "messages": [dict(message) for message in messages],
             "temperature": temperature,
         }
@@ -200,6 +217,11 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
             payload["stream"] = True
         if structured:
             payload["response_format"] = {"type": "json_object"}
+        effort = self._reasoning_effort
+        if effort is None and "deepseek-flash" in selected_model.lower():
+            effort = "low"
+        if effort in {"low", "high", "max"}:
+            payload["reasoning_effort"] = effort
         return payload
 
     async def complete(

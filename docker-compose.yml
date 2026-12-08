@@ -24,7 +24,7 @@ services:
     restart: unless-stopped
     environment:
       APP_ENV: production
-      DEMO_MODE: "false"
+      DEMO_MODE: ${DEMO_MODE:-true}
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY to a random 64-character hex value}
       INTERNAL_RENDER_TOKEN: ${INTERNAL_RENDER_TOKEN:?Set INTERNAL_RENDER_TOKEN to a random 64-character hex value}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-lockoffer}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-lockoffer}

@@ -233,57 +233,126 @@ async def _upsert_user(session: AsyncSession) -> User:
 
 def _resume_content(*, customized: bool) -> dict[str, object]:
     return {
-        "profile": {
+        "basics": {
             "name": "林知远",
-            "email": DEMO_EMAIL,
+            "headline": (
+                "后端研发工程师 · 5 年高并发与分布式系统经验"
+                if not customized
+                else "后端研发工程师 · 字节跳动定制版（高并发 / 数据一致性）"
+            ),
             "phone": "138-0000-2026",
+            "email": DEMO_EMAIL,
             "city": "上海",
-            "target_role": "后端研发工程师",
+            "links": [{"label": "GitHub", "url": "https://github.com/lockoffer-demo"}],
+            "avatar_url": None,
         },
-        "summary": (
-            "5 年后端研发经验，关注高并发服务、数据一致性和稳定性建设。"
-            if not customized
-            else "面向字节后端研发岗位，突出高并发服务、数据一致性与工程效率。"
-        ),
+        "section_order": ["internships", "projects", "education", "skills", "awards"],
         "education": [
             {
+                "id": "edu_1",
                 "school": "上海交通大学",
-                "degree": "硕士",
-                "major": "计算机科学与技术",
-                "period": "2017.09–2020.06",
+                "degree": "硕士 · 计算机科学与技术",
+                "start_date": "2017.09",
+                "end_date": "2020.06",
+                "gpa": "3.85 / 4.0",
+                "highlights": ["研究方向：分布式存储与高并发系统"],
             }
         ],
-        "experience": [
+        "internships": [
             {
+                "id": "exp_1",
                 "company": "云杉科技",
-                "title": "高级后端工程师",
-                "period": "2021.03–至今",
+                "role": "高级后端工程师",
+                "start_date": "2021.03",
+                "end_date": "至今",
+                "city": "上海",
                 "bullets": [
-                    "负责交易服务的接口设计、容量评估和线上稳定性治理。",
-                    "推动热点读路径缓存改造，核心查询 P95 从 180ms 降至 92ms。",
+                    {
+                        "id": "b_exp_1",
+                        "text": (
+                            "负责交易服务的接口设计、容量评估和线上稳定性治理，"
+                            "保障大促零资损。"
+                        ),
+                    },
+                    {
+                        "id": "b_exp_2",
+                        "text": "推动热点读路径多级缓存改造，核心查询 P95 从 180ms 降至 92ms。",
+                    },
                 ],
             }
         ],
         "projects": [
             {
+                "id": "proj_1",
                 "name": "订单履约平台",
                 "role": "核心开发",
+                "start_date": "2023.04",
+                "end_date": "2025.02",
+                "tech_stack": ["Go", "Kafka", "Redis", "MySQL"],
                 "bullets": [
-                    "基于 Kafka 事件驱动拆分履约流程，建立可重试与死信处理机制。",
-                    "通过 Redis 缓存和数据库索引优化，支撑大促流量平稳增长。",
+                    {
+                        "id": "b_proj_1",
+                        "text": (
+                            "基于 Kafka 事件驱动拆分履约流程，"
+                            "设计业务幂等键与死信重试审计机制。"
+                        ),
+                    },
+                    {
+                        "id": "b_proj_2",
+                        "text": (
+                            "通过 Redis 缓存防击穿与 MySQL 覆盖索引优化，"
+                            "支撑大促流量平稳增长。"
+                        ),
+                    },
                 ],
             },
             {
-                "name": "智能知识助手",
+                "id": "proj_2",
+                "name": "智能知识助手（RAG）",
                 "role": "后端负责人",
+                "start_date": "2025.03",
+                "end_date": "2026.06",
+                "tech_stack": ["Python", "FastAPI", "PostgreSQL", "pgvector"],
                 "bullets": [
-                    "构建文档切片、向量召回与关键词融合检索链路。",
-                    "为答案保留引用来源，便于业务人员核验事实。",
+                    {
+                        "id": "b_proj_3",
+                        "text": "构建结构感知文档切片、向量召回与关键词 RRF 融合检索链路。",
+                    },
+                    {
+                        "id": "b_proj_4",
+                        "text": "为每次生成答案强制保留原文引用来源，便于业务人员逐字核验事实。",
+                    },
                 ],
             },
         ],
-        "skills": ["Python", "Go", "PostgreSQL", "Redis", "Kafka", "Docker"],
-        "section_order": ["summary", "experience", "projects", "education", "skills"],
+        "skills": [
+            {
+                "id": "sk_1",
+                "category": "编程语言",
+                "items": "Go（熟练）、Python（熟练）、SQL（熟练）",
+            },
+            {
+                "id": "sk_2",
+                "category": "数据库与中间件",
+                "items": (
+                    "MySQL（索引与 MVCC）、PostgreSQL（pgvector）、"
+                    "Redis（持久化与分布式锁）、Kafka"
+                ),
+            },
+            {
+                "id": "sk_3",
+                "category": "工程与部署",
+                "items": "Docker、Nginx、Linux 性能排查、可观测性建设",
+            },
+        ],
+        "awards": [
+            {
+                "id": "aw_1",
+                "title": "云杉科技年度技术卓越奖",
+                "date": "2024.12",
+                "detail": "主导双十一大促交易链路压测与零故障交付",
+            }
+        ],
     }
 
 
@@ -418,7 +487,7 @@ async def seed_demo(
         {
             "key": "document-project-retrospective",
             "title": "订单履约平台项目复盘",
-            "folder": "project_notes",
+            "folder": "project",
             "filename": "order-fulfillment-retrospective.md",
             "file_content": (
                 "# 订单履约平台项目复盘\n\n"
@@ -442,7 +511,7 @@ async def seed_demo(
         {
             "key": "document-backend-interview-notes",
             "title": "后端研发面经与复习笔记",
-            "folder": "interview_notes",
+            "folder": "interview_exp",
             "filename": "backend-interview-notes.md",
             "file_content": (
                 "# 后端研发面经与复习笔记\n\n"
@@ -524,7 +593,14 @@ async def seed_demo(
                     "template_id": "atelier-clean",
                     "target_job_id": spec["target_job_id"],
                     "content_json": spec["content_json"],
-                    "style_config": {"density": "comfortable"},
+                    "style_config": {
+                        "font_family": "noto-sans",
+                        "font_size_pt": 10.0,
+                        "line_height": 1.42,
+                        "page_margin_mm": 14,
+                        "accent_color": "#0F3D3E",
+                        "smart_one_page": True,
+                    },
                     "version": spec["version"],
                     "is_primary": spec["is_primary"],
                 },

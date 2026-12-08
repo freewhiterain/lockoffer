@@ -56,7 +56,7 @@ function TargetRadarChart({ report }: { report: AudioReviewReport }) {
       radius: "66%",
       indicator: topics.map(({ topic_label }) => ({ name: topic_label, max: 100 })),
       splitNumber: 4,
-      axisName: { color: COLORS.muted, fontSize: 10 },
+      axisName: { color: COLORS.muted, fontSize: 11 },
       axisLine: { lineStyle: { color: COLORS.border } },
       splitLine: { lineStyle: { color: COLORS.border, type: "dashed" } },
       splitArea: { areaStyle: { color: ["#FFFFFF", "#FBFCFB"] } },
@@ -94,24 +94,24 @@ function ScoreTrendChart({ report }: { report: AudioReviewReport }) {
       return {
         animationDuration: 300,
         tooltip: { trigger: "axis" },
-        grid: { left: 35, right: 18, top: 20, bottom: 32 },
-        xAxis: { type: "category", boundaryGap: false, data: report.mastery_trend.map(({ date }) => date), axisLine: { lineStyle: { color: COLORS.border } }, axisLabel: { color: COLORS.muted, fontSize: 10 } },
-        yAxis: { type: "value", min: 0, max: 100, interval: 20, axisLabel: { color: COLORS.muted, fontSize: 10 }, splitLine: { lineStyle: { color: COLORS.grid } } },
-        series: [{ type: "line", name: "掌握度", data: report.mastery_trend.map(({ score }) => score), smooth: .28, symbolSize: 7, lineStyle: { color: COLORS.pine, width: 2.5 }, itemStyle: { color: COLORS.jade }, areaStyle: { color: "rgba(13,148,136,.11)" } }],
+        grid: { left: 40, right: 24, top: 24, bottom: 32 },
+        xAxis: { type: "category", boundaryGap: report.mastery_trend.length <= 2, data: report.mastery_trend.map(({ date }) => date), axisLine: { lineStyle: { color: COLORS.border } }, axisLabel: { color: COLORS.muted, fontSize: 11 } },
+        yAxis: { type: "value", min: 0, max: 100, interval: 20, axisLabel: { color: COLORS.muted, fontSize: 11 }, splitLine: { lineStyle: { color: COLORS.grid } } },
+        series: [{ type: "line", name: "掌握度", data: report.mastery_trend.map(({ score }) => score), smooth: .28, symbol: "circle", symbolSize: 9, lineStyle: { color: COLORS.pine, width: 2.5 }, itemStyle: { color: COLORS.jade, borderColor: "#FFFFFF", borderWidth: 2 }, areaStyle: { color: "rgba(13,148,136,.12)" } }],
       };
     }
     return {
       animationDuration: 300,
       tooltip: { trigger: "axis", axisPointer: { type: "shadow" } },
-      grid: { left: 35, right: 18, top: 23, bottom: 54 },
-      xAxis: { type: "category", data: topicData.map(({ topic_label }) => topic_label), axisLine: { lineStyle: { color: COLORS.border } }, axisLabel: { color: COLORS.muted, fontSize: 10, interval: 0, rotate: topicData.length > 4 ? 20 : 0 } },
-      yAxis: { type: "value", min: 0, max: 100, interval: 20, axisLabel: { color: COLORS.muted, fontSize: 10 }, splitLine: { lineStyle: { color: COLORS.grid } } },
+      grid: { left: 40, right: 24, top: 28, bottom: 56 },
+      xAxis: { type: "category", data: topicData.map(({ topic_label }) => topic_label), axisLine: { lineStyle: { color: COLORS.border } }, axisLabel: { color: COLORS.muted, fontSize: 11, interval: 0, rotate: topicData.length > 4 ? 18 : 0 } },
+      yAxis: { type: "value", min: 0, max: 100, interval: 20, axisLabel: { color: COLORS.muted, fontSize: 11 }, splitLine: { lineStyle: { color: COLORS.grid } } },
       series: [{
         type: "bar",
         name: "逐题得分",
         data: topicData.map(({ score, passed }) => ({ value: score, itemStyle: { color: passed ? COLORS.jade : COLORS.amber, borderRadius: [6, 6, 0, 0] } })),
         barMaxWidth: 38,
-        markLine: { symbol: ["none", "none"], data: [{ yAxis: 65, label: { formatter: "目标 65" } }], lineStyle: { color: COLORS.amber, type: "dashed", width: 1 } },
+        markLine: { symbol: ["none", "none"], data: [{ yAxis: 65, label: { position: "insideEndTop", formatter: "目标 65", color: COLORS.amber, fontSize: 11 } }], lineStyle: { color: COLORS.amber, type: "dashed", width: 1.5 } },
       }],
     };
   }, [mode, report]);
@@ -146,7 +146,7 @@ function AbilityRadarChart({ report }: { report: AudioReviewReport }) {
       radius: "57%",
       indicator: abilities.dimensions.map((name) => ({ name, max: 100 })),
       splitNumber: 4,
-      axisName: { color: COLORS.muted, fontSize: 9 },
+      axisName: { color: COLORS.muted, fontSize: 11 },
       axisLine: { lineStyle: { color: COLORS.border } },
       splitLine: { lineStyle: { color: COLORS.border, type: "dashed" } },
       splitArea: { areaStyle: { color: ["#FFFFFF", "#FBFCFB"] } },
@@ -163,7 +163,16 @@ function AbilityRadarChart({ report }: { report: AudioReviewReport }) {
   return (
     <section className="review-chart-panel">
       <header className="review-chart-header"><div><p className="review-eyebrow">GENERAL ABILITIES</p><h3>通用能力六维对比</h3></div><span className="review-chart-count">06 DIMENSIONS</span></header>
-      <div className="review-chart-insights"><span>最稳项 · {abilities.dimensions[bestIndex]}</span><span>优先补强 · {abilities.dimensions[lowestIndex]}</span></div>
+      <div className="review-chart-insights">
+        {bestScore === lowestScore ? (
+          <span>六维表现均衡 · {bestScore} 分</span>
+        ) : (
+          <>
+            <span>最稳项 · {abilities.dimensions[bestIndex]}</span>
+            <span>优先补强 · {abilities.dimensions[lowestIndex]}</span>
+          </>
+        )}
+      </div>
       <div className="review-chart-canvas review-chart-canvas-tall" ref={ref} role="img" aria-label="通用能力六维对比" />
     </section>
   );

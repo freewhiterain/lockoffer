@@ -1,14 +1,24 @@
 "use client";
 
-import { AlertCircle, ArrowDownToLine, ChevronDown, History, RotateCcw, X } from "lucide-react";
+import { AlertCircle, ArrowDownToLine, Check, ChevronDown, Copy, History, RotateCcw, Sparkles, X } from "lucide-react";
 import Link from "next/link";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 
 import { ResumeContentEditor } from "@/components/resume/ResumeContentEditor";
 import { ResumeAiPanel, type ResumeAiPanelHandle } from "@/components/resume/ResumeAiPanel";
 import { RESUME_TEMPLATES, type ResumeTemplateProps } from "@/components/resume/templates";
-import { RESUME_TEMPLATE_IDS, type ResumeRecord, type ResumeRevisionRecord, type ResumeSavePayload, type ResumeTemplateId } from "@/lib/resume-schema";
+import { apiRequest } from "@/lib/api";
+import { loadAuthSession } from "@/lib/auth";
+import { RESUME_TEMPLATE_IDS, type ResumeRecord, type ResumeRevisionRecord, type ResumeSavePayload, type ResumeStyleConfig, type ResumeTemplateId } from "@/lib/resume-schema";
 import type { JdMatchResult, JdRealGapItem, ResumeAiReviewRequest, ResumeAiReviewResult } from "@/lib/resume-ai";
+
+interface ResumePitchResult {
+  target_label: string;
+  elevator_pitch_30s: string;
+  interview_intro_2m: string;
+  cover_letter: string;
+  key_highlights: string[];
+}
 
 interface ResumeStudioProps {
   resume: ResumeRecord;
@@ -25,13 +35,33 @@ interface ResumeStudioProps {
 
 type ResumeDraft = ResumeSavePayload;
 
+const FALLBACK_STYLE_CONFIG: ResumeStyleConfig = {
+  font_family: "noto-sans",
+  font_size_pt: 10.0,
+  line_height: 1.42,
+  page_margin_mm: 14,
+  accent_color: "#0F3D3E",
+  smart_one_page: true,
+};
+
+function normalizeStyleConfig(raw: Partial<ResumeStyleConfig> | null | undefined): ResumeStyleConfig {
+  return {
+    font_family: raw?.font_family === "noto-serif" ? "noto-serif" : FALLBACK_STYLE_CONFIG.font_family,
+    font_size_pt: typeof raw?.font_size_pt === "number" && Number.isFinite(raw.font_size_pt) ? raw.font_size_pt : FALLBACK_STYLE_CONFIG.font_size_pt,
+    line_height: typeof raw?.line_height === "number" && Number.isFinite(raw.line_height) ? raw.line_height : FALLBACK_STYLE_CONFIG.line_height,
+    page_margin_mm: typeof raw?.page_margin_mm === "number" && Number.isFinite(raw.page_margin_mm) ? raw.page_margin_mm : FALLBACK_STYLE_CONFIG.page_margin_mm,
+    accent_color: typeof raw?.accent_color === "string" && raw.accent_color ? raw.accent_color : FALLBACK_STYLE_CONFIG.accent_color,
+    smart_one_page: typeof raw?.smart_one_page === "boolean" ? raw.smart_one_page : FALLBACK_STYLE_CONFIG.smart_one_page,
+  };
+}
+
 function toDraft(resume: ResumeRecord): ResumeDraft {
   return {
     title: resume.title,
-    template_id: resume.template_id,
+    template_id: (RESUME_TEMPLATES[resume.template_id] ? resume.template_id : "atelier-clean") as ResumeTemplateId,
     target_job_id: resume.target_job_id,
     content_json: resume.content_json,
-    style_config: resume.style_config,
+    style_config: normalizeStyleConfig(resume.style_config),
   };
 }
 
@@ -57,6 +87,10 @@ export function ResumeStudio({ resume, revisions, onSave, onRestore, onExport, o
   const [exportError, setExportError] = useState("");
   const [selectedBullet, setSelectedBullet] = useState<{ path: string; text: string } | null>(null);
   const [pages, setPages] = useState(1);
+  const [pitchBusy, setPitchBusy] = useState(false);
+  const [pitchResult, setPitchResult] = useState<ResumePitchResult | null>(null);
+  const [pitchTab, setPitchTab] = useState<"30s" | "2m" | "letter">("30s");
+  const [copiedPitch, setCopiedPitch] = useState(false);
   const assistantRef = useRef<ResumeAiPanelHandle>(null);
   const savedFingerprint = useRef(makeFingerprint(toDraft(resume)));
   const saveCallback = useRef(onSave);
@@ -128,6 +162,36 @@ export function ResumeStudio({ resume, revisions, onSave, onRestore, onExport, o
     } finally {
       setExportBusy(false);
     }
+  }
+
+  async function generatePitch() {
+    if (pitchBusy) return;
+    const session = loadAuthSession();
+    if (!session) return;
+    setPitchBusy(true);
+    try {
+      const result = await apiRequest<ResumePitchResult>(`/resumes/${resume.id}/pitch`, {
+        method: "POST",
+        accessToken: session.access_token,
+        body: JSON.stringify({ job_id: draft.target_job_id ?? null, style: "technical" }),
+      });
+      setPitchResult(result);
+    } finally {
+      setPitchBusy(false);
+    }
+  }
+
+  async function copyPitchText() {
+    if (!pitchResult || typeof navigator === "undefined" || !navigator.clipboard) return;
+    const text =
+      pitchTab === "30s"
+        ? pitchResult.elevator_pitch_30s
+        : pitchTab === "2m"
+          ? pitchResult.interview_intro_2m
+          : pitchResult.cover_letter;
+    await navigator.clipboard.writeText(text);
+    setCopiedPitch(true);
+    window.setTimeout(() => setCopiedPitch(false), 1800);
   }
 
   async function decideSuggestion(suggestionId: string, action: "accept" | "reject", editedText?: string) {
@@ -211,6 +275,44 @@ export function ResumeStudio({ resume, revisions, onSave, onRestore, onExport, o
             <label className="resume-field" htmlFor="resume-page-margin"><span>页边距</span><input id="resume-page-margin" max="24" min="8" onChange={(event) => updateDraft({ style_config: { ...draft.style_config, page_margin_mm: Number(event.target.value) } })} type="number" value={draft.style_config.page_margin_mm} /></label>
             <label className="resume-color-field" htmlFor="resume-accent"><span>主题色</span><input id="resume-accent" onChange={(event) => updateDraft({ style_config: { ...draft.style_config, accent_color: event.target.value } })} type="color" value={draft.style_config.accent_color} /></label>
             <label className="resume-field" htmlFor="resume-font-family"><span>字体风格</span><select id="resume-font-family" onChange={(event) => updateDraft({ style_config: { ...draft.style_config, font_family: event.target.value as ResumeDraft["style_config"]["font_family"] } })} value={draft.style_config.font_family}><option value="noto-sans">Noto Sans SC</option><option value="noto-serif">Noto Serif SC</option></select></label>
+          </div>
+          <div className="resume-pitch-panel">
+            <div className="resume-edit-section-heading">
+              <div>
+                <p className="workspace-eyebrow">AI PITCH STUDIO</p>
+                <h3>自我介绍与求职信</h3>
+              </div>
+              <button
+                className="resume-pitch-trigger"
+                disabled={pitchBusy}
+                onClick={() => void generatePitch()}
+                type="button"
+              >
+                <Sparkles size={13} />
+                {pitchBusy ? "生成中…" : pitchResult ? "重新生成" : "一键生成"}
+              </button>
+            </div>
+            {pitchResult ? (
+              <div className="resume-pitch-body">
+                <div className="resume-pitch-tabs" role="tablist">
+                  <button aria-selected={pitchTab === "30s"} onClick={() => setPitchTab("30s")} role="tab" type="button">30秒速览</button>
+                  <button aria-selected={pitchTab === "2m"} onClick={() => setPitchTab("2m")} role="tab" type="button">2分钟深度</button>
+                  <button aria-selected={pitchTab === "letter"} onClick={() => setPitchTab("letter")} role="tab" type="button">求职信</button>
+                </div>
+                <p className="resume-pitch-text">
+                  {pitchTab === "30s"
+                    ? pitchResult.elevator_pitch_30s
+                    : pitchTab === "2m"
+                      ? pitchResult.interview_intro_2m
+                      : pitchResult.cover_letter}
+                </p>
+                <button className="resume-pitch-copy" onClick={() => void copyPitchText()} type="button">
+                  {copiedPitch ? <><Check size={13} /> 已复制</> : <><Copy size={13} /> 复制文案</>}
+                </button>
+              </div>
+            ) : (
+              <p className="resume-pitch-hint">基于本份简历真实经历，一键生成 30 秒 / 2 分钟面试自我介绍与投递求职信。</p>
+            )}
           </div>
           <Link className="resume-assistant-link" href="/templates">浏览全部模板 <ChevronDown size={14} /></Link>
         </aside>

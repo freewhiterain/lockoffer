@@ -27,6 +27,7 @@ from app.models import User
 
 router = APIRouter()
 _AUTH_METADATA_KEY = "__lockoffer_auth"
+_INTERNAL_PREF_KEYS = {"__lockoffer_auth", "__lockoffer_offers"}
 _bearer = HTTPBearer(auto_error=False)
 
 
@@ -105,7 +106,7 @@ def _store_auth_metadata(
 
 def _public_preferences(user: User) -> dict[str, Any]:
     preferences = user.preferences if isinstance(user.preferences, dict) else {}
-    return {key: value for key, value in preferences.items() if key != _AUTH_METADATA_KEY}
+    return {key: value for key, value in preferences.items() if key not in _INTERNAL_PREF_KEYS}
 
 
 def _serialize_user(user: User) -> dict[str, Any]:
@@ -294,13 +295,16 @@ async def patch_me(
     values = body.model_dump(exclude_unset=True)
     if "preferences" in values:
         incoming = values.pop("preferences")
-        if _AUTH_METADATA_KEY in incoming:
+        if any(key in incoming for key in _INTERNAL_PREF_KEYS):
             raise APIError(400, 40001, "偏好设置包含不支持的字段")
-        version, sessions = _auth_metadata(user)
+        existing_prefs = dict(user.preferences) if isinstance(user.preferences, dict) else {}
+        internal_preserved = {
+            key: existing_prefs[key] for key in _INTERNAL_PREF_KEYS if key in existing_prefs
+        }
         preferences = _public_preferences(user)
         preferences.update(incoming)
+        preferences.update(internal_preserved)
         user.preferences = preferences
-        _store_auth_metadata(user, version, sessions)
     for name, value in values.items():
         if name == "name" and value is not None:
             value = value.strip()

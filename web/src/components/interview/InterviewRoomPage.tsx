@@ -210,7 +210,7 @@ export default function InterviewRoomPage() {
   const finished = payload.session.status === "completed";
 
   return (
-    <main className="interview-room" aria-label="沉浸模拟面试间">
+    <div className="interview-room" role="region" aria-label="沉浸模拟面试间">
       <header className="interview-room-topbar">
         <button className="interview-room-back" onClick={() => router.push("/interviews")} type="button"><ArrowLeft size={16} />退出面试间</button>
         <div className="interview-room-brand"><span><Sparkles size={13} /></span> LOCKOFFER <b>INTERVIEW</b></div>
@@ -258,6 +258,15 @@ export default function InterviewRoomPage() {
 
           {finished && report && (
             <section className="interview-room-report" aria-label="本场复盘报告">
+              <div className="interview-room-report-cta-bar">
+                <button
+                  className="button button-primary"
+                  onClick={() => router.push(`/interviews/${sessionId}/report`)}
+                  type="button"
+                >
+                  查看完整多维复盘报告与图表 →
+                </button>
+              </div>
               <div className="interview-room-report-score"><strong>{String(report.total_score ?? payload.session.total_score ?? 0)}</strong><span>SESSION SCORE</span></div>
               <div><span className="interview-room-report-kicker">练习完成</span><h2>{String(report.summary ?? "本场练习已完成，复盘结果已保存。")}</h2><p>低分考点可以一题二刷，系统会保留初答与重答的差异。</p></div>
             </section>
@@ -324,6 +333,6 @@ export default function InterviewRoomPage() {
       </div>
 
       {voiceMode && <div className="interview-room-voice-status"><span className="interview-room-wave"><i /><i /><i /><i /><i /></span>语音剧场已就绪 · 可朗读题目，回答仍可使用文字输入</div>}
-    </main>
+    </div>
   );
 }

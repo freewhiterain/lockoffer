@@ -7,9 +7,11 @@ import {
   Command,
   FileText,
   LayoutDashboard,
+  LayoutTemplate,
   LogOut,
   Menu,
   Mic2,
+  Scale,
   Search,
   Settings2,
   Sparkles,
@@ -32,7 +34,8 @@ interface NavItem {
 
 const primaryItems: NavItem[] = [
   { label: "总览罗盘", href: "/dashboard", icon: LayoutDashboard, keywords: "首页 能力 图谱" },
-  { label: "我的简历", href: "/resumes", icon: FileText, keywords: "简历 模板 经历" },
+  { label: "我的简历", href: "/resumes", icon: FileText, keywords: "简历 编辑 导出" },
+  { label: "简历模板", href: "/templates", icon: LayoutTemplate, keywords: "模板 版式 A4" },
   { label: "模拟面试", href: "/interviews", icon: Mic2, keywords: "练习 语音 问答" },
   { label: "录音复盘", href: "/reviews", icon: Sparkles, keywords: "录音 转写 复盘" },
 ];
@@ -41,8 +44,10 @@ const workItems: NavItem[] = [
   { label: "JD 收件箱", href: "/jobs", icon: BriefcaseBusiness, keywords: "岗位 JD 职位" },
   { label: "投递看板", href: "/board", icon: BriefcaseBusiness, keywords: "投递 申请" },
   { label: "面试日程", href: "/schedule", icon: CalendarDays, keywords: "日历 时间 面试" },
+  { label: "Offer 对比", href: "/offers", icon: Scale, keywords: "offer 总包 谈薪 对比" },
   { label: "资料库", href: "/library", icon: BookOpen, keywords: "资料 文档 笔记" },
   { label: "AI 搭档", href: "/chat", icon: Command, keywords: "聊天 助手" },
+  { label: "设置与记忆", href: "/settings", icon: Settings2, keywords: "设置 模型 DeepSeek 记忆审计" },
 ];
 
 const commandItems = [...primaryItems, ...workItems];
@@ -193,9 +198,12 @@ export default function WorkspaceLayout({ children }: Readonly<{ children: React
     return <main className="workspace-loading" role="status">正在进入 LockOffer 工作台…</main>;
   }
 
-  const isDashboard = pathname === "/dashboard";
-  const currentTitle = commandItems.find((item) => item.href === pathname)?.label ?? "工作台";
+  const currentTitle =
+    commandItems.find((item) => pathname === item.href || pathname.startsWith(`${item.href}/`))
+      ?.label ??
+    (pathname.startsWith("/sprint/") ? "48h 面试突击包" : "工作台");
   const urgent = overview?.urgent_interview;
+  const latestActivity = overview?.timeline?.[0];
 
   return (
     <div className="workspace-shell">
@@ -212,8 +220,18 @@ export default function WorkspaceLayout({ children }: Readonly<{ children: React
           {workItems.map((item) => <WorkspaceNavLink item={item} key={item.href} pathname={pathname} onClick={() => setDrawerOpen(false)} />)}
         </nav>
         <div className="sidebar-bottom">
-          <div className="sidebar-recent-label">最近准备</div>
-          <div className="sidebar-recent-item"><span className="recent-dot" />Redis 持久化复测<span>2h</span></div>
+          <div className="sidebar-recent-label">最近动态</div>
+          {latestActivity ? (
+            <Link className="sidebar-recent-item" href={latestActivity.href}>
+              <span className="recent-dot" />
+              <span className="sidebar-recent-title">{latestActivity.title}</span>
+            </Link>
+          ) : (
+            <Link className="sidebar-recent-item" href="/interviews">
+              <span className="recent-dot" />
+              <span className="sidebar-recent-title">开始第一场模拟面试</span>
+            </Link>
+          )}
           <div className="sidebar-account">
             <span className="account-avatar">{session.user.name.slice(0, 1)}</span>
             <span className="account-copy"><strong>{session.user.name}</strong><small>{session.user.target_role ?? "成长工作台"}</small></span>
@@ -258,7 +276,7 @@ function WorkspaceNavLink({
   onClick: () => void;
 }) {
   const Icon = item.icon;
-  const active = pathname === item.href;
+  const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
   return (
     <Link aria-current={active ? "page" : undefined} className={active ? "workspace-nav-link is-active" : "workspace-nav-link"} href={item.href} onClick={onClick}>
       <Icon size={17} strokeWidth={1.75} /><span>{item.label}</span>

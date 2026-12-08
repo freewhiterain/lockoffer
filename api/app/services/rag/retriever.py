@@ -20,6 +20,7 @@ _HYBRID_SEARCH = text(
                ) AS rank_sem
         FROM library_chunks AS c
         WHERE c.user_id = :user_id
+          AND c.embedding IS NOT NULL
           AND (:document_filter IS FALSE OR c.document_id = ANY(:document_ids))
         ORDER BY c.embedding <=> CAST(:embedding AS vector), c.id
         LIMIT :over_fetch
@@ -28,7 +29,10 @@ _HYBRID_SEARCH = text(
         SELECT c.id, c.document_id, c.heading_path, c.content,
                ROW_NUMBER() OVER (
                    ORDER BY (
-                       CASE WHEN c.content ILIKE '%' || :query || '%' THEN 2.0 ELSE 0.0 END
+                       CASE
+                           WHEN c.content ILIKE '%' || :escaped_query || '%' ESCAPE '\' THEN 2.0
+                           ELSE 0.0
+                       END
                        + ts_rank_cd(c.tsv, plainto_tsquery('simple', :query))
                    ) DESC,
                    c.id
@@ -37,11 +41,11 @@ _HYBRID_SEARCH = text(
         WHERE c.user_id = :user_id
           AND (:document_filter IS FALSE OR c.document_id = ANY(:document_ids))
           AND (
-              c.content ILIKE '%' || :query || '%'
+              c.content ILIKE '%' || :escaped_query || '%' ESCAPE '\'
               OR c.tsv @@ plainto_tsquery('simple', :query)
           )
         ORDER BY (
-            CASE WHEN c.content ILIKE '%' || :query || '%' THEN 2.0 ELSE 0.0 END
+            CASE WHEN c.content ILIKE '%' || :escaped_query || '%' ESCAPE '\' THEN 2.0 ELSE 0.0 END
             + ts_rank_cd(c.tsv, plainto_tsquery('simple', :query))
         ) DESC, c.id
         LIMIT :over_fetch
@@ -105,6 +109,9 @@ async def hybrid_search_chunks(
                 "document_filter": selected_ids is not None,
                 "document_ids": selected_ids,
                 "query": query,
+                "escaped_query": (
+                    query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                ),
                 "over_fetch": over_fetch,
                 "rrf_k": rrf_k,
                 "result_limit": limit,

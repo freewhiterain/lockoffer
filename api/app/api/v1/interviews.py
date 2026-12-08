@@ -122,7 +122,11 @@ def _legacy_report_data(
             current = [max(0, min(100, int(value))) for value in abilities["current"]]
 
     words = len(_REPORT_WORD_RE.findall("\n".join(candidate_texts)))
-    words_per_min = max(1, round(words / max(duration_seconds, 1) * 60))
+    words_per_min = (
+        max(1, round(words / duration_seconds * 60))
+        if duration_seconds >= 15
+        else (min(220, max(120, round(words * 1.4))) if words > 0 else 0)
+    )
     date_value = session.completed_at or session.created_at or datetime.now(UTC)
     previous_score = old.get("previous_score")
     if not isinstance(previous_score, int) or not 0 <= previous_score <= 100:
@@ -208,6 +212,33 @@ async def interview_home(
         (item for item in sessions if item.report_json and item.report_json.get("weak_topics")),
         None,
     )
+    def _format_recommended_topic() -> dict[str, str] | None:
+        if recent_failure:
+            raw_topic = recent_failure.report_json["weak_topics"][0]
+            if isinstance(raw_topic, dict):
+                key = str(raw_topic.get("topic_key", ""))
+                topic_meta = TAXONOMY.get(key)
+                return {
+                    "topic_key": key,
+                    "label": str(
+                        raw_topic.get("label")
+                        or (topic_meta.topic_label if topic_meta else key)
+                    ),
+                }
+            key = str(raw_topic)
+            topic_meta = TAXONOMY.get(key)
+            return {
+                "topic_key": key,
+                "label": topic_meta.topic_label if topic_meta else key,
+            }
+        if issues:
+            topic_meta = TAXONOMY.get(issues[0].topic_key)
+            return {
+                "topic_key": issues[0].topic_key,
+                "label": topic_meta.topic_label if topic_meta else issues[0].title,
+            }
+        return None
+
     return _success(
         request,
         {
@@ -231,13 +262,7 @@ async def interview_home(
                 if latest and latest.status == "active"
                 else None
             ),
-            "recommended_topic": (
-                recent_failure.report_json["weak_topics"][0]
-                if recent_failure
-                else (
-                    {"topic_key": issues[0].topic_key, "label": issues[0].title} if issues else None
-                )
-            ),
+            "recommended_topic": _format_recommended_topic(),
             "sessions": [
                 {
                     "id": str(session.id),

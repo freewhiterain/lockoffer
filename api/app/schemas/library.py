@@ -2,10 +2,15 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 LibraryFolder = Literal["jd", "project", "notes", "interview_exp", "audio"]
 LibraryParseStatus = Literal["pending", "indexed", "completed", "failed"]
+
+_LEGACY_FOLDER_MAP: dict[str, LibraryFolder] = {
+    "project_notes": "project",
+    "interview_notes": "interview_exp",
+}
 
 
 class LibraryDocumentResponse(BaseModel):
@@ -20,6 +25,13 @@ class LibraryDocumentResponse(BaseModel):
     chunk_count: int
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("folder", mode="before")
+    @classmethod
+    def normalize_legacy_folder(cls, value: object) -> object:
+        if isinstance(value, str):
+            return _LEGACY_FOLDER_MAP.get(value, value)
+        return value
 
 
 class LibraryDocumentListResponse(BaseModel):

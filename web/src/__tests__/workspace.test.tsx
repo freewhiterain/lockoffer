@@ -199,7 +199,7 @@ describe("workspace shell and dashboard", () => {
 
     expect(await screen.findByRole("heading", { name: overview.headline.title })).toBeInTheDocument();
     expect(screen.getByText("青松科技 · 36h · 突击包")).toBeInTheDocument();
-    expect(screen.getByText("模拟面试 · 82 分")).toBeInTheDocument();
+    expect(screen.getAllByText("模拟面试 · 82 分").length).toBeGreaterThan(0);
     expect(screen.getAllByText("资料库").length).toBeGreaterThan(0);
 
     const relationships = screen.getByRole("tab", { name: "跨经历关联图" });

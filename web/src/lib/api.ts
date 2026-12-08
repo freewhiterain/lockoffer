@@ -30,7 +30,7 @@ export type ApiRequestOptions = RequestInit & {
 export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
   const { accessToken, headers: sourceHeaders, ...requestOptions } = options;
   const headers = new Headers(sourceHeaders);
-  if (requestOptions.body && !headers.has("Content-Type")) {
+  if (typeof requestOptions.body === "string" && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
   if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);

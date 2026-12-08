@@ -63,6 +63,51 @@ describe("web API client", () => {
       message: "邮箱或密码错误",
     });
   });
+
+  it("lets fetch set the multipart boundary for FormData uploads", async () => {
+    let contentType: string | null = null;
+    let authorization: string | null = null;
+    server.use(
+      http.post(`${API_BASE_URL}/resumes/import`, ({ request }) => {
+        contentType = request.headers.get("content-type");
+        authorization = request.headers.get("authorization");
+        return HttpResponse.json({
+          code: 0,
+          message: "ok",
+          request_id: "req_import",
+          data: { resume_id: "resume-1" },
+        });
+      }),
+    );
+
+    const form = new FormData();
+    form.append("file", new File(["resume"], "resume.txt", { type: "text/plain" }));
+    await apiRequest<{ resume_id: string }>("/resumes/import", {
+      method: "POST",
+      accessToken: "access-token",
+      body: form,
+    });
+
+    expect(contentType).toMatch(/^multipart\/form-data; boundary=/);
+    expect(authorization).toBe("Bearer access-token");
+  });
+
+  it("sets JSON content type for serialized request bodies", async () => {
+    let contentType: string | null = null;
+    server.use(
+      http.post(`${API_BASE_URL}/example`, ({ request }) => {
+        contentType = request.headers.get("content-type");
+        return HttpResponse.json({ code: 0, message: "ok", request_id: "req_json", data: { ok: true } });
+      }),
+    );
+
+    await apiRequest<{ ok: boolean }>("/example", {
+      method: "POST",
+      body: JSON.stringify({ value: 1 }),
+    });
+
+    expect(contentType).toBe("application/json");
+  });
 });
 
 describe("auth session storage", () => {

@@ -1,13 +1,24 @@
 from __future__ import annotations
 
 import math
+from datetime import UTC, datetime
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AsyncJob, KnowledgeState, MemorySource, User
+from app.models import (
+    Application,
+    AsyncJob,
+    InterviewSession,
+    InterviewTurn,
+    JobDescription,
+    KnowledgeState,
+    MemorySource,
+    Resume,
+    User,
+)
 from app.services.interview_engine.blueprint import (
     allocate_quotas,
     clamp_difficulty,
@@ -259,3 +270,163 @@ async def test_skip_marks_turn_and_advances_to_next_question(client: AsyncClient
         headers=headers,
     )
     assert repeated.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_retry_question_and_sprint_pack_generation(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    headers = await _register_interview_user(client, "interview-sprint@example.com")
+    user = await db_session.scalar(
+        select(User).where(User.email == "interview-sprint@example.com")
+    )
+    assert user is not None
+    job = JobDescription(
+        user_id=user.id,
+        company="Pine Labs",
+        title="Backend Engineer",
+        role_category="backend",
+        employment_type="campus",
+        raw_text="负责高可用交易缓存与 Redis 持久化方案设计。",
+        parsed_requirements=[
+            {
+                "text": "熟悉 Redis 持久化与线上故障治理",
+                "skill_tag": "Redis 持久化",
+                "must_have": True,
+                "type": "skill",
+            }
+        ],
+    )
+    resume = Resume(
+        user_id=user.id,
+        title="后端研发简历",
+        content_json={
+            "basics": {"name": "林知远"},
+            "projects": [
+                {
+                    "id": "payment-cache",
+                    "name": "交易缓存治理",
+                    "tech_stack": ["Redis", "AOF"],
+                    "bullets": [
+                        {
+                            "id": "impact",
+                            "text": "将交易缓存 P99 延迟降低 38%，峰值达到 12000 QPS。",
+                        }
+                    ],
+                }
+            ],
+        },
+        style_config={"accent_color": "#0F3D3E"},
+    )
+    db_session.add_all([job, resume])
+    await db_session.flush()
+    application = Application(
+        user_id=user.id,
+        job_id=job.id,
+        resume_id=resume.id,
+        stage="interview_1",
+        position_order=0,
+    )
+    db_session.add(application)
+    await db_session.flush()
+    session = InterviewSession(
+        user_id=user.id,
+        session_kind="mock_interview",
+        application_id=application.id,
+        job_id=job.id,
+        resume_id=resume.id,
+        interview_type="tech_1",
+        days_until_interview=2,
+        blueprint_json={"strategy": {"mode": "sprint"}},
+        status="completed",
+        total_score=52,
+        verdict="needs_focus",
+        report_json={"total_score": 52, "weak_topics": [{"topic_key": "redis.persistence"}]},
+        completed_at=datetime.now(UTC),
+    )
+    db_session.add(session)
+    await db_session.flush()
+    turn = InterviewTurn(
+        session_id=session.id,
+        turn_index=1,
+        quota_type="memory",
+        topic_key="redis.persistence",
+        difficulty_level=2,
+        question_text="请结合真实项目说明 Redis 持久化策略的选择、恢复边界与延迟取舍。",
+        followups_json=[],
+        answer_text="我会开启 AOF。",
+        score=52,
+        evaluation_json={"score": 52, "improvements": ["补充线上验证数据"]},
+    )
+    state = KnowledgeState(
+        user_id=user.id,
+        topic_key="redis.persistence",
+        topic_label="Redis 持久化",
+        domain_group="缓存与中间件",
+        mu=-1.0,
+        variance=0.3,
+        stability_days=60,
+        mastery_score=40,
+        status="gap",
+        prob_below_threshold=0.9,
+        direct_question_count_180d=2,
+        spans_multiple_days=True,
+    )
+    db_session.add_all([turn, state])
+    await db_session.flush()
+
+    retry_start = await client.post(
+        f"/api/v1/interviews/turns/{turn.id}/retry/start", headers=headers
+    )
+    assert retry_start.status_code == 200
+    retry_question = retry_start.json()["data"]["retry_question_text"]
+    assert retry_question != turn.question_text
+
+    retry_submit = await client.post(
+        f"/api/v1/interviews/turns/{turn.id}/retry/submit",
+        headers=headers,
+        json={
+            "answer_text": (
+                "在交易缓存项目中，我根据数据丢失窗口选择 AOF everysec，并用故障演练"
+                "验证恢复时间；同时观察 P99 延迟，最终将峰值稳定在 12000 QPS。"
+            )
+        },
+    )
+    assert retry_submit.status_code == 200
+    comparison = retry_submit.json()["data"]["comparison"]
+    assert comparison["initial_score"] == 52
+    assert comparison["retry_score"] == turn.retry_score
+    assert comparison["diff_summary"]
+    source = await db_session.scalar(
+        select(MemorySource).where(
+            MemorySource.user_id == user.id,
+            MemorySource.source_type == "mock_interview",
+            MemorySource.ref_id == session.id,
+        )
+    )
+    assert source is not None
+    assert "retry_score" in source.content_text
+    job_record = await db_session.scalar(
+        select(AsyncJob).where(
+            AsyncJob.user_id == user.id,
+            AsyncJob.job_type == "memory_recompute",
+        )
+    )
+    assert job_record is not None
+
+    generated = await client.post(
+        f"/api/v1/sprint/{application.id}/generate", headers=headers
+    )
+    assert generated.status_code == 200
+    content = generated.json()["data"]["content"]
+    assert any(card["topic_key"] == "redis.persistence" for card in content["rescue_cards"])
+    assert any("38%" in metric for metric in content["resume_metrics"])
+    assert content["top_questions"]
+
+    fetched = await client.get(f"/api/v1/sprint/{application.id}", headers=headers)
+    assert fetched.status_code == 200
+    assert fetched.json()["data"]["content"] == content
+    other_headers = await _register_interview_user(client, "interview-sprint-other@example.com")
+    forbidden = await client.get(f"/api/v1/sprint/{application.id}", headers=other_headers)
+    assert forbidden.status_code == 404

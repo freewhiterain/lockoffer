@@ -24,6 +24,7 @@ from app.models import (
     MemorySource,
     Resume,
 )
+from app.services.memory_engine.corrections import public_evidence_ids
 
 router = APIRouter()
 Database = Annotated[AsyncSession, Depends(get_db_session)]
@@ -425,7 +426,7 @@ async def get_graph_node(
                     "title": issue.title,
                     "severity": issue.severity,
                     "status": issue.status,
-                    "evidence_ids": issue.evidence_ids,
+                    "evidence_ids": public_evidence_ids(issue.evidence_ids),
                 }
                 for issue in issues
             ],

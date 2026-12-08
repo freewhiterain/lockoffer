@@ -289,7 +289,10 @@ async def test_graph_and_node_details_are_user_scoped(
                 issue_type="knowledge_gap",
                 topic_key=state.topic_key,
                 title="补充 AOF 重写边界",
-                evidence_ids=[str(source.id)],
+                evidence_ids=[
+                    str(source.id),
+                    "__lockoffer_correction__:补充证据：这里只由用户本人查看",
+                ],
                 severity="medium",
                 status="open",
             ),
@@ -332,6 +335,7 @@ async def test_graph_and_node_details_are_user_scoped(
     detail = envelope(detail_response)
     assert detail["state"]["status"] == "mastered"
     assert [issue["title"] for issue in detail["issues"]] == ["补充 AOF 重写边界"]
+    assert detail["issues"][0]["evidence_ids"] == [str(source.id)]
     assert detail["recent_observations"][0]["quote"] == "我说明了 AOF 重写期间的数据恢复过程。"
     assert detail["score_history"][0]["score"] == 0.91
     assert detail["related_resumes"][0]["title"] == "后端项目简历"

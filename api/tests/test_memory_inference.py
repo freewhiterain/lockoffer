@@ -1192,3 +1192,59 @@ async def test_memory_source_delete_cascades_and_job_api_is_user_scoped(
     assert queued.status_code == 202
     assert queued.json()["data"]["status"] == "pending"
     assert queued.json()["data"]["job_id"]
+
+
+@pytest.mark.asyncio
+async def test_dashboard_graph_and_node_detail_read_recomputed_projection(
+    client: AsyncClient,
+    db_session,
+) -> None:
+    user = await _create_memory_user(db_session)
+    first_at = datetime(2026, 12, 1, tzinfo=UTC)
+    answer_text = (
+        '{"observations":[{"topic_key":"redis.persistence",'
+        '"observation_type":"answer_eval","score_normalized":0.0,'
+        '"difficulty_level":2,"weight_fraction":1.0,'
+        '"quote":"Redis AOF 持久化回答"}]}'
+    )
+    for index in (0, 1):
+        await upsert_source(
+            db_session,
+            user_id=user.id,
+            source_type="real_interview",
+            ref_id=uuid4(),
+            version=1,
+            occurred_at=first_at + timedelta(days=index),
+            content_text=answer_text,
+        )
+    await upsert_source(
+        db_session,
+        user_id=user.id,
+        source_type="jd_target",
+        ref_id=uuid4(),
+        version=1,
+        occurred_at=first_at,
+        content_text="岗位要求 Redis AOF 持久化",
+    )
+
+    await recompute_user_memory(db_session, user_id=user.id, as_of=first_at + timedelta(days=2))
+    headers = _memory_auth_headers(user)
+    graph_response = await client.get("/api/v1/dashboard/graph", headers=headers)
+    assert graph_response.status_code == 200
+    graph = graph_response.json()["data"]
+    persistence_node = next(
+        node for node in graph["nodes"] if node["id"] == "redis.persistence"
+    )
+    assert persistence_node["data"]["status"] == "gap"
+    assert graph["summary"]["gap"] >= 1
+
+    detail_response = await client.get(
+        "/api/v1/dashboard/graph/node/redis.persistence",
+        headers=headers,
+    )
+    assert detail_response.status_code == 200
+    detail = detail_response.json()["data"]
+    assert detail["state"]["status"] == "gap"
+    assert any(issue["type"] == "knowledge_gap" for issue in detail["issues"])
+    assert detail["recent_observations"][0]["source_type"] == "real_interview"
+    assert detail["recent_observations"][0]["quote"] == "Redis AOF 持久化回答"

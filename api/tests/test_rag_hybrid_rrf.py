@@ -1,14 +1,19 @@
 from io import BytesIO
+from uuid import uuid4
 
 import pymupdf
 import pytest
 from docx import Document
+from sqlalchemy import func
 
+from app.models.library import LibraryChunk, LibraryDocument
+from app.models.users import User
 from app.services.rag.chunker import (
     MAX_DOCUMENT_BYTES,
     DocumentParseError,
     chunk_document,
 )
+from app.services.rag.retriever import hybrid_search_chunks
 
 
 def test_markdown_structure_aware_chunking() -> None:
@@ -64,3 +69,101 @@ def test_document_parser_rejects_unsupported_empty_and_oversized_files() -> None
         chunk_document("empty.md", b"  \n")
     with pytest.raises(DocumentParseError, match="20 MiB"):
         chunk_document("large.txt", b"x" * (MAX_DOCUMENT_BYTES + 1))
+
+
+async def test_hybrid_rrf_boosts_exact_keyword_and_semantic_hit(db_session) -> None:
+    user_a = User(email=f"rag-a-{uuid4()}@example.test", password_hash="hash", name="A")
+    user_b = User(email=f"rag-b-{uuid4()}@example.test", password_hash="hash", name="B")
+    db_session.add_all([user_a, user_b])
+    await db_session.flush()
+
+    docs = [
+        LibraryDocument(
+            user_id=user_a.id,
+            folder="project",
+            title="Exact + semantic",
+            file_type="md",
+            file_url="users/a/exact.md",
+            file_size_bytes=100,
+            parse_status="completed",
+            chunk_count=1,
+        ),
+        LibraryDocument(
+            user_id=user_a.id,
+            folder="notes",
+            title="Semantic only",
+            file_type="md",
+            file_url="users/a/semantic.md",
+            file_size_bytes=100,
+            parse_status="completed",
+            chunk_count=1,
+        ),
+        LibraryDocument(
+            user_id=user_a.id,
+            folder="notes",
+            title="Keyword only",
+            file_type="md",
+            file_url="users/a/keyword.md",
+            file_size_bytes=100,
+            parse_status="completed",
+            chunk_count=1,
+        ),
+        LibraryDocument(
+            user_id=user_b.id,
+            folder="notes",
+            title="Other user secret",
+            file_type="md",
+            file_url="users/b/private.md",
+            file_size_bytes=100,
+            parse_status="completed",
+            chunk_count=1,
+        ),
+    ]
+    db_session.add_all(docs)
+    await db_session.flush()
+
+    vector = [1.0] + [0.0] * 1023
+    semantic_vector = [0.99, 0.1410673598] + [0.0] * 1022
+    far_vector = [0.0, 1.0] + [0.0] * 1022
+    contents = [
+        "Kafka 幂等键用于阻止重复消费，事务提交后更新 offset。",
+        "消费者去重依赖稳定业务键和数据库唯一约束。",
+        "Kafka consumer configuration and transaction settings.",
+        "Kafka 幂等键的私有资料，其他用户不可见。",
+    ]
+    chunks = [
+        LibraryChunk(
+            document_id=document.id,
+            user_id=document.user_id,
+            chunk_index=0,
+            heading_path="消息队列 > 消费一致性",
+            content=content,
+            embedding=(
+                semantic_vector if index == 1 else far_vector if index == 2 else vector
+            ),
+            tsv=func.to_tsvector("simple", content),
+        )
+        for index, (document, content) in enumerate(zip(docs, contents, strict=True))
+    ]
+    db_session.add_all(chunks)
+    await db_session.flush()
+
+    result = await hybrid_search_chunks(
+        db_session,
+        user_id=user_a.id,
+        query_text="Kafka 幂等键",
+        query_embedding=vector,
+        document_ids=[docs[0].id, docs[1].id, docs[2].id, docs[3].id],
+    )
+
+    assert result[0]["id"] == chunks[0].id
+    assert result[0]["rrf_score"] > result[1]["rrf_score"]
+    assert {row["document_id"] for row in result} == {document.id for document in docs[:3]}
+    filtered = await hybrid_search_chunks(
+        db_session,
+        user_id=user_a.id,
+        query_text="Kafka 幂等键",
+        query_embedding=vector,
+        document_ids=[docs[1].id],
+    )
+    assert [row["document_id"] for row in filtered] == [docs[1].id]

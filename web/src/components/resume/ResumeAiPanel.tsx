@@ -24,7 +24,7 @@ type PanelTab = "review" | "jd" | "import";
 interface ResumeAiPanelProps {
   initialSuggestions?: ResumeAiSuggestion[];
   onReview: (request: ResumeAiReviewRequest) => Promise<ResumeAiReviewResult>;
-  onDecide: (suggestionId: string, action: "accept" | "reject", editedText?: string) => Promise<void>;
+  onDecide: (suggestionId: string, action: "accept" | "reject", editedText?: string) => Promise<unknown>;
   onJdMatch: (rawJdText: string) => Promise<JdMatchResult>;
   onPrepareGap: (gap: JdRealGapItem) => Promise<void>;
   onImport: (file: File) => Promise<ResumeRecord>;
@@ -81,7 +81,7 @@ export const ResumeAiPanel = forwardRef<ResumeAiPanelHandle, ResumeAiPanelProps>
   const decide = async (suggestion: ResumeAiSuggestion, action: "accept" | "reject") => {
     setBusy(suggestion.id); setError(""); setNotice("");
     try {
-      await onDecide(suggestion.id, action, action === "accept" ? editedText[suggestion.id] : undefined);
+      await onDecide(suggestion.id, action, action === "accept" ? (editedText[suggestion.id] ?? suggestion.suggested_text ?? "") : undefined);
       setReviewResult((current) => current ? { ...current, suggestions: current.suggestions.filter((item) => item.id !== suggestion.id) } : current);
       setJdResult((current) => current ? { ...current, needs_clarification: current.needs_clarification.filter((item) => item.suggestion_id !== suggestion.id) } : current);
       setNotice(action === "accept" ? "已采纳并保存，简历版本已更新。" : "已忽略这条建议。");

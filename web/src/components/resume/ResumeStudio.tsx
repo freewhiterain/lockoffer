@@ -1,12 +1,14 @@
 "use client";
 
-import { AlertCircle, ArrowDownToLine, ChevronDown, History, RotateCcw, Sparkles, X } from "lucide-react";
+import { AlertCircle, ArrowDownToLine, ChevronDown, History, RotateCcw, X } from "lucide-react";
 import Link from "next/link";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 
 import { ResumeContentEditor } from "@/components/resume/ResumeContentEditor";
+import { ResumeAiPanel, type ResumeAiPanelHandle } from "@/components/resume/ResumeAiPanel";
 import { RESUME_TEMPLATES, type ResumeTemplateProps } from "@/components/resume/templates";
 import { RESUME_TEMPLATE_IDS, type ResumeRecord, type ResumeRevisionRecord, type ResumeSavePayload, type ResumeTemplateId } from "@/lib/resume-schema";
+import type { JdMatchResult, JdRealGapItem, ResumeAiReviewRequest, ResumeAiReviewResult } from "@/lib/resume-ai";
 
 interface ResumeStudioProps {
   resume: ResumeRecord;
@@ -14,6 +16,11 @@ interface ResumeStudioProps {
   onSave: (payload: ResumeSavePayload) => Promise<ResumeRecord>;
   onRestore: (revisionId: string) => Promise<ResumeRecord>;
   onExport: () => Promise<void>;
+  onReview: (request: ResumeAiReviewRequest) => Promise<ResumeAiReviewResult>;
+  onDecide: (suggestionId: string, action: "accept" | "reject", editedText?: string) => Promise<ResumeRecord | null | void>;
+  onJdMatch: (rawJdText: string) => Promise<JdMatchResult>;
+  onPrepareGap: (gap: JdRealGapItem) => Promise<void>;
+  onImport: (file: File) => Promise<ResumeRecord>;
 }
 
 type ResumeDraft = ResumeSavePayload;
@@ -38,7 +45,7 @@ function formatRevisionDate(value: string): string {
   return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(date);
 }
 
-export function ResumeStudio({ resume, revisions, onSave, onRestore, onExport }: ResumeStudioProps) {
+export function ResumeStudio({ resume, revisions, onSave, onRestore, onExport, onReview, onDecide, onJdMatch, onPrepareGap, onImport }: ResumeStudioProps) {
   const [draft, setDraft] = useState<ResumeDraft>(() => toDraft(resume));
   const [version, setVersion] = useState(resume.version);
   const [saveState, setSaveState] = useState<"saved" | "dirty" | "saving" | "error">("saved");
@@ -50,6 +57,7 @@ export function ResumeStudio({ resume, revisions, onSave, onRestore, onExport }:
   const [exportError, setExportError] = useState("");
   const [selectedBullet, setSelectedBullet] = useState<{ path: string; text: string } | null>(null);
   const [pages, setPages] = useState(1);
+  const assistantRef = useRef<ResumeAiPanelHandle>(null);
   const savedFingerprint = useRef(makeFingerprint(toDraft(resume)));
   const saveCallback = useRef(onSave);
   const fingerprint = useMemo(() => makeFingerprint(draft), [draft]);
@@ -122,6 +130,17 @@ export function ResumeStudio({ resume, revisions, onSave, onRestore, onExport }:
     }
   }
 
+  async function decideSuggestion(suggestionId: string, action: "accept" | "reject", editedText?: string) {
+    const updated = await onDecide(suggestionId, action, editedText);
+    if (!updated) return updated;
+    const nextDraft = toDraft(updated);
+    setDraft(nextDraft);
+    savedFingerprint.current = makeFingerprint(nextDraft);
+    setVersion(updated.version);
+    setSaveState("saved");
+    return updated;
+  }
+
   const saveLabel = saveState === "saving"
     ? "保存中…"
     : saveState === "dirty"
@@ -179,17 +198,12 @@ export function ResumeStudio({ resume, revisions, onSave, onRestore, onExport }:
             </div>
             {pages > 1 && <div className="resume-page-break-note" role="note">开启智能一页或精简约 {Math.max(1, Math.ceil(pages * 2))} 行，即可压成一页。</div>}
           </div>
-          {selectedBullet && <div aria-label="所选经历快捷工具" className="resume-inline-tools" role="toolbar"><span>已选择一条经历</span><button disabled title="将在简历 AI 模块启用" type="button">AI 精修此条</button><button disabled title="将在简历 AI 模块启用" type="button">STAR 重写</button><button disabled title="将在简历 AI 模块启用" type="button">检查是否写高了</button></div>}
+          {selectedBullet && <div aria-label="所选经历快捷工具" className="resume-inline-tools" role="toolbar"><span>已选择一条经历</span><button onClick={() => assistantRef.current?.startReview("rewrite_bullet", selectedBullet.path)} type="button">AI 精修此条</button><button onClick={() => assistantRef.current?.startReview("rewrite_bullet", selectedBullet.path, "star")} type="button">STAR 重写</button><button onClick={() => assistantRef.current?.startReview("rewrite_bullet", selectedBullet.path, "concise")} type="button">精简表达</button></div>}
           <div className="resume-preview-meta"><span>Noto Sans SC · {draft.style_config.font_size_pt.toFixed(1)}pt · 行距 {draft.style_config.line_height.toFixed(2)}</span><span>210 × 297 mm</span></div>
         </section>
 
         <aside aria-label="简历准备助手" className="resume-assistant-column">
-          <div className="resume-assistant-heading"><span><Sparkles size={15} /></span><div><p className="workspace-eyebrow">STUDIO ASSISTANT</p><h2>简历搭档</h2></div></div>
-          {resume.pending_suggestions?.length ? (
-            <div className="resume-pending-suggestions"><p>待审阅建议 · {resume.pending_suggestions.length}</p>{resume.pending_suggestions.map((item) => <article key={item.id}><strong>{item.suggestion_type}</strong><p>{item.reason}</p></article>)}</div>
-          ) : (
-            <div className="resume-assistant-empty"><span>◇</span><strong>先把经历写进来</strong><p>完成内容整理后，可在下一步对照岗位、审阅改写建议，并回看每条建议的依据。</p></div>
-          )}
+          <ResumeAiPanel initialSuggestions={resume.pending_suggestions?.map((item) => ({ ...item, status: "pending" as const }))} onDecide={decideSuggestion} onImport={onImport} onJdMatch={onJdMatch} onPrepareGap={onPrepareGap} onReview={onReview} ref={assistantRef} />
           <div className="resume-style-panel">
             <div className="resume-edit-section-heading"><div><p className="workspace-eyebrow">PAGE STYLE</p><h3>版式微调</h3></div></div>
             <label className="resume-field" htmlFor="resume-font-size"><span>正文字号</span><input id="resume-font-size" max="14" min="8.8" onChange={(event) => updateDraft({ style_config: { ...draft.style_config, font_size_pt: Number(event.target.value) } })} step="0.1" type="number" value={draft.style_config.font_size_pt} /></label>

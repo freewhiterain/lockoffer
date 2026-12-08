@@ -55,6 +55,7 @@ function BulletList({
           <li key={bullet.id}>
             <p
               className={highlights?.[path] ? `resume-diff-${highlights[path]}` : undefined}
+              data-resume-path={path}
               onClick={onSelectBullet ? () => onSelectBullet(path, bullet.text) : undefined}
               onKeyDown={onSelectBullet ? (event) => {
                 if (event.key === "Enter" || event.key === " ") onSelectBullet(path, bullet.text);

@@ -28,6 +28,16 @@ const resume = {
   is_primary: true,
 };
 
+function assistantProps() {
+  return {
+    onReview: vi.fn().mockResolvedValue({ summary_note: "", suggestions: [] }),
+    onDecide: vi.fn().mockResolvedValue(undefined),
+    onJdMatch: vi.fn().mockResolvedValue({ summary_note: "", matched: [], needs_clarification: [], real_gaps: [] }),
+    onPrepareGap: vi.fn().mockResolvedValue(undefined),
+    onImport: vi.fn().mockResolvedValue(resume),
+  };
+}
+
 const revisions = [{
   id: "revision-1",
   version: 1,
@@ -45,7 +55,7 @@ describe("resume studio", () => {
   it("updates the preview and saves edits after the 1.5 second debounce", async () => {
     vi.useFakeTimers();
     const onSave = vi.fn().mockResolvedValue({ ...resume, version: 2 });
-    render(<ResumeStudio resume={resume} revisions={[]} onSave={onSave} onRestore={vi.fn()} onExport={vi.fn()} />);
+    render(<ResumeStudio {...assistantProps()} resume={resume} revisions={[]} onSave={onSave} onRestore={vi.fn()} onExport={vi.fn()} />);
 
     expect(screen.getByText("已保存 · v1")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("姓名"), { target: { value: "周行 · 后端" } });
@@ -59,7 +69,7 @@ describe("resume studio", () => {
   it("switches templates and reorders sections without losing content", async () => {
     vi.useFakeTimers();
     const onSave = vi.fn().mockResolvedValue({ ...resume, version: 2 });
-    render(<ResumeStudio resume={resume} revisions={[]} onSave={onSave} onRestore={vi.fn()} onExport={vi.fn()} />);
+    render(<ResumeStudio {...assistantProps()} resume={resume} revisions={[]} onSave={onSave} onRestore={vi.fn()} onExport={vi.fn()} />);
 
     fireEvent.click(screen.getByRole("button", { name: "切换简历模板" }));
     fireEvent.click(screen.getByRole("option", { name: /Compact Tech/ }));
@@ -80,7 +90,7 @@ describe("resume studio", () => {
   it("restores a selected revision and starts PDF export", async () => {
     const onRestore = vi.fn().mockResolvedValue({ ...resume, version: 2 });
     const onExport = vi.fn().mockResolvedValue(undefined);
-    render(<ResumeStudio resume={resume} revisions={revisions} onSave={vi.fn()} onRestore={onRestore} onExport={onExport} />);
+    render(<ResumeStudio {...assistantProps()} resume={resume} revisions={revisions} onSave={vi.fn()} onRestore={onRestore} onExport={onExport} />);
 
     fireEvent.click(screen.getByRole("button", { name: "版本历史" }));
     expect(screen.getByRole("dialog", { name: "简历版本历史" })).toBeInTheDocument();
@@ -88,5 +98,55 @@ describe("resume studio", () => {
     await waitFor(() => expect(onRestore).toHaveBeenCalledWith("revision-1"));
     fireEvent.click(screen.getByRole("button", { name: "导出 PDF" }));
     await waitFor(() => expect(onExport).toHaveBeenCalledTimes(1));
+  });
+
+  it("refreshes the preview from the server after accepting an AI suggestion", async () => {
+    const suggestedText = "将订单查询耗时降低 35%。";
+    const updatedResume = {
+      ...resume,
+      version: 2,
+      content_json: {
+        ...content,
+        internships: [{
+          ...content.internships[0],
+          bullets: [{ ...content.internships[0].bullets[0], text: suggestedText }],
+        }],
+      },
+    };
+    const initialResume = {
+      ...resume,
+      pending_suggestions: [{
+        id: "suggestion-1",
+        section_path: "/internships/0/bullets/0/text",
+        suggestion_type: "rewrite",
+        original_text: "优化订单查询。",
+        suggested_text: suggestedText,
+        reason: "保留原有事实并强化表达。",
+        evidence_source: { type: "resume", quote: "优化订单查询。" },
+      }],
+    };
+    const onDecide = vi.fn().mockResolvedValue(updatedResume);
+    render(<ResumeStudio {...assistantProps()} resume={initialResume} revisions={[]} onSave={vi.fn()} onRestore={vi.fn()} onExport={vi.fn()} onDecide={onDecide} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "采纳写入" }));
+
+    await waitFor(() => expect(onDecide).toHaveBeenCalledWith("suggestion-1", "accept", suggestedText));
+    await waitFor(() => expect(document.querySelector('[data-resume-path="/internships/0/bullets/0/text"]')?.textContent).toContain(suggestedText));
+    expect(screen.getByText("已保存 · v2")).toBeInTheDocument();
+  });
+
+  it("sends the selected resume bullet path to the AI rewrite action", async () => {
+    const onReview = vi.fn().mockResolvedValue({ summary_note: "", suggestions: [] });
+    render(<ResumeStudio {...assistantProps()} onReview={onReview} resume={resume} revisions={[]} onSave={vi.fn()} onRestore={vi.fn()} onExport={vi.fn()} />);
+
+    fireEvent.click(document.querySelector('[data-resume-path="/internships/0/bullets/0/text"]')!);
+    fireEvent.click(screen.getByRole("button", { name: "AI 精修此条" }));
+
+    await waitFor(() => expect(onReview).toHaveBeenCalledWith({
+      mode: "rewrite_bullet",
+      section_path: "/internships/0/bullets/0/text",
+      instruction: "",
+      style: "polish",
+    }));
   });
 });

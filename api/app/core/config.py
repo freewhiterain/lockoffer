@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     database_url_test: str | None = None
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
 
+    llm_provider: Literal["openai_compatible", "mock"] = "mock"
     llm_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     llm_api_key: SecretStr = SecretStr("")
     llm_model_fast: str = "qwen-plus"

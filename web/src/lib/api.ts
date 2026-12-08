@@ -13,13 +13,15 @@ export class ApiError extends Error {
   readonly code: number;
   readonly requestId: string;
   readonly status: number;
+  readonly data: unknown;
 
-  constructor(message: string, options: { code: number; requestId: string; status: number }) {
+  constructor(message: string, options: { code: number; requestId: string; status: number; data?: unknown }) {
     super(message);
     this.name = "ApiError";
     this.code = options.code;
     this.requestId = options.requestId;
     this.status = options.status;
+    this.data = options.data ?? null;
   }
 }
 
@@ -65,6 +67,7 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
       code: envelope.code,
       requestId: envelope.request_id ?? response.headers.get("X-Request-ID") ?? "",
       status: response.status,
+      data: envelope.data,
     });
   }
   return envelope.data;

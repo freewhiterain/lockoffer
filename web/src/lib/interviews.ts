@@ -64,6 +64,19 @@ export interface InterviewTurn {
   status: "active" | "completed";
 }
 
+export interface InterviewRetryComparison {
+  turn_id: string;
+  topic_key: string;
+  initial_score: number;
+  retry_score: number;
+  delta: number;
+  initial_answer: string | null;
+  retry_answer: string | null;
+  diff_summary: string;
+  initial_evaluation: Record<string, unknown>;
+  retry_evaluation: Record<string, unknown>;
+}
+
 export interface InterviewStrategyPreview {
   days_until: number;
   target_weight: number;

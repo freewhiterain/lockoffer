@@ -274,3 +274,27 @@
   .interview-room-layout { display: block; width: 100%; padding: 0; }
   .interview-room-main h1, .interview-room-report h2 { color: #102320; }
 }
+
+.interview-retry-compare { margin-top: 20px; padding: 17px; border: 1px solid rgba(219, 236, 226, .14); border-radius: 16px; background: rgba(234, 245, 238, .045); }
+.interview-retry-compare-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.interview-retry-compare-header > div:first-child { display: grid; gap: 3px; }
+.interview-retry-compare-header > div:first-child span { color: rgba(204, 225, 212, .47); font-size: 9px; }
+.interview-retry-compare-header > div:first-child strong { color: #E5F0E8; font-size: 12px; font-weight: 600; }
+.interview-retry-score { display: flex; align-items: center; gap: 7px; color: rgba(223, 238, 228, .78); font-family: var(--font-mono); }
+.interview-retry-score > svg { color: #A6C8B0; }
+.interview-retry-score strong { padding: 5px 8px; border-radius: 999px; background: rgba(241, 245, 242, .1); color: #C3D8CA; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.interview-retry-score.is-up strong { background: rgba(48, 115, 78, .24); color: #BCE0C6; }
+.interview-retry-score.is-down strong { background: rgba(150, 63, 52, .2); color: #F0B7A9; }
+.interview-retry-summary { margin: 11px 0; color: rgba(205, 226, 213, .66); font-size: 11px; line-height: 1.7; }
+.interview-retry-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.interview-retry-column { min-width: 0; padding: 11px; border: 1px solid rgba(219, 236, 226, .1); border-radius: 11px; background: rgba(6, 25, 24, .16); }
+.interview-retry-column-heading { display: flex; justify-content: space-between; color: #A8CBB3; font-size: 9px; font-weight: 650; }
+.interview-retry-column-heading span:last-child { color: rgba(211, 230, 218, .42); font-family: var(--font-mono); font-weight: 400; }
+.interview-retry-answer { margin: 9px 0; color: rgba(238, 245, 240, .88); font-size: 11px; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
+.interview-retry-column ul { display: grid; gap: 4px; margin: 0; padding-left: 14px; color: rgba(199, 219, 206, .55); font-size: 9px; line-height: 1.6; }
+
+@media (max-width: 560px) {
+  .interview-retry-compare { padding: 13px; }
+  .interview-retry-compare-header { align-items: flex-start; flex-direction: column; }
+  .interview-retry-columns { grid-template-columns: minmax(0, 1fr); }
+}

@@ -28,6 +28,7 @@ from app.services.memory_engine.projector import (
     project_memory,
 )
 from app.services.memory_engine.quotes import verify_quote
+from app.services.memory_engine.recompute import recompute_user_memory
 from app.services.memory_engine.source import upsert_source
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
 
@@ -731,3 +732,181 @@ async def test_projector_generates_all_issue_types_and_graph_edges(db_session) -
     )
     assert any(edge.edge_type == "contains" for edge in edges)
     assert any(edge.edge_type == "co_occurs" for edge in edges)
+
+
+@pytest.mark.asyncio
+async def test_recompute_skips_superseded_sources_and_reuses_observer_cache(db_session) -> None:
+    user = await _create_memory_user(db_session)
+    provider = _FixedMemoryProvider(
+        {
+            "observations": [
+                {
+                    "topic_key": "redis.persistence",
+                    "observation_type": "answer_eval",
+                    "score_normalized": 0.0,
+                    "difficulty_level": 2,
+                    "weight_fraction": 1.0,
+                    "quote": "Redis AOF 持久化",
+                }
+            ]
+        }
+    )
+    first_at = datetime(2026, 12, 1, tzinfo=UTC)
+    repeated_source_ref = uuid4()
+    superseded = await upsert_source(
+        db_session,
+        user_id=user.id,
+        source_type="real_interview",
+        ref_id=repeated_source_ref,
+        version=1,
+        occurred_at=first_at,
+        content_text="今天面试讨论 Redis AOF 持久化。",
+    )
+    current = await upsert_source(
+        db_session,
+        user_id=user.id,
+        source_type="real_interview",
+        ref_id=repeated_source_ref,
+        version=2,
+        occurred_at=first_at,
+        content_text="今天面试讨论 Redis AOF 持久化。",
+    )
+    second = await upsert_source(
+        db_session,
+        user_id=user.id,
+        source_type="real_interview",
+        ref_id=uuid4(),
+        version=1,
+        occurred_at=first_at + timedelta(days=1),
+        content_text="今天面试讨论 Redis AOF 持久化。",
+    )
+    target = await upsert_source(
+        db_session,
+        user_id=user.id,
+        source_type="jd_target",
+        ref_id=uuid4(),
+        version=1,
+        occurred_at=first_at,
+        content_text="岗位要求 Redis AOF 持久化",
+    )
+    assert current.is_superseded is False
+    assert superseded.is_superseded is True
+
+    first_result = await recompute_user_memory(
+        db_session,
+        user_id=user.id,
+        as_of=first_at + timedelta(days=2),
+        provider=provider,
+    )
+    second_result = await recompute_user_memory(
+        db_session,
+        user_id=user.id,
+        as_of=first_at + timedelta(days=2),
+        provider=provider,
+    )
+
+    stored = list(
+        (
+            await db_session.scalars(
+                select(MemoryObservation).where(MemoryObservation.user_id == user.id)
+            )
+        ).all()
+    )
+    assert provider.calls == 2
+    assert first_result == second_result
+    assert first_result["active_sources"] == 3
+    assert first_result["observations"] == 3
+    assert len(stored) == 3
+    assert all(row.source_id != superseded.id for row in stored)
+    assert {row.source_id for row in stored} == {current.id, second.id, target.id}
+
+
+@pytest.mark.asyncio
+async def test_source_deletion_erases_conclusion_and_perf_3000(db_session) -> None:
+    user = await _create_memory_user(db_session)
+    first_at = datetime(2026, 12, 1, tzinfo=UTC)
+    interview_sources = [
+        await upsert_source(
+            db_session,
+            user_id=user.id,
+            source_type="real_interview",
+            ref_id=uuid4(),
+            version=1,
+            occurred_at=first_at + timedelta(days=index),
+            content_text=(
+                '{"observations":[{"topic_key":"redis.persistence",'
+                '"observation_type":"answer_eval","score_normalized":0.0,'
+                '"difficulty_level":2,"weight_fraction":1.0,'
+                '"quote":"Redis AOF 持久化回答"}]}'
+            ),
+        )
+        for index in (0, 1)
+    ]
+    await upsert_source(
+        db_session,
+        user_id=user.id,
+        source_type="jd_target",
+        ref_id=uuid4(),
+        version=1,
+        occurred_at=first_at,
+        content_text="岗位要求 Redis AOF 持久化",
+    )
+
+    await recompute_user_memory(db_session, user_id=user.id, as_of=first_at + timedelta(days=2))
+    issue = await db_session.scalar(
+        select(MemoryIssue).where(
+            MemoryIssue.user_id == user.id,
+            MemoryIssue.issue_type == "knowledge_gap",
+            MemoryIssue.topic_key == "redis.persistence",
+        )
+    )
+    assert issue is not None
+    assert issue.status == "open"
+
+    for source in interview_sources:
+        await db_session.delete(source)
+    await db_session.flush()
+    remaining_observations = list(
+        (
+            await db_session.scalars(
+                select(MemoryObservation).where(
+                    MemoryObservation.source_id.in_([source.id for source in interview_sources])
+                )
+            )
+        ).all()
+    )
+    assert remaining_observations == []
+
+    await recompute_user_memory(db_session, user_id=user.id, as_of=first_at + timedelta(days=2))
+    state = await db_session.scalar(
+        select(KnowledgeState).where(
+            KnowledgeState.user_id == user.id,
+            KnowledgeState.topic_key == "redis.persistence",
+        )
+    )
+    assert state is not None
+    assert state.status == "unassessed"
+    assert issue.status == "resolved"
+
+    started = time.perf_counter()
+    infer_all(
+        [
+            InferenceObservation(
+                id=f"delete-perf-{index}",
+                topic_key=(
+                    "redis.persistence",
+                    "redis.replication",
+                    "redis.cluster",
+                    "redis.consistency",
+                )[index % 4],
+                observed_at=first_at + timedelta(days=index % 180),
+                source_type="real_interview",
+                reliability=1.0,
+                score_normalized=(index % 11) / 10,
+                weight_fraction=0.5,
+            )
+            for index in range(3000)
+        ],
+        as_of=first_at + timedelta(days=180),
+    )
+    assert time.perf_counter() - started < 0.5

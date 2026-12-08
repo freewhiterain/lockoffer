@@ -86,7 +86,7 @@ const AwardEntrySchema = z.object({
 }).strict();
 
 const ResumeContentObjectSchema = z.object({
-  basics: ResumeBasicsSchema.default({}),
+  basics: ResumeBasicsSchema.prefault({}),
   section_order: z.array(ResumeSectionIdSchema).length(5).default([...RESUME_SECTION_IDS]),
   education: z.array(EducationEntrySchema).max(30).default([]),
   internships: z.array(InternshipEntrySchema).max(30).default([]),
@@ -114,8 +114,8 @@ export const ResumeCreateSchema = z.object({
   title: z.string().min(1).max(120).default("我的简历"),
   template_id: ResumeTemplateIdSchema.default("atelier-clean"),
   target_job_id: z.string().uuid().nullable().optional(),
-  content_json: ResumeContentSchema.default({}),
-  style_config: ResumeStyleConfigSchema.default({}),
+  content_json: ResumeContentSchema.prefault({}),
+  style_config: ResumeStyleConfigSchema.prefault({}),
 }).strict();
 
 export type ResumeTemplateId = z.infer<typeof ResumeTemplateIdSchema>;

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   ResumeContentSchema,
+  ResumeCreateSchema,
   reorderResumeSections,
   type ResumeContent,
 } from "@/lib/resume-schema";
@@ -21,6 +22,14 @@ describe("resume schema", () => {
     expect(ResumeContentSchema.safeParse(validResume).success).toBe(true);
     expect(ResumeContentSchema.safeParse({ ...validResume, section_order: ["education"] }).success).toBe(false);
     expect(ResumeContentSchema.safeParse({ ...validResume, extra: "not allowed" }).success).toBe(false);
+  });
+
+  it("applies nested defaults when creating an empty resume draft", () => {
+    const draft = ResumeCreateSchema.parse({});
+
+    expect(draft.content_json.basics.name).toBe("");
+    expect(draft.content_json.section_order).toHaveLength(5);
+    expect(draft.style_config.font_family).toBe("noto-sans");
   });
 
   it("reorders sections without losing or duplicating an item", () => {

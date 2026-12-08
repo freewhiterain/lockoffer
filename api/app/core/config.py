@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     )
 
     app_env: Literal["development", "test", "production"] = "development"
+    demo_mode: bool = False
     secret_key: SecretStr = SecretStr("development-only-secret-do-not-use-in-production-123456")
     internal_render_token: SecretStr = SecretStr("development-render-token-change-before-deploy")
     database_url: str = "postgresql+asyncpg://lockoffer:lockoffer_pass@localhost:5432/lockoffer"

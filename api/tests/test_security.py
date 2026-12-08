@@ -84,4 +84,3 @@ def test_token_decoder_rejects_wrong_type_expired_and_invalid_signature() -> Non
     with pytest.raises(InvalidTokenError):
         decode_token(forged, expected_type="access", settings=settings)
     assert decode_token(refresh, expected_type="refresh", settings=settings)["sub"] == subject
-

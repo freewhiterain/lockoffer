@@ -1,3 +1,5 @@
+import { API_BASE_URL } from "@/lib/api";
+
 export type InterviewType = "tech_1" | "tech_2" | "comprehensive" | "hr";
 export type InterviewMode = "text" | "voice";
 
@@ -38,6 +40,7 @@ export interface InterviewSessionPayload {
     total_score: number | null;
     verdict: string | null;
     report: Record<string, unknown> | null;
+    blueprint?: { mode?: InterviewMode } | null;
   };
   turns: InterviewTurn[];
   current_turn_id: string | null;
@@ -86,4 +89,57 @@ export function interviewTypeLabel(value: InterviewType): string {
     hr: "HR 面",
   };
   return labels[value];
+}
+
+export interface InterviewSseEvent {
+  event: string;
+  data: Record<string, unknown>;
+}
+
+export function parseInterviewEvents(source: string): InterviewSseEvent[] {
+  return source
+    .split(/\r?\n\r?\n/)
+    .map((block) => {
+      const event = block.match(/^event:\s*(.+)$/m)?.[1]?.trim();
+      const data = block.match(/^data:\s*(.+)$/m)?.[1];
+      if (!event || !data) return null;
+      try {
+        const parsed: unknown = JSON.parse(data);
+        return parsed && typeof parsed === "object"
+          ? { event, data: parsed as Record<string, unknown> }
+          : null;
+      } catch {
+        return null;
+      }
+    })
+    .filter((event): event is InterviewSseEvent => event !== null);
+}
+
+export async function submitInterviewAnswer(
+  sessionId: string,
+  turnId: string,
+  answerText: string,
+  accessToken: string,
+): Promise<InterviewSseEvent[]> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/interviews/sessions/${sessionId}/turns/${turnId}/answer`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ answer_text: answerText }),
+    });
+  } catch {
+    throw new Error("无法连接 LockOffer 服务，请稍后重试");
+  }
+  if (!response.ok) {
+    let message = "回答提交失败，请稍后重试";
+    try {
+      const payload = await response.json() as { message?: string };
+      message = payload.message ?? message;
+    } catch {
+      // Keep the actionable fallback when the server does not return JSON.
+    }
+    throw new Error(message);
+  }
+  return parseInterviewEvents(await response.text());
 }

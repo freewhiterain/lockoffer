@@ -42,7 +42,7 @@ const workItems: NavItem[] = [
   { label: "投递看板", href: "/board", icon: BriefcaseBusiness, keywords: "投递 申请" },
   { label: "面试日程", href: "/schedule", icon: CalendarDays, keywords: "日历 时间 面试" },
   { label: "资料库", href: "/library", icon: BookOpen, keywords: "资料 文档 笔记" },
-  { label: "AI 搭档", href: "/assistant", icon: Command, keywords: "聊天 助手" },
+  { label: "AI 搭档", href: "/chat", icon: Command, keywords: "聊天 助手" },
 ];
 
 const commandItems = [...primaryItems, ...workItems];

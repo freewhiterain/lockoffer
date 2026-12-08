@@ -38,6 +38,7 @@ class Settings(BaseSettings):
 
     speech_provider: Literal["dashscope", "mock"] = "mock"
     dashscope_api_key: SecretStr = SecretStr("")
+    dashscope_asr_base_url: str = "https://dashscope.aliyuncs.com/api/v1"
     asr_model: str = "paraformer-realtime-v2"
     asr_file_model: str = "paraformer-v2"
     tts_model: str = "cosyvoice-v1"

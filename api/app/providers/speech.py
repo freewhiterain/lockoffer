@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 import wave
 from collections.abc import Sequence
+from contextlib import asynccontextmanager
 from io import BytesIO
+from pathlib import PurePosixPath
 from typing import Protocol
+from urllib.parse import quote, urlparse
+from uuid import uuid4
 
+import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.config import Settings, get_settings
@@ -58,8 +64,231 @@ class MockSpeechProvider:
         return buffer.getvalue()
 
 
+class DashScopeFileSpeechProvider:
+    """Async Paraformer file transcription with diarization and temporary OSS upload."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str,
+        api_base_url: str,
+        http_client: httpx.AsyncClient | None = None,
+        poll_interval: float = 1.0,
+        max_poll_attempts: int = 600,
+        request_timeout: float = 60.0,
+    ) -> None:
+        if not api_key:
+            raise ValueError("DASHSCOPE_API_KEY is required for DashScope speech recognition")
+        if poll_interval < 0 or max_poll_attempts < 1:
+            raise ValueError("invalid DashScope polling configuration")
+        self._api_key = api_key
+        self._model = model
+        self._base_url = api_base_url.rstrip("/")
+        self._http_client = http_client
+        self._poll_interval = poll_interval
+        self._max_poll_attempts = max_poll_attempts
+        self._request_timeout = request_timeout
+
+    @asynccontextmanager
+    async def _client(self):
+        if self._http_client is not None:
+            yield self._http_client
+            return
+        async with httpx.AsyncClient(timeout=self._request_timeout) as client:
+            yield client
+
+    def _auth_headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self._api_key}"}
+
+    async def _upload_to_temporary_oss(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        audio: bytes,
+        filename: str,
+    ) -> str:
+        policy_response = await client.get(
+            f"{self._base_url}/uploads",
+            headers=self._auth_headers(),
+            params={"action": "getPolicy", "model": self._model},
+        )
+        try:
+            policy_response.raise_for_status()
+            policy = policy_response.json()["data"]
+            upload_dir = PurePosixPath(str(policy["upload_dir"]))
+            if upload_dir.is_absolute() or any(
+                part in {"", ".", ".."} for part in upload_dir.parts
+            ):
+                raise ValueError("invalid temporary upload directory")
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
+            raise RuntimeError("DashScope upload policy request failed") from error
+
+        extension = PurePosixPath(filename.replace("\\", "/")).suffix.lower()
+        safe_name = f"lockoffer-{uuid4().hex}{extension}"
+        key = f"{upload_dir.as_posix()}/{safe_name}"
+        fields = {
+            "OSSAccessKeyId": (None, str(policy["oss_access_key_id"])),
+            "Signature": (None, str(policy["signature"])),
+            "policy": (None, str(policy["policy"])),
+            "x-oss-object-acl": (None, str(policy["x_oss_object_acl"])),
+            "x-oss-forbid-overwrite": (None, str(policy["x_oss_forbid_overwrite"])),
+            "key": (None, key),
+            "success_action_status": (None, "200"),
+            "file": (safe_name, audio, "application/octet-stream"),
+        }
+        upload_host = urlparse(str(policy.get("upload_host", "")))
+        if (
+            upload_host.scheme != "https"
+            or not upload_host.hostname
+            or not upload_host.hostname.endswith(".aliyuncs.com")
+        ):
+            raise RuntimeError("DashScope upload policy returned an invalid host")
+        try:
+            upload_response = await client.post(str(policy["upload_host"]), files=fields)
+            upload_response.raise_for_status()
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
+            raise RuntimeError("DashScope temporary audio upload failed") from error
+        return f"oss://{key}"
+
+    async def _fetch_transcription_url(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        task_id: str,
+    ) -> str:
+        task_url = f"{self._base_url}/tasks/{quote(task_id, safe='')}"
+        for attempt in range(self._max_poll_attempts):
+            try:
+                response = await client.post(task_url, headers=self._auth_headers())
+                response.raise_for_status()
+                output = response.json().get("output", {})
+            except (httpx.HTTPError, ValueError) as error:
+                raise RuntimeError("DashScope transcription status request failed") from error
+            status = str(output.get("task_status", "")).upper()
+            if status == "SUCCEEDED":
+                results = output.get("results")
+                if not isinstance(results, list) or not results:
+                    raise RuntimeError("DashScope transcription returned no result")
+                result = results[0]
+                if str(result.get("subtask_status", "")).upper() != "SUCCEEDED":
+                    raise RuntimeError("DashScope transcription failed")
+                transcription_url = result.get("transcription_url")
+                parsed = urlparse(str(transcription_url or ""))
+                if (
+                    parsed.scheme != "https"
+                    or not parsed.hostname
+                    or not parsed.hostname.endswith(".aliyuncs.com")
+                ):
+                    raise RuntimeError("DashScope transcription result URL is invalid")
+                return str(transcription_url)
+            if status not in {"PENDING", "RUNNING"}:
+                raise RuntimeError("DashScope transcription failed")
+            if attempt + 1 < self._max_poll_attempts:
+                await asyncio.sleep(self._poll_interval)
+        raise TimeoutError("DashScope transcription timed out")
+
+    @staticmethod
+    def _segments_from_result(payload: dict) -> list[TranscriptSegment]:
+        segments: list[TranscriptSegment] = []
+        for transcript in payload.get("transcripts", []):
+            if not isinstance(transcript, dict):
+                continue
+            channel_id = transcript.get("channel_id", 0)
+            for sentence in transcript.get("sentences", []):
+                if not isinstance(sentence, dict):
+                    continue
+                text = str(sentence.get("text", "")).strip()
+                try:
+                    start_seconds = float(sentence["begin_time"]) / 1000
+                    end_seconds = float(sentence["end_time"]) / 1000
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if not text or end_seconds < start_seconds:
+                    continue
+                speaker_id = sentence.get("speaker_id")
+                speaker = (
+                    f"speaker_{speaker_id}"
+                    if speaker_id is not None
+                    else f"channel_{channel_id}"
+                )
+                segments.append(
+                    TranscriptSegment(
+                        start_seconds=start_seconds,
+                        end_seconds=end_seconds,
+                        speaker=speaker,
+                        text=text,
+                    )
+                )
+        return sorted(segments, key=lambda item: (item.start_seconds, item.end_seconds))
+
+    async def transcribe(
+        self,
+        audio: bytes,
+        *,
+        filename: str = "recording.wav",
+    ) -> list[TranscriptSegment]:
+        if not audio:
+            raise ValueError("audio must not be empty")
+        async with self._client() as client:
+            file_url = await self._upload_to_temporary_oss(
+                client,
+                audio=audio,
+                filename=filename,
+            )
+            headers = {
+                **self._auth_headers(),
+                "Content-Type": "application/json",
+                "X-DashScope-Async": "enable",
+                "X-DashScope-OssResourceResolve": "enable",
+            }
+            try:
+                submit_response = await client.post(
+                    f"{self._base_url}/services/audio/asr/transcription",
+                    headers=headers,
+                    json={
+                        "model": self._model,
+                        "input": {"file_urls": [file_url]},
+                        "parameters": {
+                            "diarization_enabled": True,
+                            "speaker_count": 2,
+                            "timestamp_alignment_enabled": True,
+                            "language_hints": ["zh", "en"],
+                        },
+                    },
+                )
+                submit_response.raise_for_status()
+                task_id = submit_response.json().get("output", {}).get("task_id")
+            except (httpx.HTTPError, ValueError, AttributeError) as error:
+                raise RuntimeError("DashScope transcription submission failed") from error
+            if not isinstance(task_id, str) or not task_id:
+                raise RuntimeError("DashScope transcription submission returned no task id")
+
+            transcription_url = await self._fetch_transcription_url(client, task_id=task_id)
+            try:
+                result_response = await client.get(transcription_url)
+                result_response.raise_for_status()
+                payload = result_response.json()
+            except (httpx.HTTPError, ValueError) as error:
+                raise RuntimeError("DashScope transcription result download failed") from error
+        segments = self._segments_from_result(payload)
+        if not segments:
+            raise RuntimeError("DashScope transcription returned no usable segments")
+        return segments
+
+    async def synthesize(self, text: str) -> bytes:
+        del text
+        raise NotImplementedError(
+            "DashScope synthesis is not part of the file transcription provider"
+        )
+
+
 def create_speech_provider(settings: Settings | None = None) -> SpeechProvider:
     settings = settings or get_settings()
     if settings.speech_provider == "mock":
         return MockSpeechProvider()
-    raise NotImplementedError("DashScope speech integration is implemented with interview modules")
+    return DashScopeFileSpeechProvider(
+        api_key=settings.dashscope_api_key.get_secret_value(),
+        model=settings.asr_file_model,
+        api_base_url=settings.dashscope_asr_base_url,
+    )

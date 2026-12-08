@@ -19,6 +19,7 @@ from app.models import (
     JobDescription,
     KnowledgeState,
     MemoryIssue,
+    MemorySource,
     Resume,
     User,
 )
@@ -390,7 +391,7 @@ def _followup_question(turn: InterviewTurn, index: int) -> str:
     return f"再往边界条件深入一步：如果{label}相关链路发生故障或流量突增，你会如何定位并验证方案？"
 
 
-def _score_answer(answer: str) -> tuple[int, dict[str, Any]]:
+def score_answer(answer: str) -> tuple[int, dict[str, Any]]:
     compact_length = len(
         "".join(char for char in answer if char.isalnum() or "\u4e00" <= char <= "\u9fff")
     )
@@ -419,6 +420,91 @@ def _memory_quote(answer: str) -> str | None:
         part.strip() for part in re.split(r'["\\\r\n\t]+', answer) if len(part.strip()) >= 4
     ]
     return max(candidates, key=len)[:1200] if candidates else None
+
+
+async def persist_mock_interview_memory(
+    db,
+    *,
+    session: InterviewSession,
+    turns: list[InterviewTurn],
+    user_id: UUID,
+    background_tasks: BackgroundTasks,
+) -> UUID | None:
+    answered_count = sum(
+        bool(turn.answer_text) and not (turn.evaluation_json or {}).get("skipped")
+        for turn in turns
+    )
+    observations: list[dict[str, Any]] = []
+    retry_scores: list[dict[str, Any]] = []
+    for turn in turns:
+        if turn.answer_text and not (turn.evaluation_json or {}).get("skipped"):
+            quote = _memory_quote(turn.answer_text)
+            if quote is not None:
+                has_retry = bool(turn.retry_answer_text and turn.retry_score is not None)
+                weight = (0.5 if has_retry else 1.0) / max(1, answered_count)
+                observations.append(
+                    {
+                        "topic_key": turn.topic_key,
+                        "observation_type": "answer_eval",
+                        "score_normalized": (turn.score or 0) / 100,
+                        "difficulty_level": turn.difficulty_level,
+                        "weight_fraction": weight,
+                        "quote": quote,
+                    }
+                )
+        if turn.retry_answer_text and turn.retry_score is not None:
+            retry_quote = _memory_quote(turn.retry_answer_text)
+            if retry_quote is not None:
+                observations.append(
+                    {
+                        "topic_key": turn.topic_key,
+                        "observation_type": "answer_eval",
+                        "score_normalized": turn.retry_score / 100,
+                        "difficulty_level": turn.difficulty_level,
+                        "weight_fraction": 0.5 / max(1, answered_count),
+                        "quote": retry_quote,
+                    }
+                )
+            retry_scores.append(
+                {
+                    "turn_id": str(turn.id),
+                    "initial_score": turn.score,
+                    "retry_score": turn.retry_score,
+                }
+            )
+    if not observations:
+        return None
+    prior_versions = list(
+        (
+            await db.scalars(
+                select(MemorySource.version).where(
+                    MemorySource.user_id == user_id,
+                    MemorySource.source_type == "mock_interview",
+                    MemorySource.ref_id == session.id,
+                )
+            )
+        ).all()
+    )
+    version = max(prior_versions, default=0) + 1
+    content_text = json.dumps(
+        {
+            "observations": observations,
+            "session_id": str(session.id),
+            "retry_scores": retry_scores,
+        },
+        ensure_ascii=False,
+    )
+    await upsert_source(
+        db,
+        user_id=user_id,
+        source_type="mock_interview",
+        ref_id=session.id,
+        version=version,
+        occurred_at=session.completed_at or datetime.now(UTC),
+        content_text=content_text,
+    )
+    job = await request_memory_recalculation(db, user_id, background_tasks=background_tasks)
+    return job.id
 
 
 async def answer_turn(
@@ -464,7 +550,7 @@ async def answer_turn(
         }
 
     turn.followups_json = followups
-    score, evaluation = _score_answer(turn.answer_text)
+    score, evaluation = score_answer(turn.answer_text)
     turn.score = score
     turn.evaluation_json = evaluation
     turns = await load_session_turns(db, session.id)
@@ -583,40 +669,12 @@ async def finish_session(
     session.completed_at = datetime.now(UTC)
     await db.flush()
 
-    answered = []
-    for turn in turns:
-        if not turn.answer_text or (turn.evaluation_json or {}).get("skipped"):
-            continue
-        quote = _memory_quote(turn.answer_text)
-        if quote is not None:
-            answered.append((turn, quote))
-    memory_job_id = None
-    if answered:
-        observations = [
-            {
-                "topic_key": turn.topic_key,
-                "observation_type": "answer_eval",
-                "score_normalized": (turn.score or 0) / 100,
-                "difficulty_level": turn.difficulty_level,
-                "weight_fraction": 1.0 / len(answered),
-                "quote": quote,
-            }
-            for turn, quote in answered
-        ]
-        content_text = json.dumps(
-            {"observations": observations, "session_id": str(session.id)},
-            ensure_ascii=False,
-        )
-        await upsert_source(
-            db,
-            user_id=user_id,
-            source_type="mock_interview",
-            ref_id=session.id,
-            version=1,
-            occurred_at=session.completed_at,
-            content_text=content_text,
-        )
-        job = await request_memory_recalculation(db, user_id, background_tasks=background_tasks)
-        memory_job_id = str(job.id)
+    memory_job = await persist_mock_interview_memory(
+        db,
+        session=session,
+        turns=turns,
+        user_id=user_id,
+        background_tasks=background_tasks,
+    )
     await db.commit()
-    return {"report": report, "memory_job_id": memory_job_id}
+    return {"report": report, "memory_job_id": str(memory_job) if memory_job else None}

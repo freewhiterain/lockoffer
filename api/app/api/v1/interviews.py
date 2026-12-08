@@ -15,6 +15,7 @@ from app.core.security import InvalidTokenError, decode_token
 from app.models import InterviewSession, InterviewTurn, KnowledgeState, MemoryIssue, User
 from app.providers.speech import SpeechProvider, create_speech_provider
 from app.schemas.interviews import InterviewAnswerBody, InterviewSessionCreateBody
+from app.services.interview_engine.retry import start_retry_question, submit_retry_answer
 from app.services.interview_engine.sessions import (
     answer_turn,
     create_interview_session,
@@ -247,6 +248,36 @@ async def finish_interview_session(
         db,
         session_id=session_id,
         user_id=user.id,
+        background_tasks=background_tasks,
+    )
+    return _success(request, result)
+
+
+@router.post("/turns/{turn_id}/retry/start")
+async def start_interview_retry(
+    turn_id: UUID,
+    request: Request,
+    user: CurrentUser,
+    db: Database,
+) -> dict[str, Any]:
+    result = await start_retry_question(db, turn_id=turn_id, user_id=user.id)
+    return _success(request, result)
+
+
+@router.post("/turns/{turn_id}/retry/submit")
+async def submit_interview_retry(
+    turn_id: UUID,
+    body: InterviewAnswerBody,
+    request: Request,
+    user: CurrentUser,
+    db: Database,
+    background_tasks: BackgroundTasks,
+) -> dict[str, Any]:
+    result = await submit_retry_answer(
+        db,
+        turn_id=turn_id,
+        user_id=user.id,
+        answer_text=body.answer_text,
         background_tasks=background_tasks,
     )
     return _success(request, result)

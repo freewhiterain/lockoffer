@@ -1,15 +1,30 @@
 import json
+import math
+import wave
+from io import BytesIO
+from pathlib import Path
 
 import httpx
 import pytest
 from pydantic import BaseModel
 
 from app.core.config import Settings
+from app.providers.embedding import (
+    MockEmbeddingProvider,
+    OpenAICompatibleEmbeddingProvider,
+    create_embedding_provider,
+)
 from app.providers.llm import (
     MockLLMProvider,
     OpenAICompatibleProvider,
     StructuredOutputError,
     create_llm_provider,
+)
+from app.providers.speech import MockSpeechProvider, TranscriptSegment, create_speech_provider
+from app.providers.storage import (
+    LocalStorageProvider,
+    S3StorageProvider,
+    create_storage_provider,
 )
 
 
@@ -142,4 +157,148 @@ async def test_openai_compatible_streams_delta_content() -> None:
         ]
 
     assert chunks == ["hello ", "world"]
+
+
+@pytest.mark.asyncio
+async def test_mock_speech_provider_returns_deterministic_chinese_segments() -> None:
+    provider = create_speech_provider(Settings(speech_provider="mock", _env_file=None))
+
+    assert isinstance(provider, MockSpeechProvider)
+    segments = await provider.transcribe(b"mock audio", filename="interview.wav")
+
+    assert segments == [
+        TranscriptSegment(
+            start_seconds=0.0,
+            end_seconds=2.4,
+            speaker="interviewer",
+            text="请先介绍一下你在这个项目中的主要工作。",
+        ),
+        TranscriptSegment(
+            start_seconds=2.4,
+            end_seconds=5.1,
+            speaker="candidate",
+            text="我负责核心接口设计和性能优化。",
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_mock_speech_synthesis_returns_repeatable_wav_bytes() -> None:
+    provider = MockSpeechProvider()
+
+    first = await provider.synthesize("你好")
+    second = await provider.synthesize("你好")
+
+    assert first == second
+    with wave.open(BytesIO(first), "rb") as audio:
+        assert audio.getnchannels() == 1
+        assert audio.getframerate() == 8000
+        assert audio.getnframes() == 2 * 800
+
+
+@pytest.mark.asyncio
+async def test_mock_embeddings_are_deterministic_normalized_1024_dimensional() -> None:
+    provider = create_embedding_provider(Settings(_env_file=None))
+
+    assert isinstance(provider, MockEmbeddingProvider)
+    first = await provider.embed(["Kafka 幂等键", "Redis AOF"])
+    second = await provider.embed(["Kafka 幂等键", "Redis AOF"])
+
+    assert first == second
+    assert len(first) == 2
+    for vector in first:
+        assert len(vector) == 1024
+        assert math.isclose(sum(value * value for value in vector), 1.0, abs_tol=1e-12)
+
+
+@pytest.mark.asyncio
+async def test_openai_compatible_embedding_provider_sorts_by_input_index() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        assert str(request.url) == "https://example.test/v1/embeddings"
+        assert payload == {
+            "model": "embed-model",
+            "input": ["first", "second"],
+            "dimensions": 2,
+        }
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"index": 1, "embedding": [0.0, 1.0]},
+                    {"index": 0, "embedding": [1.0, 0.0]},
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = OpenAICompatibleEmbeddingProvider(
+            base_url="https://example.test/v1",
+            api_key="test-key",
+            model="embed-model",
+            dimensions=2,
+            http_client=client,
+        )
+        vectors = await provider.embed(["first", "second"])
+
+    assert vectors == [[1.0, 0.0], [0.0, 1.0]]
+
+
+@pytest.mark.asyncio
+async def test_local_storage_round_trip_and_traversal_rejection(tmp_path: Path) -> None:
+    provider = LocalStorageProvider(tmp_path / "uploads")
+
+    key = await provider.put("users/demo/resume.pdf", b"pdf-bytes", "application/pdf")
+
+    assert key == "users/demo/resume.pdf"
+    assert await provider.get(key) == b"pdf-bytes"
+    await provider.delete(key)
+    with pytest.raises(FileNotFoundError):
+        await provider.get(key)
+    for traversal_key in ("../outside.txt", "..\\outside.txt", "/outside.txt"):
+        with pytest.raises(ValueError, match="safe relative storage key"):
+            await provider.put(traversal_key, b"blocked")
+
+
+@pytest.mark.asyncio
+async def test_s3_storage_put_get_delete_uses_bucket_object_calls() -> None:
+    class FakeBody:
+        def read(self) -> bytes:
+            return b"s3-object"
+
+    class FakeS3Client:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict[str, object]]] = []
+
+        def put_object(self, **kwargs: object) -> None:
+            self.calls.append(("put_object", kwargs))
+
+        def get_object(self, **kwargs: object) -> dict[str, FakeBody]:
+            self.calls.append(("get_object", kwargs))
+            return {"Body": FakeBody()}
+
+        def delete_object(self, **kwargs: object) -> None:
+            self.calls.append(("delete_object", kwargs))
+
+    client = FakeS3Client()
+    provider = S3StorageProvider(bucket="lockoffer-test", client=client)
+
+    key = await provider.put("users/demo/voice.wav", b"s3-object", "audio/wav")
+    content = await provider.get(key)
+    await provider.delete(key)
+
+    assert content == b"s3-object"
+    assert [name for name, _ in client.calls] == ["put_object", "get_object", "delete_object"]
+    assert client.calls[0][1] == {
+        "Bucket": "lockoffer-test",
+        "Key": "users/demo/voice.wav",
+        "Body": b"s3-object",
+        "ContentType": "audio/wav",
+    }
+
+
+def test_storage_factory_selects_local_provider(tmp_path: Path) -> None:
+    settings = Settings(storage_provider="local", local_storage_dir=tmp_path, _env_file=None)
+
+    assert isinstance(create_storage_provider(settings), LocalStorageProvider)
 

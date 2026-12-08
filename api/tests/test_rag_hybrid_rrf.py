@@ -1,5 +1,5 @@
 from io import BytesIO
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pymupdf
 import pytest
@@ -7,7 +7,9 @@ from docx import Document
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.api.v1.library import get_library_job_executor, get_library_storage
 from app.core.jobs import execute_async_job
+from app.main import app
 from app.models.jobs import AsyncJob
 from app.models.library import LibraryChunk, LibraryDocument
 from app.models.memory import MemorySource
@@ -19,6 +21,7 @@ from app.services.rag.chunker import (
     DocumentParseError,
     chunk_document,
 )
+from app.services.rag.indexer import index_library_document
 from app.services.rag.retriever import hybrid_search_chunks
 
 
@@ -297,3 +300,134 @@ async def test_document_index_job_marks_invalid_document_failed(
     assert job.error_message == "DocumentParseError: document indexing failed"
     assert document.parse_status == "failed"
     assert document.chunk_count == 0
+
+
+async def _library_headers(client, email: str) -> dict[str, str]:
+    response = await client.post(
+        "/api/v1/auth/register",
+        json={"email": email, "password": "CorrectHorse123", "name": "Library Tester"},
+    )
+    assert response.status_code == 201
+    return {"Authorization": f"Bearer {response.json()['data']['access_token']}"}
+
+
+async def test_library_upload_is_scoped_previewable_and_deletable(
+    client, db_session, monkeypatch, tmp_path
+) -> None:
+    storage = LocalStorageProvider(tmp_path)
+
+    async def defer_job(job_id) -> None:
+        del job_id
+
+    monkeypatch.setitem(app.dependency_overrides, get_library_storage, lambda: storage)
+    monkeypatch.setitem(app.dependency_overrides, get_library_job_executor, lambda: defer_job)
+    headers_a = await _library_headers(client, "library-a@example.com")
+    headers_b = await _library_headers(client, "library-b@example.com")
+    content = (
+        "# PostgreSQL\n\n## Vector indexing\n\n"
+        + "HNSW indexes accelerate semantic search while preserving tenant isolation.\n\n" * 12
+    ).encode()
+
+    uploaded = await client.post(
+        "/api/v1/library/documents",
+        headers=headers_a,
+        data={"folder": "project"},
+        files={"file": ("vector-notes.md", content, "text/markdown")},
+    )
+    assert uploaded.status_code == 201
+    upload_data = uploaded.json()["data"]
+    document = upload_data["document"]
+    document_id = UUID(document["id"])
+    assert upload_data["job_id"]
+    assert document["parse_status"] == "pending"
+    owner = await db_session.scalar(
+        select(User).where(User.email == "library-a@example.com")
+    )
+    assert owner is not None
+    stored_document = await db_session.scalar(
+        select(LibraryDocument).where(LibraryDocument.id == document_id)
+    )
+    assert stored_document is not None
+    storage_key = stored_document.file_url
+
+    listing = await client.get(
+        "/api/v1/library/documents?folder=project&q=vector",
+        headers=headers_a,
+    )
+    assert listing.status_code == 200
+    assert listing.json()["data"]["total"] == 1
+    assert listing.json()["data"]["items"][0]["id"] == str(document_id)
+
+    other_listing = await client.get("/api/v1/library/documents", headers=headers_b)
+    assert other_listing.json()["data"]["total"] == 0
+    forbidden_preview = await client.get(
+        f"/api/v1/library/documents/{document_id}/preview",
+        headers=headers_b,
+    )
+    assert forbidden_preview.status_code == 404
+
+    await index_library_document(
+        db_session,
+        document_id=document_id,
+        user_id=owner.id,
+        storage=storage,
+        embedding_provider=MockEmbeddingProvider(1024),
+    )
+    preview = await client.get(
+        f"/api/v1/library/documents/{document_id}/preview",
+        headers=headers_a,
+    )
+    assert preview.status_code == 200
+    assert "HNSW indexes accelerate semantic search" in preview.json()["data"]["content"]
+
+    foreign_delete = await client.delete(
+        f"/api/v1/library/documents/{document_id}",
+        headers=headers_b,
+    )
+    assert foreign_delete.status_code == 404
+    deleted = await client.delete(
+        f"/api/v1/library/documents/{document_id}",
+        headers=headers_a,
+    )
+    assert deleted.status_code == 200
+    assert await db_session.scalar(
+        select(LibraryChunk.id).where(LibraryChunk.document_id == document_id)
+    ) is None
+    assert await db_session.scalar(
+        select(MemorySource.id).where(
+            MemorySource.source_type == "library_doc",
+            MemorySource.ref_id == document_id,
+        )
+    ) is None
+    with pytest.raises(FileNotFoundError):
+        await storage.get(storage_key)
+
+
+async def test_library_upload_validates_folder_format_and_size(
+    client, monkeypatch, tmp_path
+) -> None:
+    storage = LocalStorageProvider(tmp_path)
+    monkeypatch.setitem(app.dependency_overrides, get_library_storage, lambda: storage)
+    headers = await _library_headers(client, "library-validation@example.com")
+
+    unsupported = await client.post(
+        "/api/v1/library/documents",
+        headers=headers,
+        data={"folder": "notes"},
+        files={"file": ("payload.exe", b"MZ", "application/octet-stream")},
+    )
+    assert unsupported.status_code == 415
+    wrong_folder = await client.post(
+        "/api/v1/library/documents",
+        headers=headers,
+        data={"folder": "private"},
+        files={"file": ("notes.md", b"valid notes", "text/markdown")},
+    )
+    assert wrong_folder.status_code == 400
+    oversized = await client.post(
+        "/api/v1/library/documents",
+        headers=headers,
+        data={"folder": "notes"},
+        files={"file": ("large.txt", b"x" * (MAX_DOCUMENT_BYTES + 1), "text/plain")},
+    )
+    assert oversized.status_code == 413

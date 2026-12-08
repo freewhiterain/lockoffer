@@ -180,7 +180,7 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
         await db.scalar(
             select(func.count(LibraryDocument.id)).where(
                 LibraryDocument.user_id == user.id,
-                LibraryDocument.parse_status == "completed",
+                LibraryDocument.parse_status.in_(["completed", "indexed"]),
             )
         )
         or 0

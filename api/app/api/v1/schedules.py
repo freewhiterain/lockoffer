@@ -5,7 +5,7 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 
 from app.api.v1.auth import CurrentUser, Database
 from app.core.responses import APIError, success_response
@@ -65,6 +65,12 @@ async def _check_application(db, *, user_id: UUID, application_id: UUID | None) 
     )
     if owned_id is None:
         raise APIError(404, 40401, "关联投递记录不存在")
+
+
+async def _lock_user_schedule_window(db, user_id: UUID) -> None:
+    await db.execute(
+        select(func.pg_advisory_xact_lock(func.hashtextextended(f"schedule-window:{user_id}", 0)))
+    )
 
 
 async def _find_conflict(
@@ -185,6 +191,7 @@ async def create_schedule(
     db: Database,
 ) -> dict[str, Any]:
     await _check_application(db, user_id=user.id, application_id=body.application_id)
+    await _lock_user_schedule_window(db, user.id)
     if body.status == "upcoming" and not body.force_overlap:
         conflict = await _find_conflict(
             db,
@@ -219,6 +226,7 @@ async def patch_schedule(
     db: Database,
 ) -> dict[str, Any]:
     schedule = await _owned_schedule(db, user_id=user.id, schedule_id=schedule_id, lock=True)
+    await _lock_user_schedule_window(db, user.id)
     if "application_id" in body.model_fields_set:
         await _check_application(db, user_id=user.id, application_id=body.application_id)
     next_start = body.start_at if "start_at" in body.model_fields_set else schedule.start_at

@@ -31,7 +31,7 @@ from app.services.jd_fetcher import assert_safe_public_url, extract_jd_text, fet
         "http://93.184.216.34:0/jobs",
     ],
 )
-def test_ssrf_blocks_unsafe_or_unsupported_urls(url: str) -> None:
+def test_ssrf_blocks_private_and_loopback_urls(url: str) -> None:
     with pytest.raises(ValueError):
         assert_safe_public_url(url)
 
@@ -113,7 +113,7 @@ async def _job_headers(client: httpx.AsyncClient, email: str) -> dict[str, str]:
 
 
 @pytest.mark.asyncio
-async def test_jd_parse_dedup_by_input_hash_and_audit_lifecycle(client, db_session) -> None:
+async def test_jd_parse_dedup_by_input_hash(client, db_session) -> None:
     provider = MockLLMProvider([json.dumps(_PARSE_RESULT, ensure_ascii=False)])
     app.dependency_overrides[get_jobs_llm] = lambda: provider
     headers = await _job_headers(client, "jd-cache@example.com")

@@ -13,6 +13,11 @@ class AudioReviewUploadResponse(ReviewModel):
     job_id: UUID
 
 
+class PostInterviewChecklistBody(ReviewModel):
+    asked_topics: list[str] = Field(min_length=1, max_length=40)
+    notes: str = Field(default="", max_length=2000)
+
+
 class AudioReviewSegmentedTurn(ReviewModel):
     question_text: str = Field(min_length=4, max_length=2000)
     followups: list[str] = Field(default_factory=list, max_length=12)

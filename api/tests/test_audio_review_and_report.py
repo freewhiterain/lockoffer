@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import json
 import sys
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -599,3 +600,190 @@ def test_report_json_schema_matches_frontend_contract() -> None:
                 },
             }
         )
+
+
+@pytest.mark.asyncio
+async def test_post_checklist_persists_and_updates_memory(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    owner_headers = await _register_audio_user(client, "audio-checklist@example.com")
+    other_headers = await _register_audio_user(client, "audio-checklist-other@example.com")
+    owner = await db_session.scalar(
+        select(User).where(User.email == "audio-checklist@example.com")
+    )
+    assert owner is not None
+    now = datetime.now(UTC)
+    report_json = {
+        "overall_score": 72,
+        "previous_score": 65,
+        "verdict": "borderline",
+        "verdict_label": "有希望通过，但有 1 处考点需要补强",
+        "speech_stats": {"duration_min": 2.0, "words_per_min": 120, "followup_count": 0},
+        "topic_radar": [],
+        "general_abilities": {
+            "dimensions": [
+                "表达清晰",
+                "结构化思考",
+                "分析判断",
+                "专业深度",
+                "协作影响",
+                "反思学习",
+            ],
+            "current": [72, 72, 72, 72, 72, 72],
+            "historical_avg": [65, 65, 65, 65, 65, 65],
+        },
+        "mastery_trend": [{"date": "12-09", "score": 72}],
+        "memory_updates": [],
+        "turns": [],
+    }
+    session = InterviewSession(
+        user_id=owner.id,
+        session_kind="real_audio_review",
+        interview_type="real_audio",
+        status="completed",
+        total_score=72,
+        verdict="borderline",
+        report_json=report_json,
+        completed_at=now,
+    )
+    db_session.add(session)
+    await db_session.commit()
+
+    private_report = await client.get(
+        f"/api/v1/interviews/sessions/{session.id}/report",
+        headers=other_headers,
+    )
+    private_checklist = await client.post(
+        f"/api/v1/interviews/sessions/{session.id}/post-checklist",
+        headers=other_headers,
+        json={"asked_topics": ["redis.persistence"], "notes": "跨用户数据不可见"},
+    )
+    assert private_report.status_code == 404
+    assert private_checklist.status_code == 404
+
+    invalid = await client.post(
+        f"/api/v1/interviews/sessions/{session.id}/post-checklist",
+        headers=owner_headers,
+        json={"asked_topics": ["unknown.topic"], "notes": "无效 topic"},
+    )
+    assert invalid.status_code == 422
+
+    first = await client.post(
+        f"/api/v1/interviews/sessions/{session.id}/post-checklist",
+        headers=owner_headers,
+        json={
+            "asked_topics": ["Redis 持久化", "mysql.index"],
+            "notes": "面试官追问了 AOF everysec 与 MySQL 覆盖索引。",
+        },
+    )
+    assert first.status_code == 200
+    assert first.json()["data"]["asked_topics"] == ["redis.persistence", "mysql.index"]
+
+    visible_report = await client.get(
+        f"/api/v1/interviews/sessions/{session.id}/report",
+        headers=owner_headers,
+    )
+    assert visible_report.status_code == 200
+    assert visible_report.json()["data"]["report"] == report_json
+    assert visible_report.json()["data"]["post_checklist"]["asked_topics"] == [
+        "redis.persistence",
+        "mysql.index",
+    ]
+
+    second = await client.post(
+        f"/api/v1/interviews/sessions/{session.id}/post-checklist",
+        headers=owner_headers,
+        json={"asked_topics": ["MySQL 索引与回表"], "notes": ""},
+    )
+    assert second.status_code == 200
+    await db_session.refresh(session)
+    assert session.post_checklist["asked_topics"] == ["mysql.index"]
+    assert session.post_checklist["notes"] == ""
+
+    sources = list(
+        (
+            await db_session.scalars(
+                select(MemorySource)
+                .where(
+                    MemorySource.user_id == owner.id,
+                    MemorySource.source_type == "self_check",
+                    MemorySource.ref_id == session.id,
+                )
+                .order_by(MemorySource.version)
+            )
+        ).all()
+    )
+    assert len(sources) == 2
+    assert [source.version for source in sources] == [1, 2]
+    assert [source.is_superseded for source in sources] == [True, False]
+    assert all(source.reliability == 0.3 for source in sources)
+    assert "用户没有补充面试复盘说明" in sources[-1].content_text
+    assert await db_session.scalar(
+        select(func.count(AsyncJob.id)).where(
+            AsyncJob.user_id == owner.id,
+            AsyncJob.job_type == "memory_recompute",
+        )
+    ) == 2
+
+
+@pytest.mark.asyncio
+async def test_mock_interview_report_serializes_frontend_contract(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    headers = await _register_audio_user(client, "audio-mock-report@example.com")
+    user = await db_session.scalar(
+        select(User).where(User.email == "audio-mock-report@example.com")
+    )
+    assert user is not None
+    now = datetime.now(UTC)
+    session = InterviewSession(
+        user_id=user.id,
+        session_kind="mock_interview",
+        interview_type="tech_1",
+        status="completed",
+        total_score=52,
+        verdict="needs_focus",
+        report_json={
+            "total_score": 52,
+            "verdict": "needs_focus",
+            "summary": "本次练习已完成。",
+            "topic_radar": [
+                {"topic_key": "redis.persistence", "topic_label": "Redis 持久化", "score": 52}
+            ],
+            "general_abilities": [{"name": "表达清晰", "score": 52}],
+        },
+        completed_at=now,
+    )
+    db_session.add(session)
+    await db_session.flush()
+    turn = InterviewTurn(
+        session_id=session.id,
+        turn_index=1,
+        quota_type="memory",
+        topic_key="redis.persistence",
+        difficulty_level=2,
+        question_text="请说明 Redis 持久化的取舍。",
+        followups_json=[],
+        answer_text="我会开启 AOF 并进行恢复演练。",
+        score=52,
+        evaluation_json={"score": 52, "improvements": ["补充恢复指标"]},
+    )
+    db_session.add(turn)
+    await db_session.commit()
+
+    response = await client.get(
+        f"/api/v1/interviews/sessions/{session.id}/report",
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["source_reliability"] == 0.8
+    assert data["report"]["overall_score"] == 52
+    assert data["report"]["verdict"] == "needs_focus"
+    assert data["report"]["topic_radar"][0]["target_score"] == 65
+    assert data["report"]["topic_radar"][0]["passed"] is False
+    assert len(data["report"]["general_abilities"]["current"]) == 6
+    assert data["report"]["turns"][0]["answer_text"] == turn.answer_text

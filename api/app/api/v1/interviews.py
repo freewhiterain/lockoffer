@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import base64
 import json
+import re
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -12,9 +14,17 @@ from sqlalchemy import select
 from app.api.v1.auth import CurrentUser, Database, _auth_metadata
 from app.core.responses import APIError, success_response
 from app.core.security import InvalidTokenError, decode_token
-from app.models import InterviewSession, InterviewTurn, KnowledgeState, MemoryIssue, User
+from app.models import (
+    InterviewSession,
+    InterviewTurn,
+    KnowledgeState,
+    MemoryIssue,
+    MemorySource,
+    User,
+)
 from app.providers.speech import SpeechProvider, create_speech_provider
 from app.schemas.interviews import InterviewAnswerBody, InterviewSessionCreateBody
+from app.schemas.reviews import AudioReviewReport, PostInterviewChecklistBody
 from app.services.interview_engine.retry import start_retry_question, submit_retry_answer
 from app.services.interview_engine.sessions import (
     answer_turn,
@@ -25,8 +35,128 @@ from app.services.interview_engine.sessions import (
     serialize_session,
     skip_turn,
 )
+from app.services.memory_engine.source import upsert_source
+from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
+from app.services.memory_recalculation import request_memory_recalculation
 
 router = APIRouter()
+_REPORT_WORD_RE = re.compile(r"[A-Za-z0-9]+|[\u3400-\u9fff]")
+_REPORT_DIMENSIONS = ("表达清晰", "结构化思考", "分析判断", "专业深度", "协作影响", "反思学习")
+
+
+def _legacy_report_data(
+    session: InterviewSession,
+    turns: list[InterviewTurn],
+) -> AudioReviewReport:
+    old = session.report_json if isinstance(session.report_json, dict) else {}
+    score = old.get("overall_score", old.get("total_score", session.total_score or 0))
+    score = max(0, min(100, int(score)))
+    verdict = old.get("verdict", session.verdict)
+    if verdict == "steady":
+        verdict = "borderline"
+    if verdict not in {"strong", "borderline", "needs_focus"}:
+        verdict = "strong" if score >= 80 else "borderline" if score >= 65 else "needs_focus"
+
+    report_turns = []
+    radar = []
+    candidate_texts = []
+    followup_count = 0
+    duration_seconds = 0
+    for index, turn in enumerate(turns, start=1):
+        evaluation = turn.evaluation_json if isinstance(turn.evaluation_json, dict) else {}
+        topic = TAXONOMY.get(turn.topic_key)
+        topic_label = topic.topic_label if topic else turn.topic_key
+        followups = [
+            str(item.get("question", "")).strip()
+            for item in (turn.followups_json or [])
+            if isinstance(item, dict) and item.get("question")
+        ]
+        followup_count += len(followups)
+        duration_seconds += turn.audio_duration_sec or 0
+        answer_text = turn.answer_text or "本题未作答。"
+        candidate_texts.append(turn.answer_text or "")
+        quote = evaluation.get("quote")
+        quote_verified = bool(
+            isinstance(quote, str)
+            and evaluation.get("quote_verified") is True
+            and quote in answer_text
+        )
+        report_turns.append(
+            {
+                "turn_index": index,
+                "topic_key": turn.topic_key,
+                "topic_label": topic_label,
+                "score": max(0, min(100, turn.score or 0)),
+                "question_text": turn.question_text,
+                "followups": followups,
+                "answer_text": answer_text,
+                "quote": quote if quote_verified else None,
+                "quote_verified": quote_verified,
+                "strengths": evaluation.get("strengths", []),
+                "blindspots": evaluation.get("blindspots", evaluation.get("improvements", [])),
+                "reference_answer": evaluation.get(
+                    "reference_answer", "建议结合项目背景、个人动作、结果和复盘补充回答。"
+                ),
+                "used_fallback": bool(evaluation.get("used_fallback", False)),
+            }
+        )
+        radar.append(
+            {
+                "turn_index": index,
+                "topic_key": turn.topic_key,
+                "topic_label": topic_label,
+                "score": max(0, min(100, turn.score or 0)),
+                "target_score": 65,
+                "passed": (turn.score or 0) >= 65,
+            }
+        )
+
+    abilities = old.get("general_abilities")
+    current = [score] * len(_REPORT_DIMENSIONS)
+    if isinstance(abilities, list):
+        for index, item in enumerate(abilities[: len(current)]):
+            if isinstance(item, dict) and isinstance(item.get("score"), int):
+                current[index] = max(0, min(100, item["score"]))
+    elif isinstance(abilities, dict) and isinstance(abilities.get("current"), list):
+        if len(abilities["current"]) == len(current):
+            current = [max(0, min(100, int(value))) for value in abilities["current"]]
+
+    words = len(_REPORT_WORD_RE.findall("\n".join(candidate_texts)))
+    words_per_min = max(1, round(words / max(duration_seconds, 1) * 60))
+    date_value = session.completed_at or session.created_at or datetime.now(UTC)
+    previous_score = old.get("previous_score")
+    if not isinstance(previous_score, int) or not 0 <= previous_score <= 100:
+        previous_score = None
+    return AudioReviewReport(
+        overall_score=score,
+        previous_score=previous_score,
+        verdict=verdict,
+        verdict_label=str(old.get("verdict_label") or old.get("summary") or "本场面试复盘已完成。"),
+        speech_stats={
+            "duration_min": round(duration_seconds / 60, 1),
+            "words_per_min": words_per_min,
+            "followup_count": followup_count,
+        },
+        topic_radar=radar,
+        general_abilities={
+            "dimensions": list(_REPORT_DIMENSIONS),
+            "current": current,
+            "historical_avg": current,
+        },
+        mastery_trend=[{"date": date_value.strftime("%m-%d"), "score": score}],
+        memory_updates=[],
+        turns=report_turns,
+    )
+
+
+def _session_report_data(
+    session: InterviewSession,
+    turns: list[InterviewTurn],
+) -> AudioReviewReport:
+    report = session.report_json if isinstance(session.report_json, dict) else {}
+    if "overall_score" in report and "speech_stats" in report:
+        return AudioReviewReport.model_validate(report)
+    return _legacy_report_data(session, turns)
 
 
 def _success(request: Request, data: Any) -> dict[str, Any]:
@@ -179,6 +309,110 @@ async def get_interview_session(
     session = await get_owned_session(db, session_id=session_id, user_id=user.id)
     turns = await load_session_turns(db, session.id)
     return _success(request, serialize_session(session, turns))
+
+
+@router.get("/sessions/{session_id}/report")
+async def get_interview_session_report(
+    session_id: UUID,
+    request: Request,
+    user: CurrentUser,
+    db: Database,
+) -> dict[str, Any]:
+    session = await get_owned_session(db, session_id=session_id, user_id=user.id)
+    if session.status != "completed" or session.report_json is None:
+        raise APIError(409, 40901, "面试报告尚未生成")
+    turns = await load_session_turns(db, session.id)
+    report = _session_report_data(session, turns)
+    return _success(
+        request,
+        {
+            "session": {
+                "id": str(session.id),
+                "session_kind": session.session_kind,
+                "interview_type": session.interview_type,
+                "status": session.status,
+                "application_id": str(session.application_id) if session.application_id else None,
+                "job_id": str(session.job_id) if session.job_id else None,
+                "resume_id": str(session.resume_id) if session.resume_id else None,
+                "total_score": session.total_score,
+                "verdict": session.verdict,
+                "created_at": session.created_at,
+                "completed_at": session.completed_at,
+            },
+            "source_reliability": 1.0 if session.session_kind == "real_audio_review" else 0.8,
+            "report": report.model_dump(mode="json"),
+            "post_checklist": session.post_checklist,
+        },
+    )
+
+
+@router.post("/sessions/{session_id}/post-checklist")
+async def save_post_interview_checklist(
+    session_id: UUID,
+    body: PostInterviewChecklistBody,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    user: CurrentUser,
+    db: Database,
+) -> dict[str, Any]:
+    session = await get_owned_session(db, session_id=session_id, user_id=user.id, lock=True)
+    if session.session_kind != "real_audio_review" or session.status != "completed":
+        raise APIError(404, 40401, "真实面试复盘不存在")
+
+    normalized = []
+    for raw_topic in body.asked_topics:
+        topic = normalize_topic(raw_topic)
+        if topic is None:
+            raise APIError(422, 42201, "包含未知的面试考点")
+        if topic.topic_key not in normalized:
+            normalized.append(topic.topic_key)
+    if not normalized:
+        raise APIError(422, 42201, "请至少选择一个面试考点")
+
+    notes = body.notes.strip()
+    now = datetime.now(UTC)
+    checklist = {
+        "asked_topics": normalized,
+        "notes": notes,
+        "updated_at": now.isoformat(),
+    }
+    topic_labels = [TAXONOMY[key].topic_label for key in normalized]
+    notes_text = notes or "用户没有补充面试复盘说明。"
+    content_text = (
+        f"本场真实面试实际考点：{'、'.join(topic_labels)}。"
+        f"面试复盘说明：{notes_text}"
+    )
+    versions = list(
+        (
+            await db.scalars(
+                select(MemorySource.version).where(
+                    MemorySource.user_id == user.id,
+                    MemorySource.source_type == "self_check",
+                    MemorySource.ref_id == session.id,
+                )
+            )
+        ).all()
+    )
+    await upsert_source(
+        db,
+        user_id=user.id,
+        source_type="self_check",
+        ref_id=session.id,
+        version=max(versions, default=0) + 1,
+        occurred_at=now,
+        content_text=content_text,
+    )
+    session.post_checklist = checklist
+    memory_job = await request_memory_recalculation(
+        db,
+        user.id,
+        background_tasks=background_tasks,
+    )
+    await db.commit()
+    return _success(
+        request,
+        {**checklist, "memory_job_id": str(memory_job.id)},
+    )
 
 
 @router.post("/sessions/{session_id}/turns/{turn_id}/answer")

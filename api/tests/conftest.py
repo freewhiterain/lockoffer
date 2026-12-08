@@ -1,4 +1,5 @@
 from collections.abc import AsyncIterator
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
@@ -17,12 +18,31 @@ async def test_engine():
     settings = get_settings()
     if not settings.database_url_test:
         pytest.fail("DATABASE_URL_TEST must point to a dedicated PostgreSQL test database")
-    engine = create_async_engine(settings.database_url_test, pool_pre_ping=True)
-    async with engine.begin() as connection:
-        await connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-        await connection.run_sync(Base.metadata.create_all)
-    yield engine
-    await engine.dispose()
+    schema = f"auth_test_{uuid4().hex}"
+    admin_engine = create_async_engine(settings.database_url_test, pool_pre_ping=True)
+    engine = None
+    try:
+        async with admin_engine.begin() as connection:
+            await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+        engine = create_async_engine(
+            settings.database_url_test,
+            pool_pre_ping=True,
+            connect_args={
+                "server_settings": {"search_path": f"{schema},public"},
+            },
+        )
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public")
+            )
+            await connection.run_sync(Base.metadata.create_all)
+        yield engine
+    finally:
+        if engine is not None:
+            await engine.dispose()
+        async with admin_engine.begin() as connection:
+            await connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        await admin_engine.dispose()
 
 
 @pytest_asyncio.fixture

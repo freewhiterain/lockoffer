@@ -165,3 +165,4 @@ async def test_upload_audio_validation(
     )
     assert len(jobs) == 2
     assert {job.status for job in jobs} == {"pending"}
+    assert all(job.payload["storage_key"] in storage.objects for job in jobs)

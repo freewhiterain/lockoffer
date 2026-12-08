@@ -156,7 +156,7 @@ async def upload_audio_review(
         job_type="asr_transcribe",
         status="pending",
         progress=0,
-        payload={"session_id": str(session_id)},
+        payload={"session_id": str(session_id), "storage_key": storage_key},
     )
     db.add_all([session, async_job])
     try:

@@ -7,14 +7,26 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
-from app.models import MemoryObservation, MemorySource, User
-from app.services.memory_engine.gate import apply_evidence_gate
+from app.models import (
+    KnowledgeEdge,
+    KnowledgeState,
+    MemoryIssue,
+    MemoryObservation,
+    MemorySource,
+    User,
+)
+from app.services.memory_engine.gate import GateResult, apply_evidence_gate
 from app.services.memory_engine.inferencer import (
     InferenceObservation,
     InferenceState,
     infer_all,
 )
 from app.services.memory_engine.observer import observe_source
+from app.services.memory_engine.projector import (
+    ProjectionObservation,
+    TopicProjection,
+    project_memory,
+)
 from app.services.memory_engine.quotes import verify_quote
 from app.services.memory_engine.source import upsert_source
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
@@ -469,3 +481,253 @@ def test_gate_returns_finite_probabilities_for_zero_variance() -> None:
     assert math.isfinite(result.probability_below_threshold)
     assert math.isfinite(result.probability_at_or_above_threshold)
     assert math.isfinite(result.probability_at_or_above_mastery)
+
+
+def _projection_observation(
+    *,
+    identifier: str,
+    source_id: str,
+    ref_id: str,
+    topic_key: str,
+    source_type: str,
+    observation_type: str,
+    score: float | None,
+    quote: str,
+) -> ProjectionObservation:
+    return ProjectionObservation(
+        id=identifier,
+        source_id=source_id,
+        ref_id=ref_id,
+        topic_key=topic_key,
+        source_type=source_type,
+        observation_type=observation_type,
+        score_normalized=score,
+        quote=quote,
+    )
+
+
+@pytest.mark.asyncio
+async def test_issue_lifecycle_open_resolved_recurred_stable_key(db_session) -> None:
+    user = await _create_memory_user(db_session)
+    first_at = datetime(2026, 12, 1, tzinfo=UTC)
+    failures = [
+        InferenceObservation(
+            id=f"gap-answer-{index}",
+            topic_key="redis.persistence",
+            observed_at=first_at + timedelta(days=index - 1),
+            source_type="real_interview",
+            reliability=1.0,
+            score_normalized=0.0,
+        )
+        for index in (1, 2)
+    ]
+    state = infer_all(failures, as_of=failures[-1].observed_at)["redis.persistence"]
+    gate = apply_evidence_gate(
+        topic_key="redis.persistence",
+        state=state,
+        observations=failures,
+        as_of=failures[-1].observed_at,
+    )
+    topics = {"redis.persistence": TopicProjection(state=state, gate=gate)}
+    jd_observation = _projection_observation(
+        identifier="jd-redis-persistence",
+        source_id="jd-source",
+        ref_id="job-1",
+        topic_key="redis.persistence",
+        source_type="jd_target",
+        observation_type="jd_requirement",
+        score=None,
+        quote="需要掌握 Redis AOF 持久化",
+    )
+    interview_observations = [
+        _projection_observation(
+            identifier=str(observation.id),
+            source_id="interview-source",
+            ref_id="interview-1",
+            topic_key=observation.topic_key,
+            source_type=observation.source_type,
+            observation_type=observation.observation_type,
+            score=observation.score_normalized,
+            quote="Redis AOF 持久化回答错误",
+        )
+        for observation in failures
+    ]
+
+    await project_memory(
+        db_session,
+        user_id=user.id,
+        topics=topics,
+        observations=[*interview_observations, jd_observation],
+        jd_topic_keys={"redis.persistence"},
+    )
+    original_issue = await db_session.scalar(
+        select(MemoryIssue).where(
+            MemoryIssue.user_id == user.id,
+            MemoryIssue.issue_type == "knowledge_gap",
+            MemoryIssue.topic_key == "redis.persistence",
+        )
+    )
+    assert original_issue is not None
+    assert original_issue.status == "open"
+    original_key = original_issue.issue_key
+
+    await project_memory(
+        db_session,
+        user_id=user.id,
+        topics=topics,
+        observations=interview_observations,
+        jd_topic_keys=set(),
+    )
+    assert original_issue.status == "resolved"
+
+    await project_memory(
+        db_session,
+        user_id=user.id,
+        topics=topics,
+        observations=[*interview_observations, jd_observation],
+        jd_topic_keys={"redis.persistence"},
+    )
+    assert original_issue.issue_key == original_key
+    assert original_issue.status == "recurred"
+
+
+@pytest.mark.asyncio
+async def test_projector_generates_all_issue_types_and_graph_edges(db_session) -> None:
+    user = await _create_memory_user(db_session)
+    assessed_at = datetime(2026, 12, 1, tzinfo=UTC)
+
+    def state(mu: float, variance: float, mastery_score: int) -> InferenceState:
+        return InferenceState(
+            mu=mu,
+            variance=variance,
+            stability_days=90.0,
+            mastery_score=mastery_score,
+            last_assessed_at=assessed_at,
+        )
+
+    def gate(status: str, direct_weight: float = 1.0) -> GateResult:
+        return GateResult(
+            status=status,
+            probability_below_threshold=0.1,
+            probability_at_or_above_threshold=0.9,
+            probability_at_or_above_mastery=0.8,
+            direct_weight=direct_weight,
+            distinct_days=2,
+            minimum_direct_weight=1.0,
+        )
+
+    shared_source = "interview-source"
+    observations = [
+        _projection_observation(
+            identifier="jd-evidence",
+            source_id="jd-source",
+            ref_id="job-1",
+            topic_key="redis.persistence",
+            source_type="jd_target",
+            observation_type="jd_requirement",
+            score=None,
+            quote="需要 Redis 持久化经验",
+        ),
+        _projection_observation(
+            identifier="claim-evidence",
+            source_id="resume-source",
+            ref_id="primary-resume",
+            topic_key="redis.persistence",
+            source_type="resume_claim",
+            observation_type="resume_claim",
+            score=None,
+            quote="精通 Redis 持久化方案设计",
+        ),
+        _projection_observation(
+            identifier="persistence-answer",
+            source_id=shared_source,
+            ref_id="interview-1",
+            topic_key="redis.persistence",
+            source_type="mock_interview",
+            observation_type="answer_eval",
+            score=0.2,
+            quote="Redis 持久化回答",
+        ),
+        _projection_observation(
+            identifier="replication-answer",
+            source_id=shared_source,
+            ref_id="interview-1",
+            topic_key="redis.replication",
+            source_type="mock_interview",
+            observation_type="answer_eval",
+            score=0.95,
+            quote="Redis 主从复制回答扎实",
+        ),
+        _projection_observation(
+            identifier="story-followup-1",
+            source_id=shared_source,
+            ref_id="project-experience-1",
+            topic_key="beh.project_ownership",
+            source_type="mock_interview",
+            observation_type="experience_clarity",
+            score=0.45,
+            quote="项目经历追问一",
+        ),
+        _projection_observation(
+            identifier="story-followup-2",
+            source_id=shared_source,
+            ref_id="project-experience-1",
+            topic_key="beh.project_ownership",
+            source_type="mock_interview",
+            observation_type="experience_clarity",
+            score=0.5,
+            quote="项目经历追问二",
+        ),
+    ]
+    topics = {
+        "redis.persistence": TopicProjection(
+            state=state(-1.0, 0.3, 24), gate=gate("gap")
+        ),
+        "redis.replication": TopicProjection(
+            state=state(3.0, 0.1, 97), gate=gate("mastered")
+        ),
+        "beh.project_ownership": TopicProjection(
+            state=state(0.0, 1.0, 50), gate=gate("unassessed", direct_weight=0.0)
+        ),
+    }
+
+    await project_memory(
+        db_session,
+        user_id=user.id,
+        topics=topics,
+        observations=observations,
+        jd_topic_keys={"redis.persistence"},
+        primary_resume_topic_keys={"redis.persistence"},
+        has_primary_resume=True,
+    )
+
+    issues = list(
+        (
+            await db_session.scalars(
+                select(MemoryIssue).where(MemoryIssue.user_id == user.id)
+            )
+        ).all()
+    )
+    assert {issue.issue_type for issue in issues} == {
+        "knowledge_gap",
+        "resume_overclaim",
+        "resume_underclaim",
+        "story_unclear",
+    }
+    states = list(
+        (
+            await db_session.scalars(
+                select(KnowledgeState).where(KnowledgeState.user_id == user.id)
+            )
+        ).all()
+    )
+    assert {item.topic_key for item in states} == set(topics)
+    edges = list(
+        (
+            await db_session.scalars(
+                select(KnowledgeEdge).where(KnowledgeEdge.user_id == user.id)
+            )
+        ).all()
+    )
+    assert any(edge.edge_type == "contains" for edge in edges)
+    assert any(edge.edge_type == "co_occurs" for edge in edges)

@@ -20,6 +20,63 @@ export interface ReviewApplicationOption {
   title: string;
 }
 
+export interface AudioReviewTopicScore {
+  turn_index: number;
+  topic_key: string;
+  topic_label: string;
+  score: number;
+  target_score: number;
+  passed: boolean;
+}
+
+export interface AudioReviewAbilityScores {
+  dimensions: string[];
+  current: number[];
+  historical_avg: number[];
+}
+
+export interface AudioReviewTrendPoint {
+  date: string;
+  score: number;
+}
+
+export interface AudioReviewMemoryUpdate {
+  topic_key: string;
+  topic_label: string;
+  before: string;
+  after: string;
+  delta_text: string;
+}
+
+export interface AudioReviewTurn {
+  turn_index: number;
+  topic_key: string;
+  topic_label: string;
+  score: number;
+  question_text: string;
+  followups: string[];
+  answer_text: string;
+  quote: string | null;
+  quote_verified: boolean;
+  strengths: string[];
+  blindspots: string[];
+  reference_answer: string;
+  used_fallback: boolean;
+}
+
+export interface AudioReviewReport {
+  overall_score: number;
+  previous_score: number | null;
+  verdict: "strong" | "borderline" | "needs_focus";
+  verdict_label: string;
+  speech_stats: { duration_min: number; words_per_min: number; followup_count: number };
+  topic_radar: AudioReviewTopicScore[];
+  general_abilities: AudioReviewAbilityScores;
+  mastery_trend: AudioReviewTrendPoint[];
+  memory_updates: AudioReviewMemoryUpdate[];
+  turns: AudioReviewTurn[];
+}
+
 export function validateAudioFile(file: Pick<File, "name" | "size">): string | null {
   const extension = file.name.split(".").pop()?.toLowerCase();
   if (!extension || !SUPPORTED_AUDIO_EXTENSIONS.includes(extension as (typeof SUPPORTED_AUDIO_EXTENSIONS)[number])) {

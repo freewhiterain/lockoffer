@@ -31,27 +31,36 @@ interface NavItem {
   href: string;
   icon: typeof LayoutDashboard;
   keywords: string;
+  group: "overview" | "prep" | "pipeline" | "knowledge";
 }
 
-const primaryItems: NavItem[] = [
-  { label: "总览罗盘", href: "/dashboard", icon: LayoutDashboard, keywords: "首页 能力 图谱" },
-  { label: "我的简历", href: "/resumes", icon: FileText, keywords: "简历 编辑 导出" },
-  { label: "简历模板", href: "/templates", icon: LayoutTemplate, keywords: "模板 版式 A4" },
-  { label: "模拟面试", href: "/interviews", icon: Mic2, keywords: "练习 语音 问答" },
-  { label: "录音复盘", href: "/reviews", icon: Sparkles, keywords: "录音 转写 复盘" },
+interface NavGroup {
+  id: NavItem["group"];
+  label: string;
+  defaultHref: string;
+}
+
+const NAV_GROUPS: NavGroup[] = [
+  { id: "overview", label: "总览", defaultHref: "/dashboard" },
+  { id: "prep", label: "准备工坊", defaultHref: "/resumes" },
+  { id: "pipeline", label: "投递与决策", defaultHref: "/board" },
+  { id: "knowledge", label: "知识与 AI", defaultHref: "/chat" },
 ];
 
-const workItems: NavItem[] = [
-  { label: "JD 收件箱", href: "/jobs", icon: BriefcaseBusiness, keywords: "岗位 JD 职位" },
-  { label: "投递看板", href: "/board", icon: Columns3, keywords: "投递 申请" },
-  { label: "面试日程", href: "/schedule", icon: CalendarDays, keywords: "日历 时间 面试" },
-  { label: "Offer 对比", href: "/offers", icon: Scale, keywords: "offer 总包 谈薪 对比" },
-  { label: "资料库", href: "/library", icon: BookOpen, keywords: "资料 文档 笔记" },
-  { label: "AI 搭档", href: "/chat", icon: Command, keywords: "聊天 助手" },
-  { label: "设置与记忆", href: "/settings", icon: Settings2, keywords: "设置 模型 DeepSeek 记忆审计" },
+const ALL_NAV_ITEMS: NavItem[] = [
+  { label: "总览罗盘", href: "/dashboard", icon: LayoutDashboard, keywords: "首页 能力 图谱", group: "overview" },
+  { label: "我的简历", href: "/resumes", icon: FileText, keywords: "简历 编辑 导出", group: "prep" },
+  { label: "简历模板", href: "/templates", icon: LayoutTemplate, keywords: "模板 版式 A4", group: "prep" },
+  { label: "模拟面试", href: "/interviews", icon: Mic2, keywords: "练习 语音 问答", group: "prep" },
+  { label: "录音复盘", href: "/reviews", icon: Sparkles, keywords: "录音 转写 复盘", group: "prep" },
+  { label: "JD 收件箱", href: "/jobs", icon: BriefcaseBusiness, keywords: "岗位 JD 职位", group: "pipeline" },
+  { label: "投递看板", href: "/board", icon: Columns3, keywords: "投递 申请 看板", group: "pipeline" },
+  { label: "面试日程", href: "/schedule", icon: CalendarDays, keywords: "日历 时间 面试", group: "pipeline" },
+  { label: "Offer 对比", href: "/offers", icon: Scale, keywords: "offer 总包 谈薪 对比", group: "pipeline" },
+  { label: "资料库", href: "/library", icon: BookOpen, keywords: "资料 文档 笔记", group: "knowledge" },
+  { label: "AI 搭档", href: "/chat", icon: Command, keywords: "聊天 助手", group: "knowledge" },
+  { label: "设置与记忆", href: "/settings", icon: Settings2, keywords: "设置 模型 DeepSeek 记忆审计", group: "knowledge" },
 ];
-
-const commandItems = [...primaryItems, ...workItems];
 
 function CommandPalette({
   open,
@@ -65,8 +74,8 @@ function CommandPalette({
   const [query, setQuery] = useState("");
   const matches = useMemo(() => {
     const normalized = query.trim().toLocaleLowerCase();
-    if (!normalized) return commandItems;
-    return commandItems.filter((item) =>
+    if (!normalized) return ALL_NAV_ITEMS;
+    return ALL_NAV_ITEMS.filter((item) =>
       `${item.label} ${item.keywords}`.toLocaleLowerCase().includes(normalized),
     );
   }, [query]);
@@ -116,10 +125,11 @@ function CommandPalette({
 
 function LockOfferMark() {
   return (
-    <span aria-hidden="true" className="workspace-brand-mark">
-      <svg viewBox="0 0 34 34" fill="none">
-        <path d="m17 6 7.5 11-7.5 11L9.5 17 17 6Z" stroke="white" strokeOpacity="0.9" strokeWidth="1.7" />
-        <path d="m17 11.5 2.8 5.5-2.8 5.5-2.8-5.5 2.8-5.5Z" fill="#34D399" />
+    <span aria-hidden="true" className="horizon-brand-mark">
+      <svg viewBox="0 0 28 28" fill="none">
+        <rect x="1" y="1" width="26" height="26" rx="7" fill="#141413" />
+        <path d="M14 5.5 21 14l-7 8.5L7 14l7-8.5Z" stroke="white" strokeWidth="1.6" />
+        <circle cx="14" cy="14" r="2.4" fill="#60A5FA" />
       </svg>
     </span>
   );
@@ -202,88 +212,161 @@ export default function WorkspaceLayout({ children }: Readonly<{ children: React
     return <main className="workspace-loading" role="status">正在进入 LockOffer 工作台…</main>;
   }
 
-  const currentTitle =
-    commandItems.find((item) => pathname === item.href || pathname.startsWith(`${item.href}/`))
-      ?.label ??
-    (pathname.startsWith("/sprint/") ? "48h 面试突击包" : "工作台");
+  const activeItem = ALL_NAV_ITEMS.find(
+    (item) => pathname === item.href || pathname.startsWith(`${item.href}/`),
+  );
+  const activeGroupId: NavItem["group"] =
+    activeItem?.group ?? (pathname.startsWith("/sprint/") ? "pipeline" : "overview");
+  const subNavItems = ALL_NAV_ITEMS.filter((item) => item.group === activeGroupId);
   const urgent = overview?.urgent_interview;
-  const latestActivity = overview?.timeline?.[0];
 
   return (
-    <div className="workspace-shell">
-      {drawerOpen && <button aria-label="关闭导航菜单" className="workspace-mobile-backdrop" onClick={() => setDrawerOpen(false)} type="button" />}
-      <aside className={drawerOpen ? "workspace-sidebar drawer-open" : "workspace-sidebar"}>
-        <div className="workspace-brand-row">
-          <Link className="workspace-brand" href="/dashboard"><LockOfferMark /><span>LockOffer</span></Link>
-          <button aria-label="关闭导航菜单" className="sidebar-close-mobile" onClick={() => setDrawerOpen(false)} type="button"><X size={17} /></button>
-        </div>
-        <nav aria-label="工作台导航" className="workspace-nav">
-          <p className="nav-group-label">核心准备流</p>
-          {primaryItems.map((item) => <WorkspaceNavLink item={item} key={item.href} pathname={pathname} onClick={() => setDrawerOpen(false)} />)}
-          <p className="nav-group-label nav-group-secondary">投递与知识</p>
-          {workItems.map((item) => <WorkspaceNavLink item={item} key={item.href} pathname={pathname} onClick={() => setDrawerOpen(false)} />)}
-        </nav>
-        <div className="sidebar-bottom">
-          <div className="sidebar-recent-label">最近动态</div>
-          {latestActivity ? (
-            <Link className="sidebar-recent-item" href={latestActivity.href}>
-              <span className="recent-dot" />
-              <span className="sidebar-recent-title">{latestActivity.title}</span>
-            </Link>
-          ) : (
-            <Link className="sidebar-recent-item" href="/interviews">
-              <span className="recent-dot" />
-              <span className="sidebar-recent-title">开始第一场模拟面试</span>
-            </Link>
-          )}
-          <div className="sidebar-account">
-            <span className="account-avatar">{session.user.name.slice(0, 1)}</span>
-            <span className="account-copy"><strong>{session.user.name}</strong><small>{session.user.target_role ?? "成长工作台"}</small></span>
-            <button aria-label="退出登录" disabled={logoutBusy} onClick={() => void logout()} type="button"><LogOut size={15} /></button>
-          </div>
-        </div>
-      </aside>
-
-      <div className="workspace-main-column">
-        <header className="workspace-topbar">
-          <div className="topbar-leading">
-            <button aria-label="打开导航菜单" aria-expanded={drawerOpen} className="workspace-menu-button" onClick={() => setDrawerOpen(true)} type="button"><Menu size={19} /></button>
-            <div className="workspace-breadcrumb"><span>工作台</span><b>/</b><strong>{currentTitle}</strong></div>
-          </div>
-          <div className="topbar-actions">
-            <button aria-label="打开快速跳转" className="topbar-search-button" onClick={() => setPaletteOpen(true)} type="button">
-              <Search size={15} /><span>快速跳转...</span><kbd><span>Ctrl</span> K</kbd>
+    <div className="horizon-shell">
+      <header className="horizon-header">
+        <div className="horizon-header-primary">
+          <div className="horizon-left">
+            <button
+              aria-label="打开导航菜单"
+              aria-expanded={drawerOpen}
+              className="horizon-mobile-trigger"
+              onClick={() => setDrawerOpen((open) => !open)}
+              type="button"
+            >
+              <Menu size={18} />
             </button>
+
+            <Link className="horizon-brand" href="/dashboard">
+              <LockOfferMark />
+              <span>LockOffer</span>
+            </Link>
+
+            <span aria-hidden="true" className="horizon-divider" />
+
+            <nav aria-label="主功能分组" className="horizon-pillar-nav">
+              {NAV_GROUPS.map((group) => {
+                const isCurrent = group.id === activeGroupId;
+                return (
+                  <Link
+                    aria-current={isCurrent ? "page" : undefined}
+                    className={isCurrent ? "horizon-pillar-link is-active" : "horizon-pillar-link"}
+                    href={group.defaultHref}
+                    key={group.id}
+                  >
+                    {group.label}
+                  </Link>
+                );
+              })}
+            </nav>
+          </div>
+
+          <div className="horizon-right">
+            <button
+              aria-label="打开快速跳转"
+              className="horizon-search-pill"
+              onClick={() => setPaletteOpen(true)}
+              type="button"
+            >
+              <Search size={14} />
+              <span>快速跳转</span>
+              <kbd>Ctrl K</kbd>
+            </button>
+
             {urgent && urgent.hours_left <= 72 && (
-              <Link className="sprint-pill" href={urgent.sprint_href}>
-                <span className="sprint-pill-dot" />{urgent.company ?? urgent.title} · {urgent.hours_left}h · 突击包
+              <Link className="horizon-sprint-chip" href={urgent.sprint_href}>
+                <span className="horizon-sprint-dot" />
+                {urgent.company ?? urgent.title} · {urgent.hours_left}h · 突击包
               </Link>
             )}
-            <button aria-label="工作台设置" className="topbar-settings-button" onClick={() => navigate("/settings")} type="button"><Settings2 size={16} /></button>
+
+            <button
+              aria-label="工作台设置"
+              className={pathname.startsWith("/settings") ? "horizon-icon-btn is-active" : "horizon-icon-btn"}
+              onClick={() => navigate("/settings")}
+              type="button"
+            >
+              <Settings2 size={16} />
+            </button>
+
+            <div className="horizon-account-chip">
+              <span className="horizon-avatar">{session.user.name.slice(0, 1)}</span>
+              <span className="horizon-account-name">{session.user.name}</span>
+              <button
+                aria-label="退出登录"
+                className="horizon-logout-btn"
+                disabled={logoutBusy}
+                onClick={() => void logout()}
+                type="button"
+              >
+                <LogOut size={14} />
+              </button>
+            </div>
           </div>
-        </header>
-        <main className="workspace-content">{children}</main>
-      </div>
+        </div>
+
+        {subNavItems.length > 1 && (
+          <nav aria-label="子功能导航" className="horizon-subnav">
+            <div className="horizon-subnav-inner">
+              {subNavItems.map((item) => {
+                const Icon = item.icon;
+                const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
+                return (
+                  <Link
+                    aria-current={active ? "page" : undefined}
+                    className={active ? "horizon-subnav-link is-active" : "horizon-subnav-link"}
+                    href={item.href}
+                    key={item.href}
+                  >
+                    <Icon size={14} strokeWidth={1.85} />
+                    <span>{item.label}</span>
+                  </Link>
+                );
+              })}
+            </div>
+          </nav>
+        )}
+      </header>
+
+      {drawerOpen && (
+        <button
+          aria-label="关闭导航菜单"
+          className="horizon-drawer-backdrop"
+          onClick={() => setDrawerOpen(false)}
+          type="button"
+        />
+      )}
+      <aside className={drawerOpen ? "horizon-mobile-drawer is-open" : "horizon-mobile-drawer"}>
+        <div className="horizon-drawer-head">
+          <Link className="horizon-brand" href="/dashboard" onClick={() => setDrawerOpen(false)}>
+            <LockOfferMark />
+            <span>LockOffer</span>
+          </Link>
+          <button aria-label="关闭导航菜单" onClick={() => setDrawerOpen(false)} type="button">
+            <X size={17} />
+          </button>
+        </div>
+        <nav aria-label="工作台导航" className="horizon-drawer-nav">
+          {ALL_NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
+            return (
+              <Link
+                aria-current={active ? "page" : undefined}
+                className={active ? "horizon-drawer-link is-active" : "horizon-drawer-link"}
+                href={item.href}
+                key={item.href}
+                onClick={() => setDrawerOpen(false)}
+              >
+                <Icon size={16} strokeWidth={1.8} />
+                <span>{item.label}</span>
+              </Link>
+            );
+          })}
+        </nav>
+      </aside>
+
+      <main className="horizon-main workspace-content">{children}</main>
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onNavigate={navigate} />
     </div>
-  );
-}
-
-function WorkspaceNavLink({
-  item,
-  pathname,
-  onClick,
-}: {
-  item: NavItem;
-  pathname: string;
-  onClick: () => void;
-}) {
-  const Icon = item.icon;
-  const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
-  return (
-    <Link aria-current={active ? "page" : undefined} className={active ? "workspace-nav-link is-active" : "workspace-nav-link"} href={item.href} onClick={onClick}>
-      <Icon size={17} strokeWidth={1.75} /><span>{item.label}</span>
-    </Link>
   );
 }

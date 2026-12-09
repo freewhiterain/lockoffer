@@ -184,7 +184,7 @@ export default function InterviewSetupPage() {
 
         <aside className="interview-strategy-column">
           <section className={`interview-strategy-card mode-${strategy.mode}`} aria-live="polite">
-            <div className="interview-strategy-top"><span className="interview-strategy-icon"><Timer size={17} /></span><span>{strategy.mode === "sprint" ? "SPRINT MODE" : "PREP STRATEGY"}</span><span className="interview-strategy-days">{daysUntil ?? "—"}<small>天</small></span></div>
+            <div className="interview-strategy-top"><span className="interview-strategy-icon"><Timer size={17} /></span><span>{strategy.mode === "sprint" ? "临考冲刺" : "备战策略"}</span><span className="interview-strategy-days">{daysUntil ?? "—"}<small>天</small></span></div>
             <h2>{strategy.mode === "sprint" ? "临考冲刺模式已开启" : strategy.mode === "balanced" ? "稳步收敛，优先补足短板" : "探索与巩固并行"}</h2>
             <p>{strategy.mode === "sprint" ? "减少新知识探索，集中练习高优先级缺口与岗位必备考点。" : "根据准备时间平衡长期记忆、岗位要求与基础考点。"}</p>
             <div className="interview-strategy-meter"><span style={{ width: `${Math.max(8, Math.min(100, Math.round(strategy.exploration * 100)))}%` }} /></div>
@@ -206,7 +206,7 @@ export default function InterviewSetupPage() {
       </div>
 
       <section className="interview-history-section">
-        <div className="interview-section-heading"><div><span className="interview-eyebrow">YOUR PRACTICE LOG</span><h2>最近一次面试</h2></div><span>{overview?.sessions.length ?? 0} 场记录</span></div>
+        <div className="interview-section-heading"><div><h2>最近一次面试</h2></div><span>{overview?.sessions.length ?? 0} 场记录</span></div>
         {loading ? <p className="interview-empty-state" role="status">正在载入面试记录…</p> : overview?.sessions.length ? (
           <div className="interview-history-list">
             {overview.sessions.slice(0, 5).map((session) => (

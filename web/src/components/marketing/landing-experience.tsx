@@ -93,41 +93,28 @@ function oneEvidenceMasteryConfidence(reliability: number): number {
   const probabilityAtMode = sigmoid(theta);
   const hessianAtMode = -inverseVariance - reliability * probabilityAtMode * (1 - probabilityAtMode);
   const posteriorVariance = Math.max(0.04, -1 / hessianAtMode);
-  const masteryProbability =
-    1 - normalCdf((0.85 - theta) / Math.sqrt(posteriorVariance));
+  const masteryProbability = 1 - normalCdf((0.85 - theta) / Math.sqrt(posteriorVariance));
   return Math.round(Math.max(0, Math.min(1, masteryProbability)) * 100);
 }
 
-function CompassMark({ inverse = false }: { inverse?: boolean }) {
+function HorizonMark() {
   return (
-    <svg
-      aria-hidden="true"
-      className={inverse ? "compass-mark compass-mark-inverse" : "compass-mark"}
-      viewBox="0 0 40 40"
-      fill="none"
-    >
-      <defs>
-        <linearGradient id="lo-brand-grad" x1="4" y1="4" x2="36" y2="36" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#18181B" />
-          <stop offset="100%" stopColor="#0F766E" />
-        </linearGradient>
-      </defs>
-      <rect x="2" y="2" width="36" height="36" rx="11" fill={inverse ? "rgba(255,255,255,0.12)" : "url(#lo-brand-grad)"} />
-      <path d="M20 9.5 27.5 20 20 30.5 12.5 20 20 9.5Z" stroke="white" strokeOpacity="0.88" strokeWidth="1.6" />
-      <path d="m20 14 2.8 6-2.8 6-2.8-6 2.8-6Z" fill="#34D399" />
-      <circle cx="20" cy="20" r="1.8" fill="white" />
+    <svg aria-hidden="true" width="28" height="28" viewBox="0 0 28 28" fill="none">
+      <rect x="1" y="1" width="26" height="26" rx="7" fill="#141413" />
+      <path d="M14 5.5 21 14l-7 8.5L7 14l7-8.5Z" stroke="white" strokeWidth="1.6" />
+      <circle cx="14" cy="14" r="2.4" fill="#60A5FA" />
     </svg>
   );
 }
 
 function SiteHeader() {
   const router = useRouter();
-  const [compact, setCompact] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
   const [demoBusy, setDemoBusy] = useState(false);
   const [demoError, setDemoError] = useState("");
 
   useEffect(() => {
-    const update = () => setCompact(window.scrollY > 40);
+    const update = () => setScrolled(window.scrollY > 24);
     update();
     window.addEventListener("scroll", update, { passive: true });
     return () => window.removeEventListener("scroll", update);
@@ -148,23 +135,22 @@ function SiteHeader() {
   }
 
   return (
-    <header className={compact ? "site-header is-compact" : "site-header"}>
-      <div className="site-header-inner">
-        <Link aria-label="LockOffer 首页" className="brand-lockup" href="/">
-          <CompassMark />
+    <header className={scrolled ? "hl-nav is-scrolled" : "hl-nav"}>
+      <div className="hl-nav-inner">
+        <Link aria-label="LockOffer 首页" className="hl-brand" href="/">
+          <HorizonMark />
           <span>LockOffer</span>
         </Link>
-        <nav aria-label="官网导航" className="site-nav">
-          <a href="#capabilities">核心能力</a>
-          <a href="#memory-engine">长期记忆原理</a>
-          <a href="#memory-demo">交互演示</a>
+        <nav aria-label="官网导航" className="hl-nav-links">
+          <a href="#preview-window">工作台预览</a>
+          <a href="#memory-demo">证据引擎</a>
+          <a href="#capabilities">核心模块</a>
+          <a href="#action-picker">行动路线</a>
         </nav>
-        <div className="site-header-actions">
-          <Link className="header-login" href="/login">
-            登录
-          </Link>
+        <div className="hl-nav-actions">
+          <Link className="hl-login-link" href="/login">登录</Link>
           <button
-            className="button button-primary header-demo"
+            className="button button-primary hl-demo-btn"
             disabled={demoBusy}
             onClick={() => void enterDemo()}
             type="button"
@@ -188,284 +174,284 @@ export function LandingExperience() {
   const confidence = oneEvidenceMasteryConfidence(reliability);
 
   return (
-    <main className="landing-page">
+    <main className="hl-page">
       <SiteHeader />
 
-      <section aria-labelledby="home-title" className="landing-hero content-width">
-        <div className="hero-copy">
-          <div className="eyebrow hero-eyebrow">
-            <span className="eyebrow-dot" />
-            确定性长期记忆 · 拒绝玄学编造
-          </div>
-          <h1 id="home-title">
-            让每一次求职准备，<span>都累积成看得见的实力</span>
-          </h1>
-          <p className="hero-description">
-            简历、面试和复盘不再各自散落。LockOffer 把每条可验证的证据，沉淀为持续更新的能力地图。
-          </p>
-          <div className="hero-actions">
-            <Link className="button button-primary button-large" href="/register">
-              免费开启求职工作台 <span aria-hidden="true">↗</span>
-            </Link>
-            <a className="button button-quiet button-large" href="#memory-demo">
-              体验交互沙盒 <span aria-hidden="true">↓</span>
-            </a>
-          </div>
-          <div className="hero-proof-row">
-            <span><i className="proof-check">✓</i> 原话可溯源</span>
-            <span><i className="proof-check">✓</i> 证据不足不下结论</span>
-            <span><i className="proof-check">✓</i> 删除来源即可重算</span>
-          </div>
+      {/* 1. Centered Swiss-Modernist Hero */}
+      <section aria-labelledby="home-title" className="hl-hero hl-container">
+        <p className="hl-pill">确定性长期记忆工作台 · 每条判断皆可溯源</p>
+        <h1 id="home-title">让每一次求职准备，都累积成看得见的实力</h1>
+        <p className="hl-lead">
+          把散落的简历修改、模拟面试、真实录音复盘与投递进度，收拢到同一张持续演进的能力地图中。
+        </p>
+        <div className="hl-hero-cta">
+          <Link className="button button-primary button-large" href="/register">
+            免费开启求职工作台
+          </Link>
+          <a className="button button-secondary button-large" href="#memory-demo">
+            体验证据沙盒
+          </a>
         </div>
-
-        <div aria-label="LockOffer 工作台交互预览" className="hero-stage-wrap">
-          <div className="stage-orbit orbit-one" />
-          <div className="stage-orbit orbit-two" />
-          <article className="mini-resume-card">
-            <div className="mini-card-topline">
-              <div className="mini-window-dots"><i /><i /><i /></div>
-              <span>简历证据审阅</span>
-              <span className="mini-version">V 03</span>
-            </div>
-            <div className="mini-resume-heading">
-              <div className="mini-avatar">林</div>
-              <div><strong>林知远</strong><span>后端研发工程师 · 5 年经验</span></div>
-              <span className="evidence-pill">有来源</span>
-            </div>
-            <div className="mini-diff-label-row">
-              <span>项目经历 · 高并发交易链路</span>
-              <div className="mini-toggle" role="group" aria-label="简历 Diff 版本">
-                <button
-                  aria-pressed={diffView === "before"}
-                  onClick={() => setDiffView("before")}
-                  type="button"
-                >
-                  改前
-                </button>
-                <button
-                  aria-pressed={diffView === "after"}
-                  onClick={() => setDiffView("after")}
-                  type="button"
-                >
-                  优化后
-                </button>
-              </div>
-            </div>
-            <p className={diffView === "after" ? "mini-resume-copy is-updated" : "mini-resume-copy"}>
-              {diffView === "before"
-                ? "参与商品活动服务开发，支持业务稳定运行。"
-                : "通过 Redis 分布式锁保护高并发写入，突出高并发写入链路。"}
-            </p>
-            <div className="mini-evidence-footnote">
-              <span className="evidence-source-icon">↗</span>
-              依据：交易链路复盘 · 原话已验证
-            </div>
-          </article>
-
-          <article className="mini-compass-card">
-            <div className="mini-section-heading">
-              <span>能力罗盘</span><span className="mini-live-dot">实时</span>
-            </div>
-            <div className="mini-node-list">
-              {[
-                { key: "mysql.index", label: "MySQL 索引", status: "mastered" },
-                { key: "redis.persistence", label: "Redis 持久化", status: "mastered" },
-                { key: "redis.distributed_lock", label: "Redis 分布式锁", status: "warning" },
-              ].map((topic) => (
-                <button
-                  aria-pressed={selectedTopic === topic.key}
-                  className={selectedTopic === topic.key ? "mini-node is-selected" : "mini-node"}
-                  key={topic.key}
-                  onClick={() => setSelectedTopic(topic.key)}
-                  type="button"
-                >
-                  <span className={`mini-node-dot ${topic.status}`} />
-                  <span>{topic.label}</span>
-                  <span className="mini-node-score">{topic.status === "warning" ? "59" : "91"}</span>
-                </button>
-              ))}
-            </div>
-            <div aria-label="能力节点证据" className="mini-node-evidence" role="region">
-              <span className="evidence-quote-mark">“</span>
-              {selectedTopic === "mysql.index"
-                ? "我用覆盖索引减少回表，并通过执行计划确认扫描行数下降。"
-                : selectedTopic === "redis.persistence"
-                  ? "我说明了 RDB 与 AOF 的恢复取舍，并验证数据恢复过程。"
-                  : "我提到了 SETNX，还需要补充租约续期和 fencing token。"}
-            </div>
-          </article>
-
-          <article className="mini-sprint-card">
-            <div className="sprint-kicker"><span className="sprint-pulse" />面试倒计时</div>
-            <div className="sprint-time"><strong>36</strong><span>小时</span></div>
-            <p>后端开发二面</p>
-            <div className="sprint-mode">冲刺策略已准备</div>
-          </article>
-          <div aria-hidden="true" className="stage-caption"><span>LIVE PREVIEW</span>可交互的工作台预览</div>
+        <div className="hl-trust-inline">
+          <span>原话可溯源</span>
+          <span>证据不足不下结论</span>
+          <span>删除来源即时重算</span>
         </div>
       </section>
 
-      <section aria-label="LockOffer 核心数据" className="proof-strip content-width">
-        <div><strong>05</strong><span>层证据记忆</span></div>
-        <i />
-        <div><strong>100%</strong><span>关键结论可溯源</span></div>
-        <i />
-        <div><strong>0</strong><span>无证据的能力断言</span></div>
-        <i />
-        <div><strong>01</strong><span>持续成长的能力图谱</span></div>
-      </section>
-
-      <section aria-labelledby="capabilities-title" className="capabilities-section content-width" id="capabilities">
-        <div className="section-heading-row">
-          <div>
-            <p className="eyebrow">A CAREER MEMORY STUDIO</p>
-            <h2 id="capabilities-title">让准备，真正留下复利</h2>
-          </div>
-          <p>每个模块共享同一套证据，让一次面试的经验成为下一次进步的起点。</p>
-        </div>
-
-        <div className="bento-grid">
-          <article className="bento-card memory-card" id="memory-demo">
-            <div className="bento-card-copy">
-              <span className="card-index">01 / MEMORY</span>
-              <h3>五层长期记忆</h3>
-              <p>从原始来源到能力状态，每个结论都能回到它的证据。</p>
+      {/* 2. Unified Full-Width Interactive Studio Window (replaces floating tilted cards) */}
+      <section aria-label="LockOffer 工作台交互预览" className="hl-window-section hl-container" id="preview-window">
+        <div className="hl-browser-frame">
+          <div className="hl-browser-chrome">
+            <div className="hl-dots"><i /><i /><i /></div>
+            <div className="hl-browser-tabs">
+              <span className="is-active">总览罗盘</span>
+              <span>准备工坊</span>
+              <span>投递与决策</span>
+              <span>知识与 AI</span>
             </div>
-            <div className="memory-demo-panel">
-              <div className="memory-demo-heading"><span>单条证据的后验变化演示</span><span>先验 μ = 0</span></div>
-              <div aria-label="证据来源" className="reliability-options">
-                {sourceOptions.map((option) => (
+            <span className="hl-sprint-tag">字节跳动二面 · 36h 冲刺中</span>
+          </div>
+
+          <div className="hl-window-grid">
+            {/* Left Pane: Interactive Resume Diff */}
+            <article className="hl-pane hl-pane-resume">
+              <div className="hl-pane-head">
+                <div>
+                  <strong>简历证据审阅</strong>
+                  <span>林知远 · 后端研发工程师 · V03</span>
+                </div>
+                <div className="hl-seg-toggle" role="group" aria-label="简历 Diff 版本">
                   <button
-                    aria-pressed={reliability === option.reliability}
-                    key={option.label}
-                    onClick={() => {
-                      setReliability(option.reliability);
-                      setSourceKind(option.kind);
-                    }}
+                    aria-pressed={diffView === "before"}
+                    onClick={() => setDiffView("before")}
                     type="button"
                   >
-                    {option.label}
+                    改前
+                  </button>
+                  <button
+                    aria-pressed={diffView === "after"}
+                    onClick={() => setDiffView("after")}
+                    type="button"
+                  >
+                    优化后
+                  </button>
+                </div>
+              </div>
+              <div className={diffView === "after" ? "hl-diff-box is-after" : "hl-diff-box"}>
+                <small>项目经历 · 高并发交易链路</small>
+                <p>
+                  {diffView === "before"
+                    ? "参与商品活动服务开发，支持业务稳定运行。"
+                    : "通过 Redis 分布式锁保护高并发写入，突出高并发写入链路。"}
+                </p>
+              </div>
+              <div className="hl-pane-foot">
+                <span className="hl-source-chip">依据：交易链路复盘 · 原话已验证</span>
+              </div>
+            </article>
+
+            {/* Right Pane: Interactive Capability Matrix & Live Evidence */}
+            <article className="hl-pane hl-pane-compass">
+              <div className="hl-pane-head">
+                <div>
+                  <strong>能力罗盘</strong>
+                  <span>点击任意考点查看原始面试证据</span>
+                </div>
+                <span className="hl-live-pill">实时同步</span>
+              </div>
+              <div className="hl-node-stack">
+                {[
+                  { key: "mysql.index", label: "MySQL 索引", score: 91, status: "mastered" },
+                  { key: "redis.persistence", label: "Redis 持久化", score: 91, status: "mastered" },
+                  { key: "redis.distributed_lock", label: "Redis 分布式锁", score: 59, status: "warning" },
+                ].map((topic) => (
+                  <button
+                    aria-pressed={selectedTopic === topic.key}
+                    className={selectedTopic === topic.key ? "hl-node-row is-selected" : "hl-node-row"}
+                    key={topic.key}
+                    onClick={() => setSelectedTopic(topic.key)}
+                    type="button"
+                  >
+                    <span className={`hl-node-dot is-${topic.status}`} />
+                    <span className="hl-node-label">{topic.label}</span>
+                    <span className="hl-node-score">{topic.score}</span>
                   </button>
                 ))}
               </div>
-              <div className="confidence-meter-row">
-                <div className="confidence-meter-copy">
-                  <span>达到熟练门槛的后验概率</span>
-                  <strong>{confidence}%</strong>
-                </div>
-                <progress aria-label="后验置信度演示" max={100} value={confidence} />
+              <div aria-label="能力节点证据" className="hl-evidence-box" role="region">
+                {selectedTopic === "mysql.index"
+                  ? "“我用覆盖索引减少回表，并通过执行计划确认扫描行数下降。”"
+                  : selectedTopic === "redis.persistence"
+                    ? "“我说明了 RDB 与 AOF 的恢复取舍，并验证数据恢复过程。”"
+                    : "“我提到了 SETNX，还需要补充租约续期和 fencing token。”"}
               </div>
-              <div className="memory-evidence-note">
-                <span className="memory-note-icon">i</span>
-                {sourceKind === "resume"
-                  ? "证据门槛仍需直接面试验证；自述不会单独判定掌握。"
-                  : "同等分数下，来源可靠度直接影响后验分布。"}
-              </div>
-            </div>
-            <div aria-hidden="true" className="memory-orbit memory-orbit-a" />
-            <div aria-hidden="true" className="memory-orbit memory-orbit-b" />
-          </article>
-
-          <article className="bento-card diff-card">
-            <div className="bento-card-copy"><span className="card-index">02 / RESUME</span><h3>有据可循的简历精修</h3><p>逐句审阅、证据引用，修改权始终在你手上。</p></div>
-            <div className="diff-mini-lines"><span className="line-deleted">主导后端服务开发</span><span className="line-added">主导 3 个服务模块稳定性建设 <i>来自项目周报</i></span><span className="line-muted" /></div>
-          </article>
-
-          <article className="bento-card voice-card">
-            <div className="bento-card-copy"><span className="card-index">03 / PRACTICE</span><h3>语音模拟与一题二刷</h3><p>不只记录得分，也看见重新组织答案后的变化。</p></div>
-            <div aria-hidden="true" className="waveform"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div>
-            <div className="retry-score"><span>初答 <b>52</b></span><span className="retry-arrow">→</span><span>二刷 <b>84</b></span><em>+32</em></div>
-          </article>
-
-          <article className="bento-card review-card">
-            <div className="bento-card-copy"><span className="card-index">04 / REVIEW</span><h3>一次面试，多维复盘</h3><p>转写、题目、能力变化与下一步练习自动关联。</p></div>
-            <div className="radar-preview" aria-label="六维面试能力复盘示意图">
-              <svg viewBox="0 0 220 170" role="img" aria-label="六维能力雷达">
-                <polygon points="110,20 177,58 177,116 110,154 43,116 43,58" className="radar-grid" />
-                <polygon points="110,39 158,66 150,106 110,130 60,106 68,65" className="radar-grid radar-grid-inner" />
-                <polygon points="110,48 157,65 137,102 110,127 69,106 75,68" className="radar-shape" />
-                <circle cx="110" cy="48" r="3" /><circle cx="157" cy="65" r="3" /><circle cx="137" cy="102" r="3" />
-              </svg>
-              <div className="radar-legend"><span>表达清晰</span><span>项目深度</span><span>逻辑推演</span><span>证据可靠</span><span>临场应变</span><span>岗位匹配</span></div>
-            </div>
-          </article>
-
-          <article className="bento-card sprint-feature-card">
-            <div className="bento-card-copy"><span className="card-index">05 / SPRINT</span><h3>48h 突击包</h3><p>离面试越近，训练越聚焦。</p></div>
-            <div className="sprint-days"><span>NOW</span><i /><span>24H</span><i /><strong>48H</strong></div>
-            <div className="sprint-focus"><b>优先复测</b><span>Redis 分布式锁</span></div>
-          </article>
-
-          <article className="bento-card board-card">
-            <div className="bento-card-copy"><span className="card-index">06 / PIPELINE</span><h3>投递、日程与冲突检测</h3><p>JD、看板和面试安排串成一条清楚的准备路径。</p></div>
-            <div aria-hidden="true" className="pipeline-mini"><div><span>01</span><b>JD 收件箱</b></div><i>→</i><div><span>02</span><b>投递看板</b></div><i>→</i><div><span>03</span><b>面试日程</b></div></div>
-          </article>
+            </article>
+          </div>
         </div>
       </section>
 
-      <section aria-labelledby="memory-engine-title" className="trust-section" id="memory-engine">
-        <div className="trust-inner content-width">
-          <div className="trust-intro">
-            <p className="eyebrow eyebrow-light">BUILT ON EVIDENCE</p>
-            <h2 id="memory-engine-title">为什么它不靠 Prompt 玄学？</h2>
-            <p>模型负责理解材料，确定性推断负责更新结论。每一步都留下来源和计算路径。</p>
-            <div className="trust-promises"><span><i>01</i>原话可溯源</span><span><i>02</i>证据不足绝不乱判</span><span><i>03</i>删除来源即重算</span></div>
+      {/* 3. Asymmetric Split Bayesian Evidence Lab */}
+      <section aria-labelledby="memory-lab-title" className="hl-lab-section hl-container" id="memory-demo">
+        <div className="hl-lab-copy">
+          <h2 id="memory-lab-title">不靠玄学打分，按证据可靠度动态推断</h2>
+          <p>
+            真实面试、模拟面试与简历自述在系统中拥有不同的证据权重。切换下方来源，直观感受相同回答分数下后验掌握概率的变化。
+          </p>
+          <dl className="hl-stat-row">
+            <div><dt>证据记忆层级</dt><dd>5 层</dd></div>
+            <div><dt>关键结论溯源</dt><dd>100%</dd></div>
+            <div><dt>无证据能力断言</dt><dd>0 条</dd></div>
+          </dl>
+        </div>
+
+        <div className="hl-lab-widget">
+          <div className="hl-lab-widget-head">
+            <strong>单条证据的后验变化演示</strong>
+            <span>先验 μ = 0</span>
           </div>
-          <div aria-label="五层长期记忆引擎" className="memory-stack">
-            {[
-              ["01", "来源片段", "简历 · JD · 面试原话"],
-              ["02", "结构化观察", "考点 · 得分 · 可靠度"],
-              ["03", "贝叶斯推断", "后验均值 · 方差"],
-              ["04", "证据门槛", "掌握 · 薄弱 · 缺口"],
-              ["05", "练习调度", "复测 · 遗忘 · 冲刺"],
-            ].map(([number, title, detail], index) => (
-              <div className="memory-layer" key={number} style={{ ["--layer-index" as string]: index } as React.CSSProperties}>
-                <span className="layer-number">{number}</span><strong>{title}</strong><span className="layer-detail">{detail}</span>
-              </div>
+          <div aria-label="证据来源" className="hl-reliability-row">
+            {sourceOptions.map((option) => (
+              <button
+                aria-pressed={reliability === option.reliability}
+                key={option.label}
+                onClick={() => {
+                  setReliability(option.reliability);
+                  setSourceKind(option.kind);
+                }}
+                type="button"
+              >
+                {option.label}
+              </button>
             ))}
-            <div aria-hidden="true" className="stack-connector" />
           </div>
-          <div aria-hidden="true" className="trust-glow" />
+          <div className="hl-meter-block">
+            <div className="hl-meter-head">
+              <span>达到熟练门槛的后验概率</span>
+              <strong>{confidence}%</strong>
+            </div>
+            <progress aria-label="后验置信度演示" max={100} value={confidence} />
+          </div>
+          <p className="hl-lab-note">
+            {sourceKind === "resume"
+              ? "证据门槛仍需直接面试验证；自述不会单独判定掌握。"
+              : "同等分数下，来源可靠度直接影响后验分布。"}
+          </p>
         </div>
       </section>
 
-      <section aria-labelledby="action-picker-title" className="action-section content-width" id="action-picker">
-        <div className="action-intro">
-          <p className="eyebrow">YOUR NEXT MOVE</p>
-          <h2 id="action-picker-title">从你现在的位置，<br />找到下一步</h2>
-          <p>选择目标方向和准备阶段，立刻生成你的收拢行动清单。</p>
-          <div className="action-picker-decoration" aria-hidden="true"><CompassMark /></div>
+      {/* 4. Hairline 3-Column Editorial Feature Index (replaces boxy Bento grid) */}
+      <section aria-labelledby="capabilities-title" className="hl-index-section hl-container" id="capabilities">
+        <div className="hl-index-head">
+          <h2 id="capabilities-title">六个核心环节，共享同一份长期记忆</h2>
+          <p>一次练习暴露的薄弱点，会自动流转到简历审阅、下轮模拟题单与 48h 冲刺清单。</p>
         </div>
-        <div className="action-builder">
-          <fieldset>
+        <div className="hl-index-grid">
+          <article>
+            <h3>有据可循的简历精修</h3>
+            <p>逐句审阅并关联真实资料出处，拒绝凭空编造指标；智能一页排版与 A4 PDF 导出。</p>
+          </article>
+          <article>
+            <h3>语音模拟与一题二刷</h3>
+            <p>按岗位与距面天数生成蓝图，支持薄弱题当场重写并同屏对比初答与二刷提升。</p>
+          </article>
+          <article>
+            <h3>真实录音多维复盘</h3>
+            <p>上传面试录音自动转写、按题拆解表现、输出六维雷达与可勾选的面后补强清单。</p>
+          </article>
+          <article>
+            <h3>48h 临考突击包</h3>
+            <p>面试临近自动切换收敛策略，聚焦高频缺口、简历数字校验与反问话术。</p>
+          </article>
+          <article>
+            <h3>投递看板与日程冲突检测</h3>
+            <p>粘贴 JD 一键解析核心技能要求，七阶段看板拖拽推进，安排面试自动检测时间撞车。</p>
+          </article>
+          <article>
+            <h3>Offer 对比与理性谈薪</h3>
+            <p>按你的总包、成长、WLB、团队与平台权重实时算分，并由 DeepSeek 输出取舍与谈薪策略。</p>
+          </article>
+        </div>
+      </section>
+
+      {/* 5. Horizontal 5-Step Midnight Ink Architecture Band */}
+      <section aria-labelledby="memory-engine-title" className="hl-engine-band" id="memory-engine">
+        <div className="hl-container">
+          <div className="hl-engine-head">
+            <h2 id="memory-engine-title">五层确定性长期记忆流水线</h2>
+            <p>大模型负责理解非结构化材料，确定性统计推断负责更新状态；删掉任意一条来源即可全量重算。</p>
+          </div>
+          <div aria-label="五层长期记忆引擎" className="hl-engine-steps">
+            {[
+              ["01", "来源片段", "简历、JD 与面试原话入库"],
+              ["02", "结构化观察", "抽取考点、得分与来源可靠度"],
+              ["03", "贝叶斯推断", "迭代更新后验均值与方差"],
+              ["04", "证据门槛", "区分熟练、待加强与高频缺口"],
+              ["05", "练习调度", "按遗忘曲线与倒计时生成蓝图"],
+            ].map(([num, title, desc]) => (
+              <article className="hl-engine-step" key={num}>
+                <span>{num}</span>
+                <strong>{title}</strong>
+                <p>{desc}</p>
+              </article>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* 6. Interactive Role x Stage Action Studio */}
+      <section aria-labelledby="action-picker-title" className="hl-action-section hl-container" id="action-picker">
+        <div className="hl-action-left">
+          <h2 id="action-picker-title">从你现在的位置，找到下一步</h2>
+          <p>选择目标方向和准备阶段，查看建议行动清单。</p>
+          <fieldset className="hl-fieldset">
             <legend>目标方向</legend>
-            <div className="choice-row">
-              {roles.map((item) => <button aria-pressed={role === item} key={item} onClick={() => setRole(item)} type="button">{item}</button>)}
+            <div className="hl-chip-row">
+              {roles.map((item) => (
+                <button aria-pressed={role === item} key={item} onClick={() => setRole(item)} type="button">
+                  {item}
+                </button>
+              ))}
             </div>
           </fieldset>
-          <fieldset>
+          <fieldset className="hl-fieldset">
             <legend>当前阶段</legend>
-            <div className="choice-row stage-choices">
-              {stages.map((item) => <button aria-pressed={stage === item} key={item} onClick={() => setStage(item)} type="button">{item}</button>)}
+            <div className="hl-chip-row">
+              {stages.map((item) => (
+                <button aria-pressed={stage === item} key={item} onClick={() => setStage(item)} type="button">
+                  {item}
+                </button>
+              ))}
             </div>
           </fieldset>
-          <div aria-live="polite" className="action-list-panel">
-            <div className="action-list-heading"><span>LOCKOFFER 建议行动清单</span><span>{role} · {stage}</span></div>
-            <ul>{recommendations[role][stage].map((action, index) => <li key={action}><span>0{index + 1}</span>{action}</li>)}</ul>
+        </div>
+
+        <div aria-live="polite" className="hl-action-card">
+          <div className="hl-action-card-head">
+            <strong>建议行动清单</strong>
+            <span>{role} · {stage}</span>
+          </div>
+          <ul>
+            {recommendations[role][stage].map((action, index) => (
+              <li key={action}>
+                <span>0{index + 1}</span>
+                <p>{action}</p>
+              </li>
+            ))}
+          </ul>
+          <div className="hl-action-cta">
+            <Link className="button button-primary" href="/register">开始建立我的能力图谱</Link>
           </div>
         </div>
       </section>
 
-      <section className="closing-cta content-width">
-        <CompassMark />
-        <div><p className="eyebrow">MAKE YOUR EFFORT COUNT</p><h2>你的每一次准备，都值得被记住。</h2></div>
-        <Link className="button button-light button-large" href="/register">开始建立我的能力图谱 <span aria-hidden="true">↗</span></Link>
-      </section>
-
-      <footer className="site-footer content-width">
-        <Link aria-label="LockOffer 首页" className="brand-lockup" href="/"><CompassMark /><span>LockOffer</span></Link>
+      <footer className="hl-footer hl-container">
+        <Link aria-label="LockOffer 首页" className="hl-brand" href="/">
+          <HorizonMark />
+          <span>LockOffer</span>
+        </Link>
         <p>让努力留下证据，让成长看得见。</p>
-        <span>© 2026 LockOffer Studio</span>
+        <span>© 2026 LockOffer</span>
       </footer>
     </main>
   );

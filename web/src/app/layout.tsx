@@ -4,6 +4,7 @@ import "@fontsource-variable/jetbrains-mono";
 import "@xyflow/react/dist/style.css";
 import "./globals.css";
 import "./studio-redesign.css";
+import "./horizon-theme.css";
 
 export const metadata: Metadata = {
   title: process.env.NEXT_PUBLIC_APP_NAME?.trim() || "LockOffer",

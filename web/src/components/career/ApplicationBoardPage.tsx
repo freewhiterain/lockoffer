@@ -87,7 +87,13 @@ export default function ApplicationBoardPage() {
   return (
     <div className="career-page board-page">
       <div className="workspace-compact-bar">
-        <button className="button button-secondary" onClick={() => router.push("/jobs")} type="button"><BriefcaseBusiness size={15} />添加岗位</button>
+        <div className="workspace-compact-heading">
+          <h1>投递漏斗</h1>
+          <span>支持跨列拖拽或下拉调整阶段</span>
+        </div>
+        <div className="workspace-compact-actions">
+          <button className="button button-secondary" onClick={() => router.push("/jobs")} type="button"><BriefcaseBusiness size={15} />添加岗位</button>
+        </div>
       </div>
 
       {metrics && <section aria-label="投递漏斗指标" className="board-metrics">

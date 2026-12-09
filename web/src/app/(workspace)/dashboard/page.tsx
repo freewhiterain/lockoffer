@@ -2,14 +2,14 @@
 
 import { AlertCircle, ArrowUpRight, CalendarClock, ChevronRight, CircleHelp, GraduationCap, TrendingUp } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import React, { useEffect, useState } from "react";
 
 import { KnowledgeCompass } from "@/components/graph/KnowledgeCompass";
 import { NodeInspectorDrawer } from "@/components/graph/NodeInspectorDrawer";
 import { ApiError, apiRequest } from "@/lib/api";
-import type { DashboardOverview, KnowledgeGraph, KnowledgeNodeDetail } from "@/lib/dashboard";
 import { clearAuthSession, loadAuthSession } from "@/lib/auth";
-import { useRouter } from "next/navigation";
+import type { DashboardOverview, KnowledgeGraph, KnowledgeNodeDetail } from "@/lib/dashboard";
 
 const quickCardOrder = ["schedule", "interviews", "resumes", "board", "library"];
 const quickCardIcons: Record<string, typeof CalendarClock> = {
@@ -91,76 +91,103 @@ export default function DashboardPage() {
   const openGapCount = graph.summary.at_risk + graph.summary.gap;
 
   return (
-    <div className="dashboard-page">
+    <div className="deck-page">
       {error && <div className="dashboard-inline-error" role="alert"><AlertCircle size={15} />{error}</div>}
-      <section aria-labelledby="dashboard-title" className="dashboard-story-card">
-        <div className="dashboard-story-copy">
-          <p className="workspace-eyebrow">你的准备，正在变成实力</p>
-          <h1 id="dashboard-title">{overview.headline.title}</h1>
-          <p className="dashboard-story-subtitle">{overview.headline.subtitle}</p>
-          <div className="dashboard-story-actions">
-            <Link className="button button-primary" href={overview.headline.primary_cta.href}>
-              {overview.headline.primary_cta.label}<ArrowUpRight size={15} />
-            </Link>
-            <Link className="dashboard-secondary-link" href={overview.headline.secondary_cta.href}>
-              {overview.headline.secondary_cta.label}<ChevronRight size={15} />
-            </Link>
-          </div>
-        </div>
-        <div aria-label="近期准备指标" className="dashboard-kpis">
-          <div className="dashboard-kpi"><span>已熟练</span><strong>{graph.summary.mastered}</strong><small>个能力节点</small></div>
-          <div className="dashboard-kpi kpi-warning"><span>需要加强</span><strong>{openGapCount}</strong><small>个高频考点</small></div>
-          <div className="dashboard-kpi kpi-score"><span>最近练习</span><strong>{latestScore}</strong><small>分</small></div>
-        </div>
-      </section>
 
-      <div className="dashboard-main-grid">
-        <section aria-labelledby="timeline-title" className="dashboard-panel timeline-panel">
-          <div className="dashboard-panel-heading">
-            <div><p className="workspace-eyebrow">RECENT ACTIVITY</p><h2 id="timeline-title">最近进展</h2></div>
-            <Link aria-label="查看全部进展" href="/interviews"><ArrowUpRight size={15} /></Link>
-          </div>
-          {overview.timeline.length ? (
-            <ol className="activity-timeline">
-              {overview.timeline.map((item) => (
-                <li className={`timeline-item kind-${item.kind}`} key={item.id}>
-                  <span aria-hidden="true" className="timeline-marker" />
-                  <time>{formatTimelineDate(item.occurred_at)}</time>
-                  <Link href={item.href}><strong>{item.title}</strong><span>{item.detail}</span></Link>
-                </li>
-              ))}
-            </ol>
-          ) : (
-            <div className="timeline-empty"><span>◇</span><strong>你的第一条进展还在路上</strong><p>完成一次练习后，这里会留下复盘记录。</p><Link href="/interviews">开始模拟面试 <ArrowUpRight size={13} /></Link></div>
-          )}
-          <div className="timeline-open-issues"><span className="issue-count-icon"><CircleHelp size={14} /></span><span>仍有 <strong>{overview.open_issues_count}</strong> 条待处理提示</span><Link href="/dashboard">查看</Link></div>
-        </section>
+      <div className="deck-split-grid">
+        {/* Left Primary Stage (68%): Focus Action Strip + Wide 3-Column Knowledge Compass */}
+        <div className="deck-primary-stage">
+          <section aria-labelledby="dashboard-title" className="deck-focus-banner">
+            <div className="deck-focus-copy">
+              <h1 id="dashboard-title">{overview.headline.title}</h1>
+              <p className="deck-focus-sub">{overview.headline.subtitle}</p>
+              <div className="deck-focus-actions">
+                <Link className="button button-primary" href={overview.headline.primary_cta.href}>
+                  {overview.headline.primary_cta.label}<ArrowUpRight size={15} />
+                </Link>
+                <Link className="deck-secondary-link" href={overview.headline.secondary_cta.href}>
+                  {overview.headline.secondary_cta.label}<ChevronRight size={14} />
+                </Link>
+              </div>
+            </div>
+            <div aria-label="近期准备指标" className="deck-metrics-strip">
+              <div className="deck-metric-cell">
+                <span>已熟练</span>
+                <strong className="is-mastered">{graph.summary.mastered}</strong>
+              </div>
+              <div className="deck-metric-cell">
+                <span>待补强</span>
+                <strong className="is-warning">{openGapCount}</strong>
+              </div>
+              <div className="deck-metric-cell">
+                <span>最近得分</span>
+                <strong>{latestScore}</strong>
+              </div>
+            </div>
+          </section>
 
-        <section className="dashboard-panel graph-panel">
-          <KnowledgeCompass graph={graph} onNodeSelect={openNode} />
-          {busyNode && <span className="graph-detail-loading" role="status">正在载入证据…</span>}
-        </section>
+          <section className="deck-compass-stage">
+            <KnowledgeCompass graph={graph} onNodeSelect={openNode} />
+            {busyNode && <span className="graph-detail-loading" role="status">正在载入证据…</span>}
+          </section>
+        </div>
+
+        {/* Right Inspector Rail (32%): Recent Activity Feed + Compact Quick-Launch Dock */}
+        <aside className="deck-right-rail">
+          <section aria-labelledby="timeline-title" className="deck-rail-card deck-timeline-card">
+            <div className="deck-rail-head">
+              <h2 id="timeline-title">最近进展</h2>
+              <Link aria-label="查看全部进展" href="/interviews">全部记录 <ArrowUpRight size={13} /></Link>
+            </div>
+            {overview.timeline.length ? (
+              <ol className="activity-timeline">
+                {overview.timeline.map((item) => (
+                  <li className={`timeline-item kind-${item.kind}`} key={item.id}>
+                    <span aria-hidden="true" className="timeline-marker" />
+                    <time>{formatTimelineDate(item.occurred_at)}</time>
+                    <Link href={item.href}><strong>{item.title}</strong><span>{item.detail}</span></Link>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <div className="timeline-empty">
+                <strong>你的第一条进展还在路上</strong>
+                <p>完成一次练习后，这里会留下复盘记录。</p>
+                <Link href="/interviews">开始模拟面试 <ArrowUpRight size={13} /></Link>
+              </div>
+            )}
+            <div className="timeline-open-issues">
+              <span className="issue-count-icon"><CircleHelp size={14} /></span>
+              <span>仍有 <strong>{overview.open_issues_count}</strong> 条待处理提示</span>
+              <Link href="/settings">去处理</Link>
+            </div>
+          </section>
+
+          <section aria-label="快捷工作台入口" className="deck-rail-card deck-dock-card">
+            <div className="deck-rail-head">
+              <h2>快捷入口</h2>
+            </div>
+            <div className="deck-dock-list">
+              {quickCardOrder.map((key) => {
+                const card = overview.quick_cards[key];
+                if (!card) return null;
+                const Icon = quickCardIcons[key] ?? CircleHelp;
+                return (
+                  <Link className="deck-dock-row" href={card.href} key={key}>
+                    <span className="deck-dock-icon"><Icon size={15} strokeWidth={1.85} /></span>
+                    <span className="deck-dock-copy">
+                      <strong>{card.label}</strong>
+                      <small>{card.summary}</small>
+                    </span>
+                    <ArrowUpRight aria-hidden="true" className="deck-dock-arrow" size={14} />
+                  </Link>
+                );
+              })}
+            </div>
+          </section>
+        </aside>
       </div>
 
-      <section aria-label="快捷工作台入口" className="quick-entry-section">
-        <div className="quick-entry-heading"><div><p className="workspace-eyebrow">YOUR WORKSPACE</p><h2>准备所需，都在这里</h2></div><span>基于近期记忆的快捷入口</span></div>
-        <div className="quick-entry-grid">
-          {quickCardOrder.map((key, index) => {
-            const card = overview.quick_cards[key];
-            if (!card) return null;
-            const Icon = quickCardIcons[key] ?? CircleHelp;
-            return (
-              <Link className="quick-entry-card" href={card.href} key={key}>
-                <span className="quick-entry-icon"><Icon size={17} strokeWidth={1.8} /></span>
-                <span className="quick-entry-index">0{index + 1}</span>
-                <strong>{card.label}</strong>
-                <span className="quick-entry-summary">{card.summary}</span>
-                <ArrowUpRight aria-hidden="true" className="quick-entry-arrow" size={15} />
-              </Link>
-            );
-          })}
-        </div>
-      </section>
       <NodeInspectorDrawer detail={detail} onClose={() => setDetail(null)} />
     </div>
   );

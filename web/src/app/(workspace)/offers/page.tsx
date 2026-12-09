@@ -387,7 +387,7 @@ export default function OffersPage() {
             </div>
           ) : (
             <div className="studio-empty">
-              <p>还没有录入 Offer。你可以在右侧新增，或点击右上角「载入 2 个示例 Offer」立刻体验。</p>
+              <p>还没有录入 Offer。你可以在右侧新增，或点击右上角「载入示例」立刻体验。</p>
             </div>
           )}
         </section>
@@ -395,7 +395,6 @@ export default function OffersPage() {
         <section className="studio-card">
           <div className="studio-card-head">
             <div>
-              <p className="workspace-eyebrow">ADD OFFER</p>
               <h2>录入新 Offer</h2>
             </div>
           </div>

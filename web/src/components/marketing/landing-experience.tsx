@@ -108,8 +108,8 @@ function CompassMark({ inverse = false }: { inverse?: boolean }) {
     >
       <defs>
         <linearGradient id="lo-brand-grad" x1="4" y1="4" x2="36" y2="36" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#0F172A" />
-          <stop offset="100%" stopColor="#4F46E5" />
+          <stop offset="0%" stopColor="#18181B" />
+          <stop offset="100%" stopColor="#0F766E" />
         </linearGradient>
       </defs>
       <rect x="2" y="2" width="36" height="36" rx="11" fill={inverse ? "rgba(255,255,255,0.12)" : "url(#lo-brand-grad)"} />

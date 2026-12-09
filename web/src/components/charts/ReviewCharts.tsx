@@ -7,12 +7,12 @@ import type { ECharts, EChartsOption } from "echarts";
 import type { AudioReviewReport } from "@/lib/reviews";
 
 const COLORS = {
-  pine: "#4F46E5",
-  jade: "#059669",
-  amber: "#D97706",
-  muted: "#64748B",
-  border: "#E2E8F0",
-  grid: "#F1F5F9",
+  pine: "#18181B",
+  jade: "#0F766E",
+  amber: "#B45309",
+  muted: "#6B7280",
+  border: "#E5E7EB",
+  grid: "#F3F4F6",
 };
 
 function useEChart(option: EChartsOption) {

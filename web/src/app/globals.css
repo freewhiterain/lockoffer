@@ -4,42 +4,42 @@
 @import "./review.css";
 
 :root {
-  /* Canvas and surfaces — Stripe / Linear Light */
-  --bg-canvas: #F8FAFC;
+  /* Canvas and surfaces — Calm Neutral Studio */
+  --bg-canvas: #F7F8FA;
   --bg-surface: #FFFFFF;
-  --bg-subtle: #F1F5F9;
-  --bg-elevated: rgba(255, 255, 255, 0.88);
+  --bg-subtle: #F3F4F6;
+  --bg-elevated: rgba(255, 255, 255, 0.92);
 
   /* Text hierarchy */
-  --text-primary: #0F172A;
-  --text-secondary: #475569;
-  --text-muted: #64748B;
+  --text-primary: #111827;
+  --text-secondary: #4B5563;
+  --text-muted: #6B7280;
 
   /* Borders and dividers */
-  --border-subtle: #E2E8F0;
-  --border-strong: #CBD5E1;
+  --border-subtle: #E5E7EB;
+  --border-strong: #D1D5DB;
 
-  /* LockOffer brand — Obsidian ink + Indigo/Emerald accents */
-  --brand-primary: #0F172A;
-  --brand-primary-hover: #1E293B;
-  --brand-accent: #4F46E5;
-  --brand-accent-hover: #4338CA;
-  --brand-soft: #EEF2FF;
-  --brand-ring: rgba(79, 70, 229, 0.16);
+  /* Brand — Rich Charcoal + Single Deep Teal accent */
+  --brand-primary: #18181B;
+  --brand-primary-hover: #27272A;
+  --brand-accent: #0F766E;
+  --brand-accent-hover: #115E59;
+  --brand-soft: #F0FDFA;
+  --brand-ring: rgba(15, 118, 110, 0.16);
 
-  /* Semantic status colors */
-  --status-mastered: #059669;
+  /* Semantic status colors (restrained, low-glare) */
+  --status-mastered: #047857;
   --status-mastered-bg: #ECFDF5;
-  --status-warning: #D97706;
+  --status-warning: #B45309;
   --status-warning-bg: #FFFBEB;
-  --status-danger: #E11D48;
+  --status-danger: #BE123C;
   --status-danger-bg: #FFF1F2;
-  --status-neutral: #64748B;
-  --status-neutral-bg: #F1F5F9;
+  --status-neutral: #6B7280;
+  --status-neutral-bg: #F3F4F6;
 
-  /* Multi-layered precision shadows and radii */
-  --shadow-card: 0 0 0 1px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -10px rgba(15, 23, 42, 0.06);
-  --shadow-float: 0 0 0 1px rgba(15, 23, 42, 0.06), 0 12px 32px -8px rgba(15, 23, 42, 0.12), 0 4px 10px -4px rgba(15, 23, 42, 0.06);
+  /* Restrained shadows and radii */
+  --shadow-card: 0 1px 2px rgba(17, 24, 39, 0.04);
+  --shadow-float: 0 12px 32px -8px rgba(17, 24, 39, 0.12), 0 2px 6px rgba(17, 24, 39, 0.04);
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 14px;
@@ -76,7 +76,7 @@
   --radius-panel: var(--radius-xl);
   --font-sans: "Inter Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --font-display: "Inter Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
-  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-mono: "JetBrains Mono Variable", "Inter Variable", "PingFang SC", "Microsoft YaHei", ui-monospace, monospace;
 }
 
 * {

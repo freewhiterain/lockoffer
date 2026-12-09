@@ -11,16 +11,18 @@ import {
   type NodeProps,
 } from "@xyflow/react";
 import dagre from "dagre";
-import React, { useMemo, useState } from "react";
+import { ChevronRight, Maximize2, Minimize2, Network, LayoutGrid } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
 
 import type { KnowledgeGraph, KnowledgeGraphEdge, KnowledgeGraphNode } from "@/lib/dashboard";
 
 type KnowledgeNodeData = KnowledgeGraphNode["data"];
 type KnowledgeFlowNode = Node<KnowledgeNodeData, "knowledge">;
 type GraphView = "tree" | "connections";
+type MatrixFilter = "all" | "weak" | "strong";
 
-const NODE_WIDTH = 190;
-const NODE_HEIGHT = 82;
+const NODE_WIDTH = 196;
+const NODE_HEIGHT = 86;
 
 const statusLabels: Record<KnowledgeNodeData["status"], string> = {
   mastered: "熟练",
@@ -54,7 +56,7 @@ function makeDagreGraph(
 ) {
   const graph = new dagre.graphlib.Graph();
   graph.setDefaultEdgeLabel(() => ({}));
-  graph.setGraph({ rankdir, nodesep: 28, ranksep: 58, marginx: 20, marginy: 24 });
+  graph.setGraph({ rankdir, nodesep: 34, ranksep: 64, marginx: 16, marginy: 16 });
   for (const node of nodes) graph.setNode(node.id, { width: NODE_WIDTH, height: NODE_HEIGHT });
   for (const edge of edges) {
     if (graph.hasNode(edge.source) && graph.hasNode(edge.target)) {
@@ -65,83 +67,10 @@ function makeDagreGraph(
   return graph;
 }
 
-function layoutTreeNodes(
-  nodes: KnowledgeGraphNode[],
-  edges: KnowledgeGraphEdge[],
-): KnowledgeFlowNode[] {
-  const groups = [...new Set(nodes.map((node) => node.data.domain_group))].sort((a, b) =>
-    a.localeCompare(b, "zh-CN"),
-  );
-  const cols = Math.min(4, Math.max(2, Math.ceil(Math.sqrt(groups.length))));
-  const colWidth = NODE_WIDTH + 34;
-  const rowGap = 32;
-
-  const groupLayouts = groups.map((group) => {
-    const groupNodes = nodes.filter((node) => node.data.domain_group === group);
-    const groupKeys = new Set(groupNodes.map((node) => node.id));
-    const graph = makeDagreGraph(
-      groupNodes,
-      edges.filter((edge) => groupKeys.has(edge.source) && groupKeys.has(edge.target)),
-      "TB",
-    );
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    const localNodes = groupNodes.map((node) => {
-      const center = graph.node(node.id) as { x: number; y: number };
-      const x = center.x - NODE_WIDTH / 2;
-      const y = center.y - NODE_HEIGHT / 2;
-      minX = Math.min(minX, x);
-      minY = Math.min(minY, y);
-      maxY = Math.max(maxY, y + NODE_HEIGHT);
-      return { node, x, y };
-    });
-    return {
-      height: Math.max(NODE_HEIGHT, maxY - minY),
-      localNodes: localNodes.map((item) => ({
-        node: item.node,
-        x: item.x - minX,
-        y: item.y - minY,
-      })),
-    };
-  });
-
-  const rowHeights: number[] = [];
-  groupLayouts.forEach((layout, idx) => {
-    const row = Math.floor(idx / cols);
-    rowHeights[row] = Math.max(rowHeights[row] ?? 0, layout.height);
-  });
-
-  const rowOffsets: number[] = [];
-  let accY = 0;
-  for (let r = 0; r < rowHeights.length; r += 1) {
-    rowOffsets[r] = accY;
-    accY += rowHeights[r] + rowGap;
-  }
-
-  const positioned: KnowledgeFlowNode[] = [];
-  groupLayouts.forEach((layout, idx) => {
-    const col = idx % cols;
-    const row = Math.floor(idx / cols);
-    const offsetX = col * colWidth;
-    const offsetY = rowOffsets[row];
-    for (const item of layout.localNodes) {
-      positioned.push({
-        id: item.node.id,
-        type: "knowledge",
-        position: { x: offsetX + item.x, y: offsetY + item.y },
-        data: item.node.data,
-      });
-    }
-  });
-  return positioned;
-}
-
 function layoutConnectionNodes(
   nodes: KnowledgeGraphNode[],
   edges: KnowledgeGraphEdge[],
 ): KnowledgeFlowNode[] {
-  // Partition into connected components so isolated nodes wrap into a balanced grid
   const adjacency = new Map<string, Set<string>>();
   for (const node of nodes) adjacency.set(node.id, new Set());
   for (const edge of edges) {
@@ -171,9 +100,9 @@ function layoutConnectionNodes(
   }
   components.sort((a, b) => b.length - a.length);
 
-  const cols = Math.min(4, Math.max(2, Math.ceil(Math.sqrt(components.length))));
-  const gapX = 36;
-  const gapY = 34;
+  const cols = Math.min(3, Math.max(2, Math.ceil(Math.sqrt(components.length))));
+  const gapX = 44;
+  const gapY = 38;
 
   const compLayouts = components.map((compNodes) => {
     const keys = new Set(compNodes.map((n) => n.id));
@@ -252,13 +181,23 @@ export interface KnowledgeCompassProps {
 
 function KnowledgeCompassCanvas({ graph, onNodeSelect }: KnowledgeCompassProps) {
   const [view, setView] = useState<GraphView>("tree");
-  const nodes = useMemo(
-    () =>
-      view === "tree"
-        ? layoutTreeNodes(graph.nodes, graph.edges)
-        : layoutConnectionNodes(graph.nodes, graph.edges),
-    [graph.edges, graph.nodes, view],
+  const [filter, setFilter] = useState<MatrixFilter>("all");
+  const [fullscreen, setFullscreen] = useState(false);
+
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setFullscreen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [fullscreen]);
+
+  const connectionNodes = useMemo(
+    () => layoutConnectionNodes(graph.nodes, graph.edges),
+    [graph.edges, graph.nodes],
   );
+
   const edges: Edge[] = useMemo(
     () =>
       graph.edges.map((edge) => ({
@@ -266,11 +205,28 @@ function KnowledgeCompassCanvas({ graph, onNodeSelect }: KnowledgeCompassProps) 
         source: edge.source,
         target: edge.target,
         type: "smoothstep",
-        markerEnd: { type: MarkerType.ArrowClosed },
-        style: { stroke: "#CBD5E1", strokeWidth: 1.4 },
+        animated: false,
+        markerEnd: { type: MarkerType.ArrowClosed, color: "#9CA3AF" },
+        style: { stroke: "#9CA3AF", strokeWidth: 1.5 },
       })),
     [graph.edges],
   );
+
+  const groupedDomains = useMemo(() => {
+    const filtered = graph.nodes.filter((node) => {
+      if (filter === "weak") return node.data.status === "gap" || node.data.status === "at_risk";
+      if (filter === "strong") return node.data.status === "mastered" || node.data.status === "proficient";
+      return true;
+    });
+    const map = new Map<string, KnowledgeGraphNode[]>();
+    for (const node of filtered) {
+      const group = node.data.domain_group || "综合能力";
+      const list = map.get(group) ?? [];
+      list.push(node);
+      map.set(group, list);
+    }
+    return [...map.entries()].sort(([a], [b]) => a.localeCompare(b, "zh-CN"));
+  }, [filter, graph.nodes]);
 
   if (graph.nodes.length === 0) {
     return (
@@ -282,63 +238,175 @@ function KnowledgeCompassCanvas({ graph, onNodeSelect }: KnowledgeCompassProps) 
     );
   }
 
+  const masteredOrProficientCount = graph.nodes.filter(
+    (n) => n.data.status === "mastered" || n.data.status === "proficient",
+  ).length;
+
+  const renderGraphCanvas = (isExpanded: boolean) => (
+    <ReactFlowProvider>
+      <div className={isExpanded ? "knowledge-flow-canvas is-fullscreen" : "knowledge-flow-canvas"}>
+        <ReactFlow
+          key={isExpanded ? "graph-full" : "graph-inline"}
+          attributionPosition="bottom-left"
+          edges={edges}
+          fitView
+          fitViewOptions={{ padding: 0.14, maxZoom: 1.05 }}
+          maxZoom={1.6}
+          minZoom={0.25}
+          nodes={connectionNodes}
+          nodeTypes={nodeTypes}
+          nodesConnectable={false}
+          nodesDraggable={false}
+          onNodeClick={(_event, node) => {
+            setFullscreen(false);
+            onNodeSelect(node.data.topic_key);
+          }}
+          proOptions={{ hideAttribution: true }}
+        >
+          <Background color="#D1D5DB" gap={22} size={1} />
+          <Controls showFitView={false} showInteractive={false} />
+        </ReactFlow>
+      </div>
+    </ReactFlowProvider>
+  );
+
   return (
     <section aria-label="能力罗盘" className="knowledge-compass">
       <div className="compass-toolbar">
         <div className="compass-title-block">
-          <p className="workspace-eyebrow">KNOWLEDGE COMPASS</p>
-          <h2>能力罗盘</h2>
+          <p className="workspace-eyebrow">能力罗盘</p>
+          <h2>考点掌握分布与关联</h2>
         </div>
-        <div aria-label="能力图谱视图" className="graph-view-tabs" role="tablist">
-          <button
-            aria-selected={view === "tree"}
-            onClick={() => setView("tree")}
-            role="tab"
-            type="button"
-          >
-            分层能力树
-          </button>
-          <button
-            aria-selected={view === "connections"}
-            onClick={() => setView("connections")}
-            role="tab"
-            type="button"
-          >
-            跨经历关联图
-          </button>
-        </div>
-      </div>
-      <div className="compass-summary-row">
-        <span>{graph.summary.total} 个能力节点</span>
-        <span className="legend-item status-mastered"><i />熟练/掌握 {graph.nodes.filter((n) => n.data.status === "mastered" || n.data.status === "proficient").length}</span>
-        <span className="legend-item status-warning"><i />待加强 {graph.summary.at_risk}</span>
-        <span className="legend-item status-danger"><i />缺口 {graph.summary.gap}</span>
-        <span className="legend-item status-neutral"><i />待评估 {graph.summary.unassessed}</span>
-      </div>
-      <div className="graph-scroll-region">
-        <ReactFlowProvider>
-          <div className="knowledge-flow-canvas" style={{ width: "100%" }}>
-            <ReactFlow
-              key={view}
-              attributionPosition="bottom-left"
-              edges={edges}
-              fitView
-              fitViewOptions={{ padding: 0.12, maxZoom: 1.05 }}
-              maxZoom={1.5}
-              minZoom={0.2}
-              nodes={nodes}
-              nodeTypes={nodeTypes}
-              nodesConnectable={false}
-              nodesDraggable={false}
-              onNodeClick={(_event, node) => onNodeSelect(node.data.topic_key)}
-              proOptions={{ hideAttribution: true }}
+        <div className="compass-toolbar-right">
+          <div aria-label="能力图谱视图" className="graph-view-tabs" role="tablist">
+            <button
+              aria-selected={view === "tree"}
+              onClick={() => setView("tree")}
+              role="tab"
+              type="button"
             >
-              <Background color="#CBD5E1" gap={22} size={1.1} />
-              <Controls showInteractive={false} />
-            </ReactFlow>
+              <LayoutGrid size={13} />
+              分层能力树
+            </button>
+            <button
+              aria-selected={view === "connections"}
+              onClick={() => setView("connections")}
+              role="tab"
+              type="button"
+            >
+              <Network size={13} />
+              跨经历关联图
+            </button>
           </div>
-        </ReactFlowProvider>
+          {view === "connections" && (
+            <button
+              aria-label="全屏查看关联图谱"
+              className="compass-expand-button"
+              onClick={() => setFullscreen(true)}
+              type="button"
+            >
+              <Maximize2 size={13} />
+              全屏查看
+            </button>
+          )}
+        </div>
       </div>
+
+      <div className="compass-meta-bar">
+        <div className="compass-summary-row">
+          <span>共 {graph.summary.total} 个考点</span>
+          <span className="legend-item status-mastered"><i />熟练/掌握 {masteredOrProficientCount}</span>
+          <span className="legend-item status-warning"><i />待加强 {graph.summary.at_risk}</span>
+          <span className="legend-item status-danger"><i />缺口 {graph.summary.gap}</span>
+          <span className="legend-item status-neutral"><i />待评估 {graph.summary.unassessed}</span>
+        </div>
+
+        {view === "tree" ? (
+          <div className="compass-filter-pills" role="group" aria-label="按掌握状态筛选">
+            <button aria-pressed={filter === "all"} onClick={() => setFilter("all")} type="button">全部</button>
+            <button aria-pressed={filter === "weak"} onClick={() => setFilter("weak")} type="button">需补强</button>
+            <button aria-pressed={filter === "strong"} onClick={() => setFilter("strong")} type="button">已熟练</button>
+          </div>
+        ) : (
+          <span className="compass-mode-hint">连线表示考点间的关联与前置依赖，点击任意节点查看证据</span>
+        )}
+      </div>
+
+      {view === "tree" ? (
+        <div className="compass-matrix-scroll">
+          {groupedDomains.length ? (
+            <div className="compass-domain-grid">
+              {groupedDomains.map(([domain, items]) => (
+                <div className="compass-domain-group" key={domain}>
+                  <div className="compass-domain-header">
+                    <span>{domain}</span>
+                    <small>{items.length}</small>
+                  </div>
+                  <div className="compass-domain-items">
+                    {items.map((node) => {
+                      const d = node.data;
+                      return (
+                        <button
+                          className={`compass-skill-row state-${d.status}`}
+                          key={node.id}
+                          onClick={() => onNodeSelect(d.topic_key)}
+                          type="button"
+                        >
+                          <div className="compass-skill-top">
+                            <strong>{d.label}</strong>
+                            <span className={`compass-status-pill state-${d.status}`}>
+                              {statusLabels[d.status]}
+                            </span>
+                          </div>
+                          <div className="compass-skill-bottom">
+                            <div className="compass-skill-bar">
+                              <span style={{ width: `${Math.max(4, Math.min(100, d.score))}%` }} />
+                            </div>
+                            <span className="compass-skill-score">{d.score} 分</span>
+                            <ChevronRight size={13} className="compass-skill-chevron" />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="compass-filter-empty">当前筛选条件下暂无考点。</p>
+          )}
+        </div>
+      ) : (
+        <div className="graph-scroll-region">{renderGraphCanvas(false)}</div>
+      )}
+
+      {fullscreen && (
+        <div
+          aria-label="能力关联图谱全屏视图"
+          aria-modal="true"
+          className="compass-fullscreen-backdrop"
+          onClick={() => setFullscreen(false)}
+          role="dialog"
+        >
+          <div className="compass-fullscreen-dialog" onClick={(event) => event.stopPropagation()}>
+            <header className="compass-fullscreen-header">
+              <div>
+                <strong>跨经历能力关联图谱</strong>
+                <span>共 {graph.summary.total} 个能力节点 · {graph.edges.length} 条关联边 · 点击节点查看原始证据</span>
+              </div>
+              <button
+                aria-label="退出全屏"
+                className="button button-secondary"
+                onClick={() => setFullscreen(false)}
+                type="button"
+              >
+                <Minimize2 size={14} /> 退出全屏
+              </button>
+            </header>
+            <div className="compass-fullscreen-body">{renderGraphCanvas(true)}</div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

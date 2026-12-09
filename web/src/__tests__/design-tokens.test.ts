@@ -6,31 +6,30 @@ const cssPath = resolve(process.cwd(), "src/app/globals.css");
 const css = existsSync(cssPath) ? readFileSync(cssPath, "utf8") : "";
 
 const exactTokens = {
-  "--bg-canvas": "#F8FAFC",
+  "--bg-canvas": "#F7F8FA",
   "--bg-surface": "#FFFFFF",
-  "--bg-subtle": "#F1F5F9",
-  "--bg-elevated": "rgba(255, 255, 255, 0.88)",
-  "--text-primary": "#0F172A",
-  "--text-secondary": "#475569",
-  "--text-muted": "#64748B",
-  "--border-subtle": "#E2E8F0",
-  "--border-strong": "#CBD5E1",
-  "--brand-primary": "#0F172A",
-  "--brand-primary-hover": "#1E293B",
-  "--brand-soft": "#EEF2FF",
-  "--brand-ring": "rgba(79, 70, 229, 0.16)",
-  "--status-mastered": "#059669",
+  "--bg-subtle": "#F3F4F6",
+  "--bg-elevated": "rgba(255, 255, 255, 0.92)",
+  "--text-primary": "#111827",
+  "--text-secondary": "#4B5563",
+  "--text-muted": "#6B7280",
+  "--border-subtle": "#E5E7EB",
+  "--border-strong": "#D1D5DB",
+  "--brand-primary": "#18181B",
+  "--brand-primary-hover": "#27272A",
+  "--brand-soft": "#F0FDFA",
+  "--brand-ring": "rgba(15, 118, 110, 0.16)",
+  "--status-mastered": "#047857",
   "--status-mastered-bg": "#ECFDF5",
-  "--status-warning": "#D97706",
+  "--status-warning": "#B45309",
   "--status-warning-bg": "#FFFBEB",
-  "--status-danger": "#E11D48",
+  "--status-danger": "#BE123C",
   "--status-danger-bg": "#FFF1F2",
-  "--status-neutral": "#64748B",
-  "--status-neutral-bg": "#F1F5F9",
-  "--shadow-card":
-    "0 0 0 1px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -10px rgba(15, 23, 42, 0.06)",
+  "--status-neutral": "#6B7280",
+  "--status-neutral-bg": "#F3F4F6",
+  "--shadow-card": "0 1px 2px rgba(17, 24, 39, 0.04)",
   "--shadow-float":
-    "0 0 0 1px rgba(15, 23, 42, 0.06), 0 12px 32px -8px rgba(15, 23, 42, 0.12), 0 4px 10px -4px rgba(15, 23, 42, 0.06)",
+    "0 12px 32px -8px rgba(17, 24, 39, 0.12), 0 2px 6px rgba(17, 24, 39, 0.04)",
   "--radius-sm": "6px",
   "--radius-md": "10px",
   "--radius-lg": "14px",
@@ -100,7 +99,7 @@ describe("LockOffer design tokens", () => {
       '"Inter Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif',
     );
     expect(theme["--font-mono"]).toBe(
-      '"JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace',
+      '"JetBrains Mono Variable", "Inter Variable", "PingFang SC", "Microsoft YaHei", ui-monospace, monospace',
     );
   });
 

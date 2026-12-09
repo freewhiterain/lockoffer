@@ -3900,6 +3900,505 @@ h1, h2, h3, h4 {
   }
 }
 
+/* --------------------------------------------------------------------------
+   10. Single-Screen Viewport Density (Desktop >= 1024px)
+       Minimizes outer page scrolling across all workspace & auth screens.
+   -------------------------------------------------------------------------- */
+@media (min-width: 1024px) {
+  /* Slimmer shell chrome to maximize vertical workspace */
+  .workspace-brand-row,
+  .workspace-topbar {
+    min-height: 48px;
+  }
+
+  .workspace-content {
+    padding: 14px 24px 18px;
+  }
+
+  .workspace-compact-bar {
+    margin-bottom: 10px;
+  }
+
+  /* Auth pages locked to 100vh with zero outer scroll */
+  .auth-page {
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  .auth-form-panel {
+    display: flex;
+    align-items: center;
+    padding: 16px 44px;
+    overflow-y: auto;
+  }
+
+  .auth-heading-block {
+    margin-top: 16px;
+  }
+
+  .auth-form {
+    margin-top: 14px;
+    gap: 12px;
+  }
+
+  .poster-centerpiece {
+    width: 210px;
+    margin-top: 12px;
+    margin-bottom: 12px;
+  }
+
+  /* Dashboard: Story + Split Grid + 5 Quick Cards all fit in 1 screen */
+  .dashboard-page {
+    gap: 12px;
+  }
+
+  .dashboard-story-card {
+    min-height: 0;
+    padding: 14px 20px;
+    gap: 16px;
+  }
+
+  .dashboard-story-copy h1 {
+    margin: 0 0 4px;
+    font-size: 20px;
+  }
+
+  .dashboard-story-subtitle {
+    margin: 0;
+    font-size: 13px;
+  }
+
+  .dashboard-story-actions {
+    margin-top: 10px;
+  }
+
+  .dashboard-story-actions .button {
+    min-height: 34px;
+    padding: 0 13px;
+    font-size: 13px;
+  }
+
+  .dashboard-kpi {
+    padding: 10px 14px;
+  }
+
+  .dashboard-kpi strong {
+    font-size: 22px;
+  }
+
+  .dashboard-main-grid {
+    gap: 12px;
+    align-items: stretch;
+  }
+
+  .timeline-panel {
+    display: flex;
+    flex-direction: column;
+    height: calc(100vh - 300px);
+    min-height: 310px;
+    max-height: 430px;
+    padding: 14px 16px;
+  }
+
+  .activity-timeline {
+    flex: 1;
+    overflow-y: auto;
+    padding-right: 4px;
+  }
+
+  .graph-panel {
+    height: calc(100vh - 300px);
+    min-height: 310px;
+    max-height: 430px;
+    padding: 14px 16px;
+    overflow: hidden;
+  }
+
+  .knowledge-compass {
+    height: 100%;
+    min-height: 0;
+    gap: 8px;
+  }
+
+  .compass-meta-bar {
+    padding-bottom: 8px;
+  }
+
+  .compass-matrix-scroll {
+    flex: 1;
+    min-height: 0;
+    max-height: none;
+  }
+
+  .compass-domain-grid {
+    gap: 8px;
+  }
+
+  .compass-domain-group {
+    padding: 9px 10px;
+    gap: 6px;
+  }
+
+  .compass-skill-row {
+    padding: 7px 10px;
+    gap: 5px;
+  }
+
+  .graph-scroll-region,
+  .knowledge-flow-canvas {
+    flex: 1;
+    min-height: 0;
+    height: 100%;
+  }
+
+  .quick-entry-section {
+    gap: 8px;
+  }
+
+  .quick-entry-heading {
+    display: none;
+  }
+
+  .quick-entry-grid {
+    gap: 10px;
+  }
+
+  .quick-entry-card {
+    min-height: 82px;
+    padding: 11px 14px;
+    gap: 4px;
+  }
+
+  .quick-entry-icon {
+    width: 28px;
+    height: 28px;
+  }
+
+  .quick-entry-card > strong {
+    font-size: 13.5px;
+  }
+
+  .quick-entry-summary {
+    font-size: 12px;
+    line-height: 1.4;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Career / Studio shared compact spacing */
+  .career-page,
+  .studio-page,
+  .resume-list-page,
+  .resume-templates-page {
+    gap: 12px;
+  }
+
+  /* Board: KPI bar + full-height scrollable Kanban lanes in 1 screen */
+  .board-metrics {
+    gap: 12px;
+  }
+
+  .board-metric {
+    padding: 10px 16px;
+    gap: 2px;
+  }
+
+  .board-metric strong {
+    font-size: 22px;
+  }
+
+  .application-board-scroll {
+    height: calc(100vh - 216px);
+    min-height: 360px;
+    padding-bottom: 6px;
+  }
+
+  .board-stage-column {
+    min-height: 0;
+    height: 100%;
+    overflow-y: auto;
+  }
+
+  .board-stage-items {
+    min-height: 0;
+  }
+
+  /* Schedule: Entire month fits on 1 screen */
+  .schedule-calendar-toolbar {
+    min-height: 44px;
+    padding: 6px 12px;
+  }
+
+  .schedule-weekdays > div {
+    padding: 6px 4px;
+  }
+
+  .schedule-day-cell {
+    min-height: 78px;
+    padding: 5px;
+    gap: 3px;
+  }
+
+  .schedule-calendar-legend {
+    min-height: 34px;
+    padding: 6px 12px;
+  }
+
+  /* JD Inbox (/jobs): Compact parser + 3-col saved cards */
+  .jd-ingest-card {
+    padding: 14px 18px;
+    gap: 10px;
+  }
+
+  .jd-ingest-form textarea {
+    min-height: 68px;
+    max-height: 92px;
+    padding: 8px 10px;
+  }
+
+  .jd-card-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .jd-opportunity-card {
+    padding: 14px 16px;
+    gap: 8px;
+  }
+
+  /* Library (/library) */
+  .library-layout {
+    gap: 16px;
+  }
+
+  .library-toolbar {
+    min-height: 38px;
+    margin-bottom: 10px;
+  }
+
+  .library-documents {
+    gap: 12px;
+  }
+
+  .library-doc-card {
+    padding: 14px 16px;
+    gap: 8px;
+  }
+
+  /* Chat (/chat): Exact single-viewport lock */
+  .chat-page {
+    height: calc(100vh - 82px);
+    min-height: 480px;
+  }
+
+  .chat-main-header {
+    min-height: 50px;
+    padding: 8px 18px;
+  }
+
+  /* Interviews (/interviews): Setup + Strategy + History in 1 screen */
+  .interview-setup-page {
+    padding-bottom: 12px;
+  }
+
+  .interview-setup-card {
+    padding: 16px 20px;
+  }
+
+  .interview-card-heading {
+    margin-bottom: 14px;
+  }
+
+  .interview-field {
+    margin-bottom: 11px;
+  }
+
+  .interview-field select,
+  .interview-days-control {
+    min-height: 38px;
+  }
+
+  .interview-mode-selector {
+    margin: 2px 0 14px;
+  }
+
+  .interview-mode-selector button {
+    padding: 9px 11px;
+  }
+
+  .interview-primary-button {
+    min-height: 42px;
+  }
+
+  .interview-strategy-column {
+    gap: 10px;
+  }
+
+  .interview-strategy-card {
+    padding: 16px;
+  }
+
+  .interview-strategy-card h2 {
+    margin: 10px 0 4px;
+  }
+
+  .interview-strategy-card p {
+    min-height: 0;
+  }
+
+  .interview-strategy-meter {
+    margin-top: 10px;
+  }
+
+  .interview-history-section {
+    margin-top: 12px;
+    padding: 14px 18px;
+  }
+
+  .interview-history-list {
+    max-height: 175px;
+    overflow-y: auto;
+  }
+
+  .interview-history-item {
+    padding: 8px 4px;
+  }
+
+  /* Audio Reviews (/reviews) */
+  .review-upload-page {
+    padding-bottom: 8px;
+  }
+
+  .review-upload-card,
+  .review-process-card {
+    padding: 18px 20px;
+  }
+
+  .review-dropzone {
+    min-height: 140px;
+    margin-top: 12px;
+    padding: 16px;
+  }
+
+  /* Offers (/offers): Matrix + Add Offer form fit completely in 1 screen */
+  .offers-grid-layout {
+    gap: 14px;
+  }
+
+  .studio-card {
+    padding: 16px 18px;
+    gap: 12px;
+  }
+
+  .offer-weights-bar {
+    padding: 10px 14px;
+    gap: 10px;
+  }
+
+  .offer-cards-grid {
+    gap: 12px;
+  }
+
+  .offer-compare-card {
+    padding: 14px 16px;
+    gap: 10px;
+  }
+
+  .offer-weighted-score strong {
+    font-size: 24px;
+  }
+
+  .offer-comp-strip {
+    padding: 8px 10px;
+  }
+
+  .studio-form {
+    gap: 9px;
+  }
+
+  .studio-field {
+    gap: 4px;
+    font-size: 12.5px;
+  }
+
+  .studio-field input,
+  .studio-field select,
+  .studio-field textarea {
+    min-height: 34px;
+    padding: 5px 10px;
+    font-size: 13px;
+  }
+
+  /* Settings (/settings) */
+  .memory-source-list {
+    max-height: calc(100vh - 230px);
+    overflow-y: auto;
+    padding-right: 4px;
+  }
+
+  /* Resume Studio (/resumes/[id]): 3-pane single-screen IDE */
+  .resume-studio-toolbar {
+    padding: 8px 14px;
+  }
+
+  .resume-studio-layout {
+    height: calc(100vh - 142px);
+    min-height: 500px;
+    align-items: stretch;
+  }
+
+  .resume-edit-column,
+  .resume-preview-column,
+  .resume-assistant-column {
+    position: static;
+    height: 100%;
+    max-height: 100%;
+    overflow-y: auto;
+  }
+
+  .resume-preview-viewport {
+    max-height: none;
+    flex: 1;
+  }
+
+  .resume-preview-paper {
+    height: 520px;
+  }
+
+  .resume-preview-paper .resume-document {
+    transform: translateX(-50%) scale(0.45);
+  }
+
+  /* Templates (/templates): 6 templates in 3x2 fit in 1 screen */
+  .resume-template-card-grid {
+    gap: 12px;
+  }
+
+  .resume-template-card {
+    padding: 10px;
+  }
+
+  .resume-template-thumb {
+    height: 178px;
+  }
+
+  .resume-template-thumb-scale {
+    transform: translateX(-50%) scale(0.16);
+  }
+
+  .resume-template-description {
+    min-height: 0;
+    margin: 3px 0 7px;
+    font-size: 12px;
+  }
+
+  .resume-template-use-button {
+    min-height: 30px;
+    font-size: 12.5px;
+  }
+}
+
 @media (max-width: 960px) {
   .memory-card,
   .compass-domain-grid {

@@ -4399,6 +4399,289 @@ h1, h2, h3, h4 {
   }
 }
 
+/* --------------------------------------------------------------------------
+   11. Round-1 Visual & DOM Bug Fixes Across All 16 Pages
+   -------------------------------------------------------------------------- */
+
+/* /dashboard: Fix timeline marker left half-clipping inside scroll container */
+.activity-timeline {
+  padding-left: 12px !important;
+  padding-right: 4px;
+  margin: 12px 0 10px !important;
+}
+
+.timeline-item {
+  padding-left: 14px;
+}
+
+.timeline-marker {
+  left: -4px;
+}
+
+/* /dashboard: Keep quick-entry summaries clear of bottom-right arrow */
+.quick-entry-summary {
+  padding-right: 22px;
+}
+
+/* /dashboard: Keep ReactFlow zoom controls from overlapping bottom-left node */
+.knowledge-flow-canvas .react-flow__controls {
+  left: auto;
+  right: 10px;
+  bottom: 10px;
+  box-shadow: 0 2px 8px rgba(17, 24, 39, 0.08);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+/* /resumes: Prevent "继续编辑" button from squashing CJK glyphs */
+.resume-list-card-actions {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.resume-list-card-actions .button {
+  flex: 0 0 auto;
+  min-width: max-content;
+  white-space: nowrap;
+  padding: 0 14px;
+  font-size: 13px;
+}
+
+/* /resumes/[id]: Editable title affordance + zero outer scrollbar + unclipped bottom */
+.resume-title-control input {
+  padding: 4px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: #f9fafb;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.resume-title-control input:hover {
+  border-color: var(--border-strong);
+  background: #ffffff;
+}
+
+.resume-title-control input:focus {
+  border-color: #0f766e;
+  background: #ffffff;
+  box-shadow: 0 0 0 3px var(--brand-ring);
+}
+
+.resume-assistant-column {
+  padding-bottom: 24px;
+}
+
+@media (min-width: 1024px) {
+  .resume-studio-layout {
+    height: calc(100vh - 190px);
+    min-height: 440px;
+  }
+
+  .resume-assistant-column {
+    gap: 10px;
+    padding: 12px 14px 16px;
+  }
+
+  /* /board: Zero outer vertical overflow */
+  .application-board-scroll {
+    height: calc(100vh - 236px);
+    min-height: 340px;
+    grid-auto-columns: minmax(210px, 1fr);
+    gap: 12px;
+  }
+
+  /* /interviews: Align width with other pages + no scrollbar for 3 history rows */
+  .interview-setup-page {
+    width: 100%;
+    max-width: 1240px;
+  }
+
+  .interview-setup-grid {
+    align-items: stretch;
+  }
+
+  .interview-history-list {
+    max-height: 230px;
+  }
+
+  /* /settings: Equal card heights & zero 4px overflow on Tab 2 */
+  .settings-two-col {
+    align-items: stretch;
+  }
+
+  .memory-source-list {
+    max-height: calc(100vh - 268px);
+  }
+
+  /* /offers: Equal column heights */
+  .offers-grid-layout {
+    align-items: stretch;
+  }
+
+  /* /reviews: Equal column heights */
+  .review-upload-layout {
+    align-items: stretch;
+  }
+
+  .review-upload-side {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .review-process-card {
+    flex: 1;
+  }
+
+  /* /templates: Larger crisp thumbnails with clear paper border */
+  .resume-template-card {
+    padding: 13px;
+  }
+
+  .resume-template-thumb {
+    height: 204px;
+    background: #eceef2;
+  }
+
+  .resume-template-thumb-scale {
+    transform: translateX(-50%) scale(0.182);
+  }
+
+  .resume-template-thumb-scale .resume-document {
+    border: 1px solid rgba(17, 24, 39, 0.12);
+    box-shadow: 0 6px 18px rgba(17, 24, 39, 0.14);
+  }
+
+  .resume-template-use-button {
+    min-height: 34px;
+    font-size: 13px;
+  }
+}
+
+/* /reviews: Clean clearly-disabled button appearance */
+.review-submit-button:disabled {
+  border-color: #e5e7eb;
+  background: #e5e7eb;
+  color: #9ca3af;
+  opacity: 1;
+}
+
+/* /schedule: Integrated right toolbar + clean ellipsis on month chips + crisp "今" */
+.schedule-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.schedule-event-chip {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.schedule-event-chip b,
+.schedule-event-chip strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.schedule-day-number i {
+  font-size: 11px;
+  font-weight: 600;
+  color: #0f766e;
+}
+
+/* /offers: Wider horizontal gap between dimension bars */
+.offer-dim-bars {
+  gap: 8px 18px;
+}
+
+/* /chat: Restore list bullet markers, remove raw textarea resize grip, widen select */
+.chat-markdown ul {
+  list-style: disc !important;
+}
+
+.chat-markdown ol {
+  list-style: decimal !important;
+}
+
+.chat-composer textarea,
+.jd-ingest-form textarea,
+.resume-ai-panel textarea,
+.studio-field textarea {
+  resize: none !important;
+}
+
+.chat-application-select {
+  min-width: 210px;
+}
+
+.chat-application-select select {
+  max-width: 260px;
+}
+
+/* /settings: Proportional primary buttons instead of full-width slabs */
+.settings-two-col .button-primary {
+  width: fit-content;
+  min-width: 152px;
+}
+
+/* /login: Remove protruding green dots, align footer links, center submit button */
+.poster-steps > div i {
+  display: none;
+}
+
+.auth-submit {
+  justify-content: center;
+  gap: 8px;
+}
+
+.auth-switch-copy,
+.auth-legal-note,
+.auth-back-link {
+  text-align: left;
+}
+
+/* / (Landing): Clean 1-row reliability buttons, aligned memory stack, clean headings */
+.reliability-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.reliability-options button {
+  padding: 6px 4px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.memory-layer {
+  transform: none !important;
+  margin-left: 0 !important;
+}
+
+.stack-connector {
+  left: 36px;
+}
+
+.action-intro h2 {
+  max-width: none;
+}
+
+.action-picker-decoration {
+  display: none;
+}
+
+.pipeline-mini {
+  gap: 6px;
+}
+
+.pipeline-mini > i {
+  padding: 0 2px;
+}
+
 @media (max-width: 960px) {
   .memory-card,
   .compass-domain-grid {

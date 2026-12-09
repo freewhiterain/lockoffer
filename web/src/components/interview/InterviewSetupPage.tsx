@@ -187,7 +187,7 @@ export default function InterviewSetupPage() {
             <div className="interview-strategy-top"><span className="interview-strategy-icon"><Timer size={17} /></span><span>{strategy.mode === "sprint" ? "SPRINT MODE" : "PREP STRATEGY"}</span><span className="interview-strategy-days">{daysUntil ?? "—"}<small>天</small></span></div>
             <h2>{strategy.mode === "sprint" ? "临考冲刺模式已开启" : strategy.mode === "balanced" ? "稳步收敛，优先补足短板" : "探索与巩固并行"}</h2>
             <p>{strategy.mode === "sprint" ? "减少新知识探索，集中练习高优先级缺口与岗位必备考点。" : "根据准备时间平衡长期记忆、岗位要求与基础考点。"}</p>
-            <div className="interview-strategy-meter"><span style={{ width: `${Math.max(10, Math.round((1 - strategy.exploration) * 100))}%` }} /></div>
+            <div className="interview-strategy-meter"><span style={{ width: `${Math.max(8, Math.min(100, Math.round(strategy.exploration * 100)))}%` }} /></div>
             <div className="interview-strategy-legend"><span>重点加权 {strategy.target_weight.toFixed(1)}×</span><strong>探索 {Math.round(strategy.exploration * 100)}%</strong><span>{strategy.mode === "sprint" ? "临考收敛" : "平衡演练"}</span></div>
           </section>
 

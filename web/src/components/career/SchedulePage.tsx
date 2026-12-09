@@ -257,14 +257,13 @@ export default function SchedulePage() {
 
   return (
     <div className="career-page schedule-page">
-      <div className="workspace-compact-bar">
-        <button className="button button-primary schedule-add-button" onClick={() => openCreate()} type="button"><CalendarPlus size={15} />新增日程</button>
-      </div>
-
       <section className="schedule-calendar-panel">
         <header className="schedule-calendar-toolbar">
           <div className="schedule-period-controls"><button aria-label="上一个时间段" onClick={() => updatePeriod(-1)} type="button"><ChevronLeft size={16} /></button><button aria-label="回到今天" className="schedule-today-button" onClick={() => setAnchorDate(new Date())} type="button">今天</button><button aria-label="下一个时间段" onClick={() => updatePeriod(1)} type="button"><ChevronRight size={16} /></button><h2>{titleText}</h2></div>
-          <div aria-label="日历视图" className="schedule-view-switch" role="group"><button aria-pressed={view === "month"} className={view === "month" ? "is-active" : ""} onClick={() => setView("month")} type="button">月视图</button><button aria-pressed={view === "week"} className={view === "week" ? "is-active" : ""} onClick={() => setView("week")} type="button">周视图</button></div>
+          <div className="schedule-toolbar-right">
+            <div aria-label="日历视图" className="schedule-view-switch" role="group"><button aria-pressed={view === "month"} className={view === "month" ? "is-active" : ""} onClick={() => setView("month")} type="button">月视图</button><button aria-pressed={view === "week"} className={view === "week" ? "is-active" : ""} onClick={() => setView("week")} type="button">周视图</button></div>
+            <button className="button button-primary schedule-add-button" onClick={() => openCreate()} type="button"><CalendarPlus size={15} />新增日程</button>
+          </div>
         </header>
         <div aria-label={view === "month" ? "月视图日历" : "周视图日历"} className={`schedule-grid ${view === "week" ? "is-week-view" : "is-month-view"}`} role="grid">
           <div className="schedule-weekdays" role="row">{WEEKDAYS.map((weekday) => <div key={weekday} role="columnheader">周{weekday}</div>)}</div>
@@ -282,7 +281,7 @@ export default function SchedulePage() {
           {loading && <div className="schedule-loading" role="status"><LoaderCircle className="career-spinner" size={15} />同步日程…</div>}
           {!loading && events.length === 0 && <p className="schedule-empty-note">这个时间段还没有安排，点击日期或「新增日程」开始规划。</p>}
         </div>
-        <footer className="schedule-calendar-legend"><span><i className="event-type-written" />笔试 / 测评</span><span><i className="event-type-interview" />面试</span><span><i className="event-type-result" />结果节点</span><button onClick={() => setAnchorDate(new Date())} type="button"><CalendarDays size={13} />回到今天</button></footer>
+        <footer className="schedule-calendar-legend"><span><i className="event-type-written" />笔试 / 测评</span><span><i className="event-type-interview" />面试</span><span><i className="event-type-result" />结果节点</span></footer>
       </section>
 
       {error && <p className="career-error" role="alert">{error}</p>}
@@ -323,5 +322,5 @@ export default function SchedulePage() {
 }
 
 function ScheduleEventChip({ event, onClick }: { event: ScheduleEvent; onClick: () => void }) {
-  return <button className={`schedule-event-chip ${event.event_type}`} onClick={onClick} title={event.title} type="button"><span>{formatTime(event.start_at)}</span>{event.title}</button>;
+  return <button className={`schedule-event-chip ${event.event_type}`} onClick={onClick} title={event.title} type="button"><span>{formatTime(event.start_at)}</span><b style={{ fontWeight: 500 }}>{event.title}</b></button>;
 }

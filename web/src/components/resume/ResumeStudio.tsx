@@ -122,7 +122,7 @@ export function ResumeStudio({ resume, revisions, onSave, onRestore, onExport, o
   useEffect(() => {
     const paper = document.getElementById("resume-paper");
     if (!paper) return;
-    const updatePages = () => setPages(Math.max(1, Math.ceil(paper.scrollHeight / 1122)));
+    const updatePages = () => setPages(Math.max(1, Math.ceil(Math.max(0, paper.scrollHeight - 8) / 1123)));
     updatePages();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(updatePages);

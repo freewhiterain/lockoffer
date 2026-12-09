@@ -222,32 +222,11 @@ export default function OffersPage() {
     }
   }
 
+  const weightSum =
+    weights.compensation + weights.growth + weights.wlb + weights.team + weights.brand;
+
   return (
     <div className="studio-page">
-      <div className="workspace-compact-bar">
-        <div className="studio-header-actions">
-          {items.length === 0 && (
-            <button
-              className="button button-quiet"
-              type="button"
-              disabled={saving}
-              onClick={() => void seedSampleOffers()}
-            >
-              <Scale size={15} /> 载入 2 个示例 Offer
-            </button>
-          )}
-          <button
-            className="button button-primary"
-            type="button"
-            disabled={items.length < 2 || aiBusy}
-            onClick={() => void runAiCompare()}
-          >
-            <Sparkles size={15} />
-            {aiBusy ? "DeepSeek 正在权衡分析…" : "AI 综合权衡与谈薪建议"}
-          </button>
-        </div>
-      </div>
-
       {error && (
         <div className="studio-alert is-danger" role="alert">
           {error}
@@ -287,8 +266,29 @@ export default function OffersPage() {
         <section className="studio-card">
           <div className="studio-card-head">
             <div>
-              <p className="workspace-eyebrow">WEIGHTED RANKING</p>
               <h2>候选 Offer 对比矩阵</h2>
+            </div>
+            <div className="studio-header-actions">
+              <span className="studio-badge is-neutral">权重合计 {weightSum}</span>
+              {items.length === 0 && (
+                <button
+                  className="button button-quiet"
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void seedSampleOffers()}
+                >
+                  <Scale size={14} /> 载入示例
+                </button>
+              )}
+              <button
+                className="button button-primary"
+                type="button"
+                disabled={items.length < 2 || aiBusy}
+                onClick={() => void runAiCompare()}
+              >
+                <Sparkles size={14} />
+                {aiBusy ? "正在分析…" : "AI 权衡与谈薪建议"}
+              </button>
             </div>
           </div>
 

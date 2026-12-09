@@ -63,7 +63,7 @@ export default function SprintPackPage() {
         <span className="sprint-pack-empty-icon"><Sparkles size={20} /></span>
         <span className="interview-eyebrow">48H SPRINT PACK</span>
         <h1>把临场准备，收束成一份清晰清单</h1>
-        <p>突击包会从岗位要求、近期薄弱考点和简历已写明的指标中整理材料。</p>
+        <p>结合岗位要求、薄弱考点与真实简历数据，一键生成冲刺清单。</p>
         {error && <p className="interview-inline-error" role="alert">{error}</p>}
         <button className="interview-primary-button" disabled={generating} onClick={() => void generatePack()} type="button">
           <Sparkles size={16} />{generating ? "正在整理…" : "生成我的 48h 突击包"}
@@ -91,7 +91,7 @@ export default function SprintPackPage() {
 
       {error && <div className="interview-inline-error" role="alert">{error}</div>}
 
-      <main className="sprint-pack-sheet">
+      <article className="sprint-pack-sheet">
         <section className="sprint-pack-hero">
           <div className="sprint-pack-hero-copy">
             <span className="interview-eyebrow"><Sparkles size={13} /> 48 HOUR SPRINT</span>
@@ -145,7 +145,7 @@ export default function SprintPackPage() {
         </div>
 
         <footer className="sprint-pack-footer"><span>LOCKOFFER · INTERVIEW STUDIO</span><span>基于当前岗位、练习记录与已保存简历整理</span><ArrowUpRight size={14} /></footer>
-      </main>
+      </article>
     </div>
   );
 }

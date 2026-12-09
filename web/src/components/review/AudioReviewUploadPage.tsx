@@ -147,16 +147,13 @@ export default function AudioReviewUploadPage({ pollIntervalMs = 1200 }: AudioRe
   ), 0);
 
   return (
-    <main className="review-upload-page">
-      <div className="workspace-compact-bar">
-        <div className="review-upload-trust"><ShieldCheck size={15} /><span>仅你本人可查看的私密复盘</span></div>
-      </div>
-
+    <div className="review-upload-page">
       <div className="review-upload-layout">
         <section className="review-upload-card">
           <div className="review-section-heading">
             <span className="review-icon-tile"><Upload size={18} /></span>
             <div><h2>添加面试录音</h2></div>
+            <div className="review-upload-trust" style={{ marginLeft: "auto" }}><ShieldCheck size={14} /><span>仅本人可见</span></div>
           </div>
 
           <label
@@ -245,6 +242,6 @@ export default function AudioReviewUploadPage({ pollIntervalMs = 1200 }: AudioRe
           )}
         </aside>
       </div>
-    </main>
+    </div>
   );
 }

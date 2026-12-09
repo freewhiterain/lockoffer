@@ -376,7 +376,7 @@ export default function ChatPage() {
         <div className="chat-sidebar-foot"><Sparkles size={14} /><span>对话会结合你的长期记忆</span></div>
       </aside>
 
-      <main className="chat-main">
+      <section className="chat-main">
         <header className="chat-main-header">
           <div><p className="workspace-eyebrow">MEMORY-AWARE COACHING</p><h2>{activeThread?.title ?? "正在准备对话"}</h2></div>
           <label className="chat-application-select"><span>关联投递</span><select aria-label="关联投递" onChange={(event) => setSelectedApplication(event.target.value)} value={selectedApplication}>
@@ -445,7 +445,7 @@ export default function ChatPage() {
             {streaming ? <button aria-label="停止生成" className="chat-send-button is-stop" onClick={() => abortRef.current?.abort()} type="button"><CircleStop size={16} />停止</button> : <button aria-label="发送消息" className="chat-send-button" disabled={!input.trim() || loading} type="submit"><Send size={15} /></button>}
           </div>
         </form>
-      </main>
+      </section>
 
       {activeCitation && <div className="career-modal-backdrop" onMouseDown={() => setActiveCitation(null)}>
         <section aria-label="引用原文" aria-modal="true" className="chat-citation-dialog" onMouseDown={(event) => event.stopPropagation()} role="dialog">

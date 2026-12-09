@@ -169,29 +169,6 @@ export default function LibraryPage() {
 
   return (
     <div className="career-page library-page">
-      <div className="workspace-compact-bar">
-        <div className="library-heading-actions">
-          <span className="career-heading-mark"><BookOpen size={14} /> 私有知识空间</span>
-          <button
-            className="button button-primary"
-            disabled={uploading}
-            onClick={() => fileInput.current?.click()}
-            type="button"
-          >
-            {uploading ? <LoaderCircle className="career-spinner" size={15} /> : <Upload size={15} />}
-            {uploading ? "正在上传" : "上传资料"}
-          </button>
-          <input
-            accept=".pdf,.docx,.md,.markdown,.txt"
-            aria-label="选择资料文件"
-            className="library-file-input"
-            onChange={(event) => void uploadFile(event.currentTarget.files?.[0])}
-            ref={fileInput}
-            type="file"
-          />
-        </div>
-      </div>
-
       {error && <p className="career-error" role="alert">{error}</p>}
 
       <div className="library-layout">
@@ -224,11 +201,10 @@ export default function LibraryPage() {
           </section>
         </aside>
 
-        <main className="library-main">
+        <div className="library-main">
           <div className="library-toolbar">
             <div>
-              <p className="workspace-eyebrow">{FOLDERS.find((item) => item.id === folder)?.label}</p>
-              <h2>知识切片 <span>{visibleDocuments.length}</span></h2>
+              <h2>{FOLDERS.find((item) => item.id === folder)?.label ?? "全部资料"} <span>{visibleDocuments.length}</span></h2>
             </div>
             <div className="library-toolbar-actions">
               <label className="career-search">
@@ -244,6 +220,23 @@ export default function LibraryPage() {
                 <button aria-label="卡片视图" aria-pressed={view === "grid"} onClick={() => setView("grid")} type="button"><Grid2X2 size={14} /></button>
                 <button aria-label="列表视图" aria-pressed={view === "list"} onClick={() => setView("list")} type="button"><FolderOpen size={14} /></button>
               </div>
+              <button
+                className="button button-primary"
+                disabled={uploading}
+                onClick={() => fileInput.current?.click()}
+                type="button"
+              >
+                {uploading ? <LoaderCircle className="career-spinner" size={15} /> : <Upload size={15} />}
+                {uploading ? "正在上传" : "上传资料"}
+              </button>
+              <input
+                accept=".pdf,.docx,.md,.markdown,.txt"
+                aria-label="选择资料文件"
+                className="library-file-input"
+                onChange={(event) => void uploadFile(event.currentTarget.files?.[0])}
+                ref={fileInput}
+                type="file"
+              />
             </div>
           </div>
 
@@ -284,7 +277,7 @@ export default function LibraryPage() {
               {!query && <button className="button button-secondary" onClick={() => fileInput.current?.click()} type="button"><Upload size={14} />添加第一份资料</button>}
             </section>
           )}
-        </main>
+        </div>
       </div>
 
       {preview && (

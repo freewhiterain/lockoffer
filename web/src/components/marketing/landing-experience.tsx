@@ -359,7 +359,7 @@ export function LandingExperience() {
                 <span className="memory-note-icon">i</span>
                 {sourceKind === "resume"
                   ? "证据门槛仍需直接面试验证；自述不会单独判定掌握。"
-                  : "相同回答分数下，来源可靠度会影响后验分布。"}
+                  : "同等分数下，来源可靠度直接影响后验分布。"}
               </div>
             </div>
             <div aria-hidden="true" className="memory-orbit memory-orbit-a" />
@@ -432,8 +432,8 @@ export function LandingExperience() {
       <section aria-labelledby="action-picker-title" className="action-section content-width" id="action-picker">
         <div className="action-intro">
           <p className="eyebrow">YOUR NEXT MOVE</p>
-          <h2 id="action-picker-title">从你现在的位置，找到下一步</h2>
-          <p>选择方向和阶段，看看 LockOffer 会如何帮你收拢准备重点。</p>
+          <h2 id="action-picker-title">从你现在的位置，<br />找到下一步</h2>
+          <p>选择目标方向和准备阶段，立刻生成你的收拢行动清单。</p>
           <div className="action-picker-decoration" aria-hidden="true"><CompassMark /></div>
         </div>
         <div className="action-builder">

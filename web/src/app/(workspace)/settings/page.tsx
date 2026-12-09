@@ -69,6 +69,27 @@ interface MemoryIssueItem {
   correction_note: string | null;
 }
 
+const ISSUE_STATUS_LABELS: Record<string, string> = {
+  open: "待处理",
+  resolved: "已解决",
+  dismissed: "已忽略",
+};
+
+const TOPIC_LABELS: Record<string, string> = {
+  "redis.distributed_lock": "Redis 分布式锁",
+  "redis.persistence": "Redis 持久化",
+  "mysql.index": "MySQL 索引与回表",
+  "mysql.mvcc": "事务隔离与 MVCC",
+  "kafka.idempotency": "消息幂等与顺序消费",
+  "rag.retrieval": "RAG 切片与混合召回",
+  "beh.tradeoff": "方案选型与取舍权衡",
+  "beh.ownership": "项目个人贡献与边界",
+  "sys.high_concurrency": "高并发系统设计",
+  "net.tcp": "TCP 握手挥手与拥塞控制",
+  "os.epoll": "IO 多路复用与 epoll",
+  "llm.transformer": "Transformer 与注意力机制",
+};
+
 const SOURCE_TYPE_LABELS: Record<string, string> = {
   real_interview: "真实面试",
   mock_interview: "模拟面试",
@@ -504,9 +525,9 @@ export default function SettingsPage() {
                             : "studio-badge is-warning"
                       }
                     >
-                      <Sparkles size={12} /> {issue.status}
+                      <Sparkles size={12} /> {ISSUE_STATUS_LABELS[issue.status] ?? issue.status}
                     </span>
-                    <span className="mono">{issue.topic_key}</span>
+                    <span>{TOPIC_LABELS[issue.topic_key] ?? issue.topic_key}</span>
                   </div>
                   <strong>{issue.title}</strong>
                 </div>

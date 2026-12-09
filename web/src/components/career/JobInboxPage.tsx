@@ -194,13 +194,37 @@ export default function JobInboxPage() {
   );
 }
 
+const ROLE_CATEGORY_LABELS: Record<string, string> = {
+  backend: "后端研发",
+  frontend: "前端研发",
+  fullstack: "全栈研发",
+  ai_agent: "AI Agent / 大模型",
+  algorithm: "算法研发",
+  data: "数据研发",
+  pm: "产品经理",
+  ops: "运营与增长",
+  design: "产品设计",
+  qa: "测试开发",
+  infra: "基础架构",
+  mobile: "移动端研发",
+};
+
 function JobOpportunityCard({ job, onAdd }: { job: JobCard; onAdd: () => void }) {
+  const chips = job.parsed_requirements
+    .map((item) => (item.skill_tag?.trim() || item.text?.trim() || "").slice(0, 18))
+    .filter(Boolean)
+    .slice(0, 4);
+  const roleLabel = ROLE_CATEGORY_LABELS[job.role_category] ?? job.role_category;
   return (
     <article className="jd-opportunity-card">
       <div className="jd-card-heading"><div className="jd-company-mark">{job.company.slice(0, 1)}</div><div><h3>{job.company}</h3><span>{job.city ?? "地点待补充"} · {job.salary_range ?? "薪资面议"}</span></div><span className="job-type-pill">{job.employment_type === "campus" ? "校招" : "全职"}</span></div>
       <h4>{job.title}</h4>
-      <p className="jd-role-category">{job.role_category}</p>
-      <div className="jd-skill-chips">{job.parsed_requirements.slice(0, 5).map((item, index) => <span key={`${item.skill_tag}-${index}`}>{item.skill_tag}</span>)}</div>
+      <p className="jd-role-category">{roleLabel}</p>
+      {chips.length > 0 && (
+        <div className="jd-skill-chips">
+          {chips.map((label, index) => <span key={`${label}-${index}`}>{label}</span>)}
+        </div>
+      )}
       <div className="jd-card-actions">
         <Link href={`/resumes/new?job_id=${encodeURIComponent(job.id)}`}><FileText size={13} />按此 JD 定制简历</Link>
         <Link href={`/interviews?job_id=${encodeURIComponent(job.id)}`}><Sparkles size={13} />针对性模拟面</Link>

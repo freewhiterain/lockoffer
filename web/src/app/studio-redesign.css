@@ -2951,9 +2951,46 @@ h1, h2, h3, h4 {
 }
 
 .interview-primary-button {
+  padding: 0 20px;
   background: #18181b;
   border-radius: 9px;
   font-size: 14px;
+}
+
+.sprint-pack-empty {
+  border-radius: 16px;
+}
+
+.sprint-pack-empty h1 {
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.sprint-pack-empty > p {
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+
+.sprint-pack-back {
+  font-size: 13px;
+}
+
+.sprint-pack-section-title h2 {
+  font-size: 15px;
+}
+
+.sprint-pack-section-title p,
+.sprint-pack-question-meta,
+.sprint-pack-question li,
+.sprint-pack-reverse-list li,
+.sprint-pack-rescue-card header strong,
+.sprint-pack-rescue-card ul,
+.sprint-pack-empty-note {
+  font-size: 13px;
+}
+
+.sprint-pack-question h3 {
+  font-size: 14.5px;
 }
 
 .interview-primary-button:hover:not(:disabled) {

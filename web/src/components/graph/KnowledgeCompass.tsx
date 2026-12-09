@@ -141,16 +141,108 @@ function layoutConnectionNodes(
   nodes: KnowledgeGraphNode[],
   edges: KnowledgeGraphEdge[],
 ): KnowledgeFlowNode[] {
-  const graph = makeDagreGraph(nodes, edges, "TB");
-  return nodes.map((node) => {
-    const center = graph.node(node.id) as { x: number; y: number };
+  // Partition into connected components so isolated nodes wrap into a balanced grid
+  const adjacency = new Map<string, Set<string>>();
+  for (const node of nodes) adjacency.set(node.id, new Set());
+  for (const edge of edges) {
+    if (adjacency.has(edge.source) && adjacency.has(edge.target)) {
+      adjacency.get(edge.source)!.add(edge.target);
+      adjacency.get(edge.target)!.add(edge.source);
+    }
+  }
+  const visited = new Set<string>();
+  const components: KnowledgeGraphNode[][] = [];
+  for (const node of nodes) {
+    if (visited.has(node.id)) continue;
+    const queue = [node.id];
+    visited.add(node.id);
+    const ids: string[] = [];
+    while (queue.length) {
+      const current = queue.shift()!;
+      ids.push(current);
+      for (const next of adjacency.get(current) ?? []) {
+        if (!visited.has(next)) {
+          visited.add(next);
+          queue.push(next);
+        }
+      }
+    }
+    components.push(nodes.filter((n) => ids.includes(n.id)));
+  }
+  components.sort((a, b) => b.length - a.length);
+
+  const cols = Math.min(4, Math.max(2, Math.ceil(Math.sqrt(components.length))));
+  const gapX = 36;
+  const gapY = 34;
+
+  const compLayouts = components.map((compNodes) => {
+    const keys = new Set(compNodes.map((n) => n.id));
+    const graph = makeDagreGraph(
+      compNodes,
+      edges.filter((e) => keys.has(e.source) && keys.has(e.target)),
+      "LR",
+    );
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    const localNodes = compNodes.map((node) => {
+      const center = graph.node(node.id) as { x: number; y: number };
+      const x = center.x - NODE_WIDTH / 2;
+      const y = center.y - NODE_HEIGHT / 2;
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x + NODE_WIDTH);
+      maxY = Math.max(maxY, y + NODE_HEIGHT);
+      return { node, x, y };
+    });
     return {
-      id: node.id,
-      type: "knowledge",
-      position: { x: center.x - NODE_WIDTH / 2, y: center.y - NODE_HEIGHT / 2 },
-      data: node.data,
+      width: Math.max(NODE_WIDTH, maxX - minX),
+      height: Math.max(NODE_HEIGHT, maxY - minY),
+      localNodes: localNodes.map((item) => ({
+        node: item.node,
+        x: item.x - minX,
+        y: item.y - minY,
+      })),
     };
   });
+
+  const colWidths: number[] = [];
+  const rowHeights: number[] = [];
+  compLayouts.forEach((layout, idx) => {
+    const col = idx % cols;
+    const row = Math.floor(idx / cols);
+    colWidths[col] = Math.max(colWidths[col] ?? 0, layout.width);
+    rowHeights[row] = Math.max(rowHeights[row] ?? 0, layout.height);
+  });
+
+  const colOffsets: number[] = [];
+  let accX = 0;
+  for (let c = 0; c < colWidths.length; c += 1) {
+    colOffsets[c] = accX;
+    accX += colWidths[c] + gapX;
+  }
+  const rowOffsets: number[] = [];
+  let accY = 0;
+  for (let r = 0; r < rowHeights.length; r += 1) {
+    rowOffsets[r] = accY;
+    accY += rowHeights[r] + gapY;
+  }
+
+  const positioned: KnowledgeFlowNode[] = [];
+  compLayouts.forEach((layout, idx) => {
+    const col = idx % cols;
+    const row = Math.floor(idx / cols);
+    for (const item of layout.localNodes) {
+      positioned.push({
+        id: item.node.id,
+        type: "knowledge",
+        position: { x: colOffsets[col] + item.x, y: rowOffsets[row] + item.y },
+        data: item.node.data,
+      });
+    }
+  });
+  return positioned;
 }
 
 export interface KnowledgeCompassProps {

@@ -10,6 +10,7 @@ from app.models.memory import (
     MemoryObservation,
     MemorySource,
 )
+from app.models.question_bank import QuestionBankItem
 from app.models.resumes import Resume, ResumeAiSuggestion, ResumeRevision
 from app.models.users import User
 
@@ -30,6 +31,7 @@ __all__ = [
     "MemoryIssue",
     "MemoryObservation",
     "MemorySource",
+    "QuestionBankItem",
     "Resume",
     "ResumeAiSuggestion",
     "ResumeRevision",

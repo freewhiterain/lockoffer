@@ -1,0 +1,354 @@
+from __future__ import annotations
+
+import hashlib
+import math
+import re
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from sqlalchemy import func, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.question_bank import QuestionBankItem
+from app.providers.embedding import EmbeddingProvider, create_embedding_provider
+from app.services.interview_engine.blueprint import BlueprintSlot
+from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
+
+EMBEDDING_DIMENSIONS = 1024
+
+
+def make_question_fingerprint(
+    *,
+    topic_key: str,
+    difficulty_level: int,
+    question_text: str,
+) -> str:
+    compact = re.sub(r"\s+", "", question_text.strip().lower())
+    raw = f"{topic_key.strip().lower()}|{int(difficulty_level)}|{compact}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _embedding_search_text(item: Mapping[str, Any]) -> str:
+    parts = [
+        str(item.get("topic_label") or ""),
+        str(item.get("domain_group") or ""),
+        str(item.get("question_text") or ""),
+        str(item.get("reference_outline") or ""),
+    ]
+    rubric = item.get("rubric_json") or []
+    if isinstance(rubric, list):
+        for entry in rubric:
+            if isinstance(entry, dict):
+                parts.append(str(entry.get("point") or ""))
+                parts.append(str(entry.get("detail") or ""))
+    return "\n".join(part for part in parts if part.strip())[:2000]
+
+
+async def upsert_question_bank_items(
+    session: AsyncSession,
+    items: Sequence[Mapping[str, Any]],
+    *,
+    embedding_provider: EmbeddingProvider | None = None,
+    batch_size: int = 32,
+) -> int:
+    """Idempotently upsert structured interview questions with pgvector + TSVECTOR."""
+    normalized: list[dict[str, Any]] = []
+    seen_fps: set[str] = set()
+    for raw in items:
+        topic_raw = str(raw.get("topic_key", "")).strip()
+        topic = normalize_topic(topic_raw)
+        if topic is None:
+            continue
+        question_text = str(raw.get("question_text", "")).strip()
+        if len(question_text) < 12:
+            continue
+        difficulty = max(1, min(3, int(raw.get("difficulty_level", 2))))
+        fp = str(raw.get("fingerprint") or "").strip() or make_question_fingerprint(
+            topic_key=topic.topic_key,
+            difficulty_level=difficulty,
+            question_text=question_text,
+        )
+        if fp in seen_fps:
+            continue
+        seen_fps.add(fp)
+        rubric = raw.get("rubric_json") if isinstance(raw.get("rubric_json"), list) else []
+        followups = (
+            [str(x).strip() for x in raw.get("followups_json", []) if str(x).strip()]
+            if isinstance(raw.get("followups_json"), list)
+            else []
+        )
+        pitfalls = (
+            [str(x).strip() for x in raw.get("common_pitfalls", []) if str(x).strip()]
+            if isinstance(raw.get("common_pitfalls"), list)
+            else []
+        )
+        company_tags = (
+            [str(x).strip() for x in raw.get("company_tags", []) if str(x).strip()]
+            if isinstance(raw.get("company_tags"), list)
+            else ["通用"]
+        )
+        source_refs = (
+            [str(x).strip() for x in raw.get("source_refs", []) if str(x).strip()]
+            if isinstance(raw.get("source_refs"), list)
+            else []
+        )
+        normalized.append(
+            {
+                "fingerprint": fp,
+                "topic_key": topic.topic_key,
+                "topic_label": str(raw.get("topic_label") or topic.topic_label)[:120],
+                "role_category": str(raw.get("role_category") or topic.role_category)[:40],
+                "domain_group": str(raw.get("domain_group") or topic.domain_group)[:60],
+                "difficulty_level": difficulty,
+                "question_text": question_text,
+                "rubric_json": rubric[:8],
+                "followups_json": followups[:4],
+                "reference_outline": str(raw.get("reference_outline") or "").strip()[:3000],
+                "common_pitfalls": pitfalls[:6],
+                "company_tags": company_tags[:8],
+                "source_type": str(raw.get("source_type") or "gpt_refined")[:40],
+                "source_refs": source_refs[:8],
+                "is_active": bool(raw.get("is_active", True)),
+            }
+        )
+
+    if not normalized:
+        return 0
+
+    provider = embedding_provider or create_embedding_provider()
+    total_upserted = 0
+    for start in range(0, len(normalized), batch_size):
+        chunk = normalized[start : start + batch_size]
+        texts = [_embedding_search_text(item) for item in chunk]
+        vectors = await provider.embed(texts)
+        for item, vector, search_text in zip(chunk, vectors, texts, strict=True):
+            if len(vector) != EMBEDDING_DIMENSIONS or any(
+                not math.isfinite(float(val)) for val in vector
+            ):
+                raise ValueError("invalid question bank embedding vector")
+            stmt = (
+                pg_insert(QuestionBankItem)
+                .values(
+                    **item,
+                    embedding=[float(val) for val in vector],
+                    tsv=func.to_tsvector("simple", search_text),
+                )
+                .on_conflict_do_update(
+                    index_elements=[QuestionBankItem.fingerprint],
+                    set_={
+                        "topic_label": item["topic_label"],
+                        "role_category": item["role_category"],
+                        "domain_group": item["domain_group"],
+                        "question_text": item["question_text"],
+                        "rubric_json": item["rubric_json"],
+                        "followups_json": item["followups_json"],
+                        "reference_outline": item["reference_outline"],
+                        "common_pitfalls": item["common_pitfalls"],
+                        "company_tags": item["company_tags"],
+                        "source_type": item["source_type"],
+                        "source_refs": item["source_refs"],
+                        "embedding": [float(val) for val in vector],
+                        "tsv": func.to_tsvector("simple", search_text),
+                        "is_active": item["is_active"],
+                    },
+                )
+            )
+            await session.execute(stmt)
+            total_upserted += 1
+    await session.flush()
+    return total_upserted
+
+
+async def pick_bank_questions_for_slots(
+    session: AsyncSession,
+    slots: Sequence[BlueprintSlot],
+    *,
+    exclude_questions: set[str] | None = None,
+) -> dict[int, QuestionBankItem]:
+    """Select best matching active QuestionBankItem for each blueprint slot."""
+    if not slots:
+        return {}
+    topic_keys = list({slot.topic_key for slot in slots})
+    candidates = list(
+        (
+            await session.scalars(
+                select(QuestionBankItem)
+                .where(
+                    QuestionBankItem.is_active.is_(True),
+                    QuestionBankItem.topic_key.in_(topic_keys),
+                )
+                .order_by(QuestionBankItem.updated_at.desc(), QuestionBankItem.id)
+            )
+        ).all()
+    )
+    if not candidates:
+        return {}
+
+    by_topic: dict[str, list[QuestionBankItem]] = {}
+    for item in candidates:
+        by_topic.setdefault(item.topic_key, []).append(item)
+
+    excluded = {text.strip() for text in (exclude_questions or set()) if text}
+    chosen_ids: set[Any] = set()
+    picked: dict[int, QuestionBankItem] = {}
+
+    for slot in slots:
+        pool = [item for item in by_topic.get(slot.topic_key, []) if item.id not in chosen_ids]
+        if not pool:
+            continue
+        # Prefer unseen questions, exact difficulty match, then closest difficulty.
+        pool.sort(
+            key=lambda item: (
+                1 if item.question_text.strip() in excluded else 0,
+                abs(item.difficulty_level - slot.difficulty_level),
+                0 if item.source_type == "gpt_refined" else 1,
+                str(item.id),
+            )
+        )
+        selected = pool[0]
+        chosen_ids.add(selected.id)
+        picked[slot.order] = selected
+    return picked
+
+
+async def search_question_bank(
+    session: AsyncSession,
+    *,
+    query_text: str | None = None,
+    topic_key: str | None = None,
+    role_category: str | None = None,
+    domain_group: str | None = None,
+    difficulty_level: int | None = None,
+    page: int = 1,
+    page_size: int = 20,
+    embedding_provider: EmbeddingProvider | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Query structured + pgvector question bank with optional hybrid search."""
+    cleaned_query = (query_text or "").strip()
+    if cleaned_query:
+        provider = embedding_provider or create_embedding_provider()
+        vectors = await provider.embed([cleaned_query])
+        vector = [float(v) for v in vectors[0]]
+        embedding_literal = "[" + ",".join(f"{v:.8f}" for v in vector) + "]"
+        escaped = (
+            cleaned_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
+        await session.execute(text("SET LOCAL hnsw.ef_search = 80"))
+        where_parts = ["is_active IS TRUE"]
+        params: dict[str, Any] = {
+            "embedding": embedding_literal,
+            "query": cleaned_query,
+            "escaped": escaped,
+            "limit": page_size,
+            "offset": (page - 1) * page_size,
+        }
+        if topic_key:
+            topic = normalize_topic(topic_key)
+            where_parts.append("topic_key = :topic_key")
+            params["topic_key"] = topic.topic_key if topic else topic_key
+        if role_category:
+            where_parts.append("role_category = :role_category")
+            params["role_category"] = role_category
+        if domain_group:
+            where_parts.append("domain_group = :domain_group")
+            params["domain_group"] = domain_group
+        if difficulty_level is not None:
+            where_parts.append("difficulty_level = :difficulty_level")
+            params["difficulty_level"] = difficulty_level
+
+        where_sql = " AND ".join(where_parts)
+        stmt = text(
+            f"""
+            SELECT id, topic_key, topic_label, role_category, domain_group,
+                   difficulty_level, question_text, rubric_json, followups_json,
+                   reference_outline, common_pitfalls, company_tags, source_type,
+                   (
+                       (1.0 - (embedding <=> CAST(:embedding AS vector)))
+                       + CASE
+                           WHEN question_text ILIKE '%' || :escaped || '%' ESCAPE '\\'
+                                OR topic_label ILIKE '%' || :escaped || '%' ESCAPE '\\'
+                           THEN 0.8 ELSE 0.0
+                         END
+                       + ts_rank_cd(tsv, plainto_tsquery('simple', :query))
+                   ) AS score
+            FROM question_bank
+            WHERE {where_sql}
+            ORDER BY score DESC, id
+            LIMIT :limit OFFSET :offset
+            """
+        )
+        count_stmt = text(f"SELECT count(*) FROM question_bank WHERE {where_sql}")
+        total = int((await session.execute(count_stmt, params)).scalar_one() or 0)
+        rows = (await session.execute(stmt, params)).mappings().all()
+        items = [
+            {
+                "id": str(row["id"]),
+                "topic_key": row["topic_key"],
+                "topic_label": row["topic_label"],
+                "role_category": row["role_category"],
+                "domain_group": row["domain_group"],
+                "difficulty_level": row["difficulty_level"],
+                "question_text": row["question_text"],
+                "rubric": row["rubric_json"],
+                "followups": row["followups_json"],
+                "reference_outline": row["reference_outline"],
+                "common_pitfalls": row["common_pitfalls"],
+                "company_tags": row["company_tags"],
+                "source_type": row["source_type"],
+            }
+            for row in rows
+        ]
+        return items, total
+
+    filters = [QuestionBankItem.is_active.is_(True)]
+    if topic_key:
+        topic = normalize_topic(topic_key)
+        filters.append(QuestionBankItem.topic_key == (topic.topic_key if topic else topic_key))
+    if role_category:
+        filters.append(QuestionBankItem.role_category == role_category)
+    if domain_group:
+        filters.append(QuestionBankItem.domain_group == domain_group)
+    if difficulty_level is not None:
+        filters.append(QuestionBankItem.difficulty_level == difficulty_level)
+
+    total = int(await session.scalar(select(func.count(QuestionBankItem.id)).where(*filters)) or 0)
+    rows = list(
+        (
+            await session.scalars(
+                select(QuestionBankItem)
+                .where(*filters)
+                .order_by(
+                    QuestionBankItem.domain_group,
+                    QuestionBankItem.topic_key,
+                    QuestionBankItem.difficulty_level,
+                    QuestionBankItem.id,
+                )
+                .offset((page - 1) * page_size)
+                .limit(page_size)
+            )
+        ).all()
+    )
+    return [
+        {
+            "id": str(row.id),
+            "topic_key": row.topic_key,
+            "topic_label": row.topic_label,
+            "role_category": row.role_category,
+            "domain_group": row.domain_group,
+            "difficulty_level": row.difficulty_level,
+            "question_text": row.question_text,
+            "rubric": row.rubric_json,
+            "followups": row.followups_json,
+            "reference_outline": row.reference_outline,
+            "common_pitfalls": row.common_pitfalls,
+            "company_tags": row.company_tags,
+            "source_type": row.source_type,
+        }
+        for row in rows
+    ], total
+
+
+def rubric_summary_for_topic(topic_key: str) -> str:
+    topic = TAXONOMY.get(topic_key)
+    return topic.topic_label if topic else topic_key

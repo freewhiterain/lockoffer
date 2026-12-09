@@ -10,7 +10,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import case, select
+from sqlalchemy import case, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import CurrentUser, Database
@@ -420,18 +420,21 @@ async def send_chat_message(
     thread = await _owned_thread(db, thread_id=thread_id, user_id=user.id)
     referenced_ids = list(dict.fromkeys(body.referenced_doc_ids))
     if referenced_ids:
-        owned_ids = set(
+        accessible_ids = set(
             (
                 await db.scalars(
                     select(LibraryDocument.id).where(
-                        LibraryDocument.user_id == user.id,
+                        or_(
+                            LibraryDocument.user_id == user.id,
+                            LibraryDocument.visibility == "system",
+                        ),
                         LibraryDocument.id.in_(referenced_ids),
                         LibraryDocument.parse_status.in_(["indexed", "completed"]),
                     )
                 )
             ).all()
         )
-        if owned_ids != set(referenced_ids):
+        if accessible_ids != set(referenced_ids):
             raise APIError(404, 40401, "引用资料不存在或尚未索引")
 
     now = datetime.now(UTC)
@@ -462,6 +465,7 @@ async def send_chat_message(
             query_embedding=vectors[0],
             document_ids=referenced_ids if referenced_ids else None,
             limit=5,
+            include_public=True,
         )
     citations = [_citation_data(source, index) for index, source in enumerate(sources, start=1)]
     context = await _memory_context(db, user=user, thread=thread)

@@ -54,8 +54,8 @@ def _assert_foreign_key(column, target: str, ondelete: str | None = None) -> Non
 def test_library_documents_match_documented_fields_and_defaults() -> None:
     table = LibraryDocument.__table__
     assert set(table.c.keys()) == {
-        "id", "user_id", "folder", "title", "file_type", "file_url", "file_size_bytes",
-        "parse_status", "chunk_count", "created_at", "updated_at",
+        "id", "user_id", "visibility", "folder", "title", "file_type", "file_url",
+        "file_size_bytes", "parse_status", "chunk_count", "created_at", "updated_at",
     }
     _assert_common_columns(LibraryDocument)
     assert table.c.user_id.index is True
@@ -77,8 +77,8 @@ def test_library_documents_match_documented_fields_and_defaults() -> None:
 def test_library_chunks_have_vector_dimension_full_text_and_hnsw_index() -> None:
     table = LibraryChunk.__table__
     assert set(table.c.keys()) == {
-        "id", "document_id", "user_id", "chunk_index", "heading_path", "content", "embedding",
-        "tsv", "created_at", "updated_at",
+        "id", "document_id", "user_id", "visibility", "chunk_index", "heading_path",
+        "content", "embedding", "tsv", "created_at", "updated_at",
     }
     _assert_common_columns(LibraryChunk)
     _assert_foreign_key(table.c.document_id, "library_documents.id", "CASCADE")

@@ -29,6 +29,7 @@ from app.services.interview_engine.blueprint import (
     generate_questions,
     plan_blueprint,
 )
+from app.services.interview_engine.question_bank import pick_bank_questions_for_slots
 from app.services.memory_engine.source import upsert_source
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_term, normalize_topic
 from app.services.memory_recalculation import request_memory_recalculation
@@ -261,15 +262,47 @@ async def create_interview_session(
         employment_type=user.target_level,
         role_category=role_category,
     )
-    questions = await generate_questions(plan.slots)
-    question_by_order = {question.order: question for question in questions}
-    slots = [
-        {
-            **slot.model_dump(mode="json"),
-            "question_text": question_by_order[slot.order].question_text,
-        }
-        for slot in plan.slots
-    ]
+    recent_questions = set(
+        (
+            await db.scalars(
+                select(InterviewTurn.question_text)
+                .join(InterviewSession, InterviewTurn.session_id == InterviewSession.id)
+                .where(InterviewSession.user_id == user.id)
+                .order_by(InterviewSession.created_at.desc().nullslast())
+                .limit(36)
+            )
+        ).all()
+    )
+    bank_by_order = await pick_bank_questions_for_slots(
+        db,
+        plan.slots,
+        exclude_questions=recent_questions,
+    )
+    unmatched_slots = [slot for slot in plan.slots if slot.order not in bank_by_order]
+    generated = await generate_questions(unmatched_slots) if unmatched_slots else []
+    question_by_order = {question.order: question.question_text for question in generated}
+    slots = []
+    for slot in plan.slots:
+        bank_item = bank_by_order.get(slot.order)
+        if bank_item is not None:
+            slots.append(
+                {
+                    **slot.model_dump(mode="json"),
+                    "question_text": bank_item.question_text,
+                    "bank_question_id": str(bank_item.id),
+                    "rubric": bank_item.rubric_json,
+                    "followup_hints": bank_item.followups_json,
+                    "reference_outline": bank_item.reference_outline,
+                    "common_pitfalls": bank_item.common_pitfalls,
+                }
+            )
+        else:
+            slots.append(
+                {
+                    **slot.model_dump(mode="json"),
+                    "question_text": question_by_order[slot.order],
+                }
+            )
     blueprint = {
         **plan.model_dump(mode="json", exclude={"slots"}),
         "role_category": role_category,
@@ -383,7 +416,25 @@ def _is_vague(answer: str) -> bool:
     return len(compact) < 50 or any(term in compact for term in vague_terms)
 
 
-def _followup_question(turn: InterviewTurn, index: int) -> str:
+def _slot_metadata(session: InterviewSession, turn_index: int) -> dict[str, Any]:
+    blueprint = session.blueprint_json if isinstance(session.blueprint_json, dict) else {}
+    slots = blueprint.get("slots") if isinstance(blueprint.get("slots"), list) else []
+    for slot in slots:
+        if isinstance(slot, dict) and slot.get("order") == turn_index:
+            return slot
+    return {}
+
+
+def _followup_question(
+    turn: InterviewTurn,
+    index: int,
+    *,
+    followup_hints: list[str] | None = None,
+) -> str:
+    if followup_hints and 1 <= index <= len(followup_hints):
+        hint = str(followup_hints[index - 1]).strip()
+        if len(hint) >= 8:
+            return hint
     topic = TAXONOMY.get(turn.topic_key)
     label = topic.topic_label if topic else turn.topic_key
     if index == 1:
@@ -391,7 +442,22 @@ def _followup_question(turn: InterviewTurn, index: int) -> str:
     return f"再往边界条件深入一步：如果{label}相关链路发生故障或流量突增，你会如何定位并验证方案？"
 
 
-def score_answer(answer: str) -> tuple[int, dict[str, Any]]:
+def _rubric_hit(answer: str, point: str, detail: str) -> bool:
+    hay = answer.casefold()
+    tokens = re.findall(r"[a-z0-9_+#.-]{2,}|[\u4e00-\u9fff]{2,4}", f"{point} {detail}".casefold())
+    meaningful = [tok for tok in dict.fromkeys(tokens) if len(tok) >= 2][:10]
+    if not meaningful:
+        return False
+    hits = sum(1 for tok in meaningful if tok in hay)
+    return hits >= max(1, min(2, len(meaningful) // 3 + 1))
+
+
+def score_answer(
+    answer: str,
+    *,
+    rubric: list[dict[str, Any]] | None = None,
+    reference_outline: str | None = None,
+) -> tuple[int, dict[str, Any]]:
     compact_length = len(
         "".join(char for char in answer if char.isalnum() or "\u4e00" <= char <= "\u9fff")
     )
@@ -399,20 +465,55 @@ def score_answer(answer: str) -> tuple[int, dict[str, Any]]:
     evidence_terms = ("例如", "比如", "线上", "指标", "因为", "所以", "方案", "结果", "QPS", "ms")
     evidence_count = sum(term.casefold() in answer.casefold() for term in evidence_terms)
     score = min(100, score + min(45, evidence_count * 9))
-    improvements = []
+    strengths: list[str] = []
+    improvements: list[str] = []
+
+    if rubric:
+        matched_points: list[str] = []
+        missed_points: list[str] = []
+        total_weight = 0
+        matched_weight = 0
+        for item in rubric:
+            if not isinstance(item, dict):
+                continue
+            point = str(item.get("point") or "").strip()
+            detail = str(item.get("detail") or "").strip()
+            if not point:
+                continue
+            weight = max(1, int(item.get("weight") or 20))
+            total_weight += weight
+            if _rubric_hit(answer, point, detail):
+                matched_weight += weight
+                matched_points.append(point)
+            else:
+                missed_points.append(point)
+        if total_weight > 0:
+            rubric_ratio = matched_weight / total_weight
+            rubric_score = round(25 + rubric_ratio * 65 + min(10, evidence_count * 2))
+            score = max(0, min(100, round(score * 0.4 + rubric_score * 0.6)))
+        if matched_points:
+            strengths.append(f"覆盖了核心采分点：{'、'.join(matched_points[:3])}。")
+        for missing in missed_points[:3]:
+            improvements.append(f"建议补充采分点：{missing}。")
+
+    if evidence_count and not strengths:
+        strengths.append("回答保留了与本题相关的个人经历线索。")
     if compact_length < 100:
         improvements.append("补充一段真实场景和你承担的具体动作。")
     if evidence_count == 0:
         improvements.append("补充验证指标或结果，说明方案为什么有效。")
     if not improvements:
         improvements.append("继续压缩背景，把关键判断和结果放在回答前半段。")
-    return score, {
+    evaluation: dict[str, Any] = {
         "score": score,
-        "strengths": ["回答保留了与本题相关的个人经历线索。"] if evidence_count else [],
+        "strengths": strengths,
         "improvements": improvements,
         "evidence_quote": answer[:240],
         "skipped": False,
     }
+    if reference_outline and reference_outline.strip():
+        evaluation["reference_answer"] = reference_outline.strip()
+    return score, evaluation
 
 
 def _memory_quote(answer: str) -> str | None:
@@ -534,9 +635,15 @@ async def answer_turn(
     turn.answer_text = f"{turn.answer_text}\n{answer_text}" if turn.answer_text else answer_text
     if followups and not followups[-1].get("answer"):
         followups[-1]["answer"] = answer_text
+    slot_meta = _slot_metadata(session, turn.turn_index)
+    followup_hints = (
+        slot_meta.get("followup_hints")
+        if isinstance(slot_meta.get("followup_hints"), list)
+        else None
+    )
     if _is_vague(answer_text) and len(followups) < 2:
         next_index = len(followups) + 1
-        question = _followup_question(turn, next_index)
+        question = _followup_question(turn, next_index, followup_hints=followup_hints)
         followups.append({"question": question, "answer": ""})
         turn.followups_json = followups
         await db.commit()
@@ -550,7 +657,17 @@ async def answer_turn(
         }
 
     turn.followups_json = followups
-    score, evaluation = score_answer(turn.answer_text)
+    slot_rubric = slot_meta.get("rubric") if isinstance(slot_meta.get("rubric"), list) else None
+    slot_reference = (
+        str(slot_meta.get("reference_outline"))
+        if slot_meta.get("reference_outline")
+        else None
+    )
+    score, evaluation = score_answer(
+        turn.answer_text,
+        rubric=slot_rubric,
+        reference_outline=slot_reference,
+    )
     turn.score = score
     turn.evaluation_json = evaluation
     turns = await load_session_turns(db, session.id)

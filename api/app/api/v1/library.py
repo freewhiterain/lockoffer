@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Request, UploadFile
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import CurrentUser, Database
@@ -66,12 +66,23 @@ async def list_library_documents(
     folder: LibraryFolder | None = None,
     q: str | None = None,
     parse_status: LibraryParseStatus | None = None,
+    scope: Literal["private", "system", "all"] = "private",
     page: int = 1,
     page_size: int = 20,
 ) -> dict:
     if page < 1 or not 1 <= page_size <= 100:
         raise APIError(400, 40001, "分页参数无效")
-    filters = [LibraryDocument.user_id == user.id]
+    if scope == "system":
+        filters = [LibraryDocument.visibility == "system"]
+    elif scope == "all":
+        filters = [
+            or_(
+                LibraryDocument.user_id == user.id,
+                LibraryDocument.visibility == "system",
+            )
+        ]
+    else:
+        filters = [LibraryDocument.user_id == user.id]
     if folder is not None:
         filters.append(LibraryDocument.folder == folder)
     if parse_status is not None:

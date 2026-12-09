@@ -25,6 +25,7 @@ from app.models import (
 from app.providers.speech import SpeechProvider, create_speech_provider
 from app.schemas.interviews import InterviewAnswerBody, InterviewSessionCreateBody
 from app.schemas.reviews import AudioReviewReport, PostInterviewChecklistBody
+from app.services.interview_engine.question_bank import search_question_bank
 from app.services.interview_engine.retry import start_retry_question, submit_retry_answer
 from app.services.interview_engine.sessions import (
     answer_turn,
@@ -540,6 +541,39 @@ async def submit_interview_retry(
         background_tasks=background_tasks,
     )
     return _success(request, result)
+
+
+@router.get("/question-bank")
+async def list_question_bank(
+    request: Request,
+    _user: CurrentUser,
+    db: Database,
+    q: str | None = None,
+    topic_key: str | None = None,
+    role_category: str | None = None,
+    domain_group: str | None = None,
+    difficulty_level: int | None = None,
+    page: int = 1,
+    page_size: int = 20,
+) -> dict[str, Any]:
+    if page < 1 or not 1 <= page_size <= 100:
+        raise APIError(400, 40001, "分页参数无效")
+    if difficulty_level is not None and difficulty_level not in {1, 2, 3}:
+        raise APIError(400, 40001, "难度等级必须为 1、2 或 3")
+    items, total = await search_question_bank(
+        db,
+        query_text=q,
+        topic_key=topic_key,
+        role_category=role_category,
+        domain_group=domain_group,
+        difficulty_level=difficulty_level,
+        page=page,
+        page_size=page_size,
+    )
+    return success_response(
+        {"items": items, "total": total, "page": page, "page_size": page_size},
+        request_id=request.state.request_id,
+    )
 
 
 @router.websocket("/sessions/{session_id}/voice-ws")

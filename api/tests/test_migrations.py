@@ -25,6 +25,7 @@ EXPECTED_TABLES = {
     "memory_issues",
     "interview_sessions",
     "interview_turns",
+    "question_bank",
     "sprint_packs",
     "library_documents",
     "library_chunks",
@@ -93,6 +94,16 @@ async def test_initial_migration_round_trip_creates_schema_and_vector_index() ->
             index_definition = hnsw_index.scalar_one().lower()
             assert "using hnsw" in index_definition
             assert "vector_cosine_ops" in index_definition
+
+            qb_index = await connection.execute(
+                text(
+                    "SELECT indexdef FROM pg_indexes "
+                    "WHERE indexname = 'idx_question_bank_embedding'"
+                )
+            )
+            qb_index_def = qb_index.scalar_one().lower()
+            assert "using hnsw" in qb_index_def
+            assert "vector_cosine_ops" in qb_index_def
     finally:
         await engine.dispose()
 

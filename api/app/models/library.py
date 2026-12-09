@@ -20,7 +20,10 @@ from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 class LibraryDocument(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "library_documents"
 
-    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    user_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    visibility: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="private", server_default=text("'private'"), index=True
+    )
     folder: Mapped[str] = mapped_column(String(40), nullable=False)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     file_type: Mapped[str] = mapped_column(String(40), nullable=False)
@@ -48,7 +51,10 @@ class LibraryChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     document_id: Mapped[UUID] = mapped_column(
         ForeignKey("library_documents.id", ondelete="CASCADE"), nullable=False
     )
-    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    user_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    visibility: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="private", server_default=text("'private'"), index=True
+    )
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     heading_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)

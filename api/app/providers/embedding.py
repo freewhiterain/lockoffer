@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from typing import Literal, Protocol
@@ -27,18 +28,64 @@ class MockEmbeddingProvider:
         return [self._vector(text) for text in texts]
 
     def _vector(self, text: str) -> list[float]:
-        source = b"lockoffer-mock-embedding-v1\0" + text.encode("utf-8")
-        values: list[float] = []
-        counter = 0
-        while len(values) < self.dimensions:
-            digest = hashlib.sha256(source + counter.to_bytes(4, "big")).digest()
-            for offset in range(0, len(digest), 4):
-                integer = int.from_bytes(digest[offset : offset + 4], "big")
-                values.append((integer / 0xFFFFFFFF) * 2.0 - 1.0)
-                if len(values) == self.dimensions:
-                    break
-            counter += 1
+        """Deterministic signed feature-hashing over CJK n-grams and ASCII words.
+
+        Produces unit-L2 normalized vectors with genuine lexical/semantic cosine
+        overlap for offline runs while remaining 100% repeatable in tests.
+        """
+        lowered = text.strip().lower()
+        features: list[str] = []
+        if lowered:
+            ascii_words = re.findall(r"[a-z0-9_+#.-]{2,}", lowered)
+            features.extend(f"w:{word}" for word in ascii_words)
+            for word in ascii_words:
+                if len(word) >= 4:
+                    for idx in range(len(word) - 2):
+                        features.append(f"c3:{word[idx : idx + 3]}")
+            cjk_runs = re.findall(r"[\u4e00-\u9fff]+", lowered)
+            for run in cjk_runs:
+                if len(run) == 1:
+                    features.append(f"z1:{run}")
+                else:
+                    for idx in range(len(run) - 1):
+                        features.append(f"z2:{run[idx : idx + 2]}")
+                    for idx in range(len(run) - 2):
+                        features.append(f"z3:{run[idx : idx + 3]}")
+
+        if not features:
+            source = b"lockoffer-mock-embedding-v2\0" + text.encode("utf-8")
+            values: list[float] = []
+            counter = 0
+            while len(values) < self.dimensions:
+                digest = hashlib.sha256(source + counter.to_bytes(4, "big")).digest()
+                for offset in range(0, len(digest), 4):
+                    integer = int.from_bytes(digest[offset : offset + 4], "big")
+                    values.append((integer / 0xFFFFFFFF) * 2.0 - 1.0)
+                    if len(values) == self.dimensions:
+                        break
+                counter += 1
+            norm = math.sqrt(math.fsum(value * value for value in values))
+            return [value / norm for value in values]
+
+        counts: dict[str, int] = {}
+        for feat in features:
+            counts[feat] = counts.get(feat, 0) + 1
+
+        values = [0.0] * self.dimensions
+        for feat, count in counts.items():
+            weight = 1.0 + math.log1p(count)
+            digest = hashlib.blake2b(feat.encode("utf-8"), digest_size=12).digest()
+            idx1 = int.from_bytes(digest[0:4], "big") % self.dimensions
+            sign1 = 1.0 if (digest[4] & 1) else -1.0
+            idx2 = int.from_bytes(digest[5:9], "big") % self.dimensions
+            sign2 = 1.0 if (digest[9] & 1) else -1.0
+            values[idx1] += sign1 * weight
+            values[idx2] += sign2 * (0.5 * weight)
+
         norm = math.sqrt(math.fsum(value * value for value in values))
+        if norm <= 1e-12:
+            values[0] = 1.0
+            return values
         return [value / norm for value in values]
 
 

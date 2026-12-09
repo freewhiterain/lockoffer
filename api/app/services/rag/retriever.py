@@ -19,7 +19,10 @@ _HYBRID_SEARCH = text(
                    ORDER BY c.embedding <=> CAST(:embedding AS vector), c.id
                ) AS rank_sem
         FROM library_chunks AS c
-        WHERE c.user_id = :user_id
+        WHERE (
+            c.user_id = :user_id
+            OR (:include_public IS TRUE AND c.visibility = 'system')
+        )
           AND c.embedding IS NOT NULL
           AND (:document_filter IS FALSE OR c.document_id = ANY(:document_ids))
         ORDER BY c.embedding <=> CAST(:embedding AS vector), c.id
@@ -38,7 +41,10 @@ _HYBRID_SEARCH = text(
                    c.id
                ) AS rank_kw
         FROM library_chunks AS c
-        WHERE c.user_id = :user_id
+        WHERE (
+            c.user_id = :user_id
+            OR (:include_public IS TRUE AND c.visibility = 'system')
+        )
           AND (:document_filter IS FALSE OR c.document_id = ANY(:document_ids))
           AND (
               c.content ILIKE '%' || :escaped_query || '%' ESCAPE '\'
@@ -64,8 +70,11 @@ _HYBRID_SEARCH = text(
            f.heading_path, f.content, f.rrf_score
     FROM fused AS f
     JOIN library_documents AS d
-      ON d.id = f.document_id AND d.user_id = :user_id
-    ORDER BY f.rrf_score DESC, f.id
+      ON d.id = f.document_id
+     AND (d.user_id = :user_id OR (:include_public IS TRUE AND d.visibility = 'system'))
+    ORDER BY
+        CASE WHEN d.user_id = :user_id THEN 0.004 ELSE 0.0 END + f.rrf_score DESC,
+        f.id
     LIMIT :result_limit
     """
 ).bindparams(bindparam("document_ids", type_=ARRAY(PGUUID(as_uuid=True))))
@@ -81,6 +90,7 @@ async def hybrid_search_chunks(
     limit: int = 5,
     rrf_k: int = 60,
     over_fetch: int = 20,
+    include_public: bool = False,
 ) -> list[dict[str, object]]:
     """Fuse pgvector cosine and literal/full-text rankings with reciprocal rank fusion."""
     query = query_text.strip()
@@ -106,6 +116,7 @@ async def hybrid_search_chunks(
             {
                 "embedding": embedding_literal,
                 "user_id": user_id,
+                "include_public": include_public,
                 "document_filter": selected_ids is not None,
                 "document_ids": selected_ids,
                 "query": query,

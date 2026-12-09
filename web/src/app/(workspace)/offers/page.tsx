@@ -270,7 +270,7 @@ export default function OffersPage() {
           </div>
           <p className="offer-ai-summary">{aiAdvice.summary}</p>
           <div className="offer-ai-cols">
-            <div>
+            <div className="offer-ai-subcard">
               <h3>关键取舍点</h3>
               <ul>
                 {aiAdvice.tradeoffs.map((tip, idx) => (
@@ -278,7 +278,7 @@ export default function OffersPage() {
                 ))}
               </ul>
             </div>
-            <div>
+            <div className="offer-ai-subcard">
               <h3>理性谈薪话术</h3>
               <ul>
                 {aiAdvice.negotiation_tips.map((tip, idx) => (
@@ -361,11 +361,25 @@ export default function OffersPage() {
                       </strong>
                     </div>
                   </div>
-                  <div className="offer-dim-pills">
-                    <span>成长 {item.growth_score}</span>
-                    <span>WLB {item.wlb_score}</span>
-                    <span>团队 {item.team_score}</span>
-                    <span>平台 {item.brand_score}</span>
+                  <div className="offer-dim-bars">
+                    {(
+                      [
+                        ["成长空间", item.growth_score],
+                        ["WLB 节奏", item.wlb_score],
+                        ["团队氛围", item.team_score],
+                        ["平台背书", item.brand_score],
+                      ] as const
+                    ).map(([label, score]) => (
+                      <div className="offer-dim-bar-item" key={label}>
+                        <div className="offer-dim-bar-head">
+                          <span>{label}</span>
+                          <b>{score}</b>
+                        </div>
+                        <div className="offer-dim-bar-track">
+                          <span style={{ width: `${Math.max(0, Math.min(100, score))}%` }} />
+                        </div>
+                      </div>
+                    ))}
                   </div>
                   {item.notes && <p className="offer-note-text">{item.notes}</p>}
                   <button

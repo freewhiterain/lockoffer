@@ -90,6 +90,71 @@ function fromHistory(value: Record<string, unknown>): ChatMessage | null {
   };
 }
 
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return <strong key={idx}>{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return <code key={idx}>{part.slice(1, -1)}</code>;
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+function ChatMarkdown({ content }: { content: string }) {
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  const blocks: React.ReactNode[] = [];
+  let listItems: string[] = [];
+  let listOrdered = false;
+
+  const flushList = (keyPrefix: number) => {
+    if (!listItems.length) return;
+    const Tag = listOrdered ? "ol" : "ul";
+    blocks.push(
+      <Tag key={`list-${keyPrefix}`}>
+        {listItems.map((item, idx) => (
+          <li key={idx}>{renderInlineMarkdown(item)}</li>
+        ))}
+      </Tag>,
+    );
+    listItems = [];
+  };
+
+  lines.forEach((rawLine, index) => {
+    const line = rawLine.trim();
+    if (!line) {
+      flushList(index);
+      return;
+    }
+    const ulMatch = line.match(/^[-*•]\s+(.*)$/);
+    if (ulMatch) {
+      if (listItems.length && listOrdered) flushList(index);
+      listOrdered = false;
+      listItems.push(ulMatch[1]);
+      return;
+    }
+    const olMatch = line.match(/^\d+[.)]\s+(.*)$/);
+    if (olMatch) {
+      if (listItems.length && !listOrdered) flushList(index);
+      listOrdered = true;
+      listItems.push(olMatch[1]);
+      return;
+    }
+    flushList(index);
+    const headingMatch = line.match(/^#{1,4}\s+(.*)$/);
+    if (headingMatch) {
+      blocks.push(<h4 key={`h-${index}`}>{renderInlineMarkdown(headingMatch[1])}</h4>);
+      return;
+    }
+    blocks.push(<p key={`p-${index}`}>{renderInlineMarkdown(line)}</p>);
+  });
+  flushList(lines.length);
+
+  return <div className="chat-markdown">{blocks}</div>;
+}
+
 export default function ChatPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -343,7 +408,7 @@ export default function ChatPage() {
                     <div className="chat-message-avatar">{message.role === "assistant" ? <Sparkles size={14} /> : "我"}</div>
                     <div className="chat-message-body">
                       <p className="chat-message-label">{message.role === "assistant" ? "LockOffer AI 搭档" : "你"}</p>
-                      <div className="chat-message-content">{message.content || (streaming && message.role === "assistant" ? <span className="chat-thinking"><LoaderCircle className="career-spinner" size={13} />正在梳理上下文…</span> : null)}</div>
+                      <div className="chat-message-content">{message.content ? <ChatMarkdown content={message.content} /> : (streaming && message.role === "assistant" ? <span className="chat-thinking"><LoaderCircle className="career-spinner" size={13} />正在梳理上下文…</span> : null)}</div>
                       {message.citations.length > 0 && <div aria-label="回答来源" className="chat-citations">
                         {message.citations.map((citation) => <button key={`${message.id}-${citation.chunk_id ?? citation.index}`} onClick={() => setActiveCitation(citation)} type="button"><BookOpen size={13} /><span>{citation.title}<small>{citation.heading_path || "原文片段"}</small></span><ChevronRight size={13} /></button>)}
                       </div>}

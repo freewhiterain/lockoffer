@@ -260,7 +260,13 @@ export function ResumeStudio({ resume, revisions, onSave, onRestore, onExport, o
             <div className="resume-preview-paper">
               <Template content={draft.content_json} highlights={selectedBullet ? { [selectedBullet.path]: "changed" } : undefined} onSelectBullet={(path, text) => setSelectedBullet({ path, text })} paperId="resume-paper" style={draft.style_config} />
             </div>
-            {pages > 1 && <div className="resume-page-break-note" role="note">开启智能一页或精简约 {Math.max(1, Math.ceil(pages * 2))} 行，即可压成一页。</div>}
+            {pages > 1 && (
+              <div className="resume-page-break-note" role="note">
+                {draft.style_config.smart_one_page
+                  ? `已开启智能一页（导出 PDF 时将自动压缩版式至一页），或精简约 ${Math.max(1, Math.ceil(pages * 2))} 行以获得更舒展排版。`
+                  : `开启智能一页或精简约 ${Math.max(1, Math.ceil(pages * 2))} 行，即可压成一页。`}
+              </div>
+            )}
           </div>
           {selectedBullet && <div aria-label="所选经历快捷工具" className="resume-inline-tools" role="toolbar"><span>已选择一条经历</span><button onClick={() => assistantRef.current?.startReview("rewrite_bullet", selectedBullet.path)} type="button">AI 精修此条</button><button onClick={() => assistantRef.current?.startReview("rewrite_bullet", selectedBullet.path, "star")} type="button">STAR 重写</button><button onClick={() => assistantRef.current?.startReview("rewrite_bullet", selectedBullet.path, "concise")} type="button">精简表达</button></div>}
           <div className="resume-preview-meta"><span>Noto Sans SC · {draft.style_config.font_size_pt.toFixed(1)}pt · 行距 {draft.style_config.line_height.toFixed(2)}</span><span>210 × 297 mm</span></div>

@@ -4,6 +4,7 @@ import {
   BookOpen,
   BriefcaseBusiness,
   CalendarDays,
+  Columns3,
   Command,
   FileText,
   LayoutDashboard,
@@ -42,7 +43,7 @@ const primaryItems: NavItem[] = [
 
 const workItems: NavItem[] = [
   { label: "JD 收件箱", href: "/jobs", icon: BriefcaseBusiness, keywords: "岗位 JD 职位" },
-  { label: "投递看板", href: "/board", icon: BriefcaseBusiness, keywords: "投递 申请" },
+  { label: "投递看板", href: "/board", icon: Columns3, keywords: "投递 申请" },
   { label: "面试日程", href: "/schedule", icon: CalendarDays, keywords: "日历 时间 面试" },
   { label: "Offer 对比", href: "/offers", icon: Scale, keywords: "offer 总包 谈薪 对比" },
   { label: "资料库", href: "/library", icon: BookOpen, keywords: "资料 文档 笔记" },
@@ -116,7 +117,10 @@ function CommandPalette({
 function LockOfferMark() {
   return (
     <span aria-hidden="true" className="workspace-brand-mark">
-      <svg viewBox="0 0 34 34" fill="none"><rect x="1" y="1" width="32" height="32" rx="10" fill="currentColor" opacity=".1" /><path d="m17 5 8 12-8 12-8-12 8-12Z" stroke="currentColor" strokeWidth="1.5" /><path d="m17 11 3.2 6-3.2 6-3.2-6 3.2-6Z" fill="currentColor" /></svg>
+      <svg viewBox="0 0 34 34" fill="none">
+        <path d="m17 6 7.5 11-7.5 11L9.5 17 17 6Z" stroke="white" strokeOpacity="0.9" strokeWidth="1.7" />
+        <path d="m17 11.5 2.8 5.5-2.8 5.5-2.8-5.5 2.8-5.5Z" fill="#34D399" />
+      </svg>
     </span>
   );
 }

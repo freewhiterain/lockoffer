@@ -7,12 +7,12 @@ import type { ECharts, EChartsOption } from "echarts";
 import type { AudioReviewReport } from "@/lib/reviews";
 
 const COLORS = {
-  pine: "#0F3D3E",
-  jade: "#0D9488",
+  pine: "#4F46E5",
+  jade: "#059669",
   amber: "#D97706",
-  muted: "#7C8D88",
-  border: "#E4EAE7",
-  grid: "#EEF2F0",
+  muted: "#64748B",
+  border: "#E2E8F0",
+  grid: "#F1F5F9",
 };
 
 function useEChart(option: EChartsOption) {
@@ -70,7 +70,7 @@ function TargetRadarChart({ report }: { report: AudioReviewReport }) {
           symbolSize: 5,
           lineStyle: { color: COLORS.pine, width: 2 },
           itemStyle: { color: COLORS.jade },
-          areaStyle: { color: "rgba(13,148,136,.16)" },
+          areaStyle: { color: "rgba(79,70,229,.14)" },
         },
         {
           name: "目标线（65 分）",
@@ -97,7 +97,7 @@ function ScoreTrendChart({ report }: { report: AudioReviewReport }) {
         grid: { left: 40, right: 24, top: 24, bottom: 32 },
         xAxis: { type: "category", boundaryGap: report.mastery_trend.length <= 2, data: report.mastery_trend.map(({ date }) => date), axisLine: { lineStyle: { color: COLORS.border } }, axisLabel: { color: COLORS.muted, fontSize: 11 } },
         yAxis: { type: "value", min: 0, max: 100, interval: 20, axisLabel: { color: COLORS.muted, fontSize: 11 }, splitLine: { lineStyle: { color: COLORS.grid } } },
-        series: [{ type: "line", name: "掌握度", data: report.mastery_trend.map(({ score }) => score), smooth: .28, symbol: "circle", symbolSize: 9, lineStyle: { color: COLORS.pine, width: 2.5 }, itemStyle: { color: COLORS.jade, borderColor: "#FFFFFF", borderWidth: 2 }, areaStyle: { color: "rgba(13,148,136,.12)" } }],
+        series: [{ type: "line", name: "掌握度", data: report.mastery_trend.map(({ score }) => score), smooth: .28, symbol: "circle", symbolSize: 9, lineStyle: { color: COLORS.pine, width: 2.5 }, itemStyle: { color: COLORS.jade, borderColor: "#FFFFFF", borderWidth: 2 }, areaStyle: { color: "rgba(79,70,229,.12)" } }],
       };
     }
     return {
@@ -154,8 +154,8 @@ function AbilityRadarChart({ report }: { report: AudioReviewReport }) {
     series: [{
       type: "radar",
       data: [
-        { name: "本场表现", value: abilities.current, symbolSize: 4, lineStyle: { color: COLORS.pine, width: 2 }, itemStyle: { color: COLORS.jade }, areaStyle: { color: "rgba(13,148,136,.17)" } },
-        { name: "历史平均", value: abilities.historical_avg, symbol: "none", lineStyle: { color: "#9AA9A4", type: "dashed", width: 1.5 }, itemStyle: { color: "#9AA9A4" }, areaStyle: { color: "rgba(124,141,136,.06)" } },
+        { name: "本场表现", value: abilities.current, symbolSize: 4, lineStyle: { color: COLORS.pine, width: 2 }, itemStyle: { color: COLORS.jade }, areaStyle: { color: "rgba(79,70,229,.15)" } },
+        { name: "历史平均", value: abilities.historical_avg, symbol: "none", lineStyle: { color: "#94A3B8", type: "dashed", width: 1.5 }, itemStyle: { color: "#94A3B8" }, areaStyle: { color: "rgba(100,116,139,.06)" } },
       ],
     }],
   }), [abilities]);

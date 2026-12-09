@@ -6,35 +6,35 @@ const cssPath = resolve(process.cwd(), "src/app/globals.css");
 const css = existsSync(cssPath) ? readFileSync(cssPath, "utf8") : "";
 
 const exactTokens = {
-  "--bg-canvas": "#F6F8F7",
+  "--bg-canvas": "#F8FAFC",
   "--bg-surface": "#FFFFFF",
-  "--bg-subtle": "#EEF2F0",
-  "--bg-elevated": "rgba(255, 255, 255, 0.86)",
-  "--text-primary": "#0E1715",
-  "--text-secondary": "#475854",
-  "--text-muted": "#7C8D88",
-  "--border-subtle": "#E4EAE7",
-  "--border-strong": "#CBD5D0",
-  "--brand-primary": "#0F3D3E",
-  "--brand-primary-hover": "#155253",
-  "--brand-soft": "#E6F1F0",
-  "--brand-ring": "rgba(15, 61, 62, 0.16)",
-  "--status-mastered": "#0D9488",
-  "--status-mastered-bg": "#E6F7F5",
+  "--bg-subtle": "#F1F5F9",
+  "--bg-elevated": "rgba(255, 255, 255, 0.88)",
+  "--text-primary": "#0F172A",
+  "--text-secondary": "#475569",
+  "--text-muted": "#64748B",
+  "--border-subtle": "#E2E8F0",
+  "--border-strong": "#CBD5E1",
+  "--brand-primary": "#0F172A",
+  "--brand-primary-hover": "#1E293B",
+  "--brand-soft": "#EEF2FF",
+  "--brand-ring": "rgba(79, 70, 229, 0.16)",
+  "--status-mastered": "#059669",
+  "--status-mastered-bg": "#ECFDF5",
   "--status-warning": "#D97706",
-  "--status-warning-bg": "#FEF5E7",
-  "--status-danger": "#DC2626",
-  "--status-danger-bg": "#FDECEC",
+  "--status-warning-bg": "#FFFBEB",
+  "--status-danger": "#E11D48",
+  "--status-danger-bg": "#FFF1F2",
   "--status-neutral": "#64748B",
   "--status-neutral-bg": "#F1F5F9",
   "--shadow-card":
-    "0 1px 2px rgba(14, 23, 21, 0.04), 0 4px 16px -4px rgba(14, 23, 21, 0.04)",
+    "0 0 0 1px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -10px rgba(15, 23, 42, 0.06)",
   "--shadow-float":
-    "0 8px 30px -6px rgba(15, 61, 62, 0.12), 0 2px 8px rgba(14, 23, 21, 0.05)",
+    "0 0 0 1px rgba(15, 23, 42, 0.06), 0 12px 32px -8px rgba(15, 23, 42, 0.12), 0 4px 10px -4px rgba(15, 23, 42, 0.06)",
   "--radius-sm": "6px",
   "--radius-md": "10px",
   "--radius-lg": "14px",
-  "--radius-xl": "20px",
+  "--radius-xl": "18px",
 } as const;
 
 const themeMappings: Record<keyof typeof exactTokens, string> = {
@@ -94,10 +94,14 @@ describe("LockOffer design tokens", () => {
 
   it("maps the documented sans, display, and mono font stacks", () => {
     expect(theme["--font-sans"]).toBe(
-      '"Plus Jakarta Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif',
+      '"Inter Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif',
     );
-    expect(theme["--font-display"]).toBe('"Newsreader", "Noto Serif SC", Georgia, serif');
-    expect(theme["--font-mono"]).toBe('"JetBrains Mono", ui-monospace, monospace');
+    expect(theme["--font-display"]).toBe(
+      '"Inter Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif',
+    );
+    expect(theme["--font-mono"]).toBe(
+      '"JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace',
+    );
   });
 
   it("uses the canvas, primary text, and tabular numerals as global defaults", () => {

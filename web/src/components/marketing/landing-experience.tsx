@@ -106,10 +106,16 @@ function CompassMark({ inverse = false }: { inverse?: boolean }) {
       viewBox="0 0 40 40"
       fill="none"
     >
-      <rect x="2" y="2" width="36" height="36" rx="12" fill="currentColor" opacity=".09" />
-      <path d="M20 7.5 29 20l-9 12.5L11 20 20 7.5Z" stroke="currentColor" strokeWidth="1.7" />
-      <path d="m20 13 3.3 7-3.3 7-3.3-7 3.3-7Z" fill="currentColor" />
-      <circle cx="20" cy="20" r="2" fill="white" />
+      <defs>
+        <linearGradient id="lo-brand-grad" x1="4" y1="4" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#0F172A" />
+          <stop offset="100%" stopColor="#4F46E5" />
+        </linearGradient>
+      </defs>
+      <rect x="2" y="2" width="36" height="36" rx="11" fill={inverse ? "rgba(255,255,255,0.12)" : "url(#lo-brand-grad)"} />
+      <path d="M20 9.5 27.5 20 20 30.5 12.5 20 20 9.5Z" stroke="white" strokeOpacity="0.88" strokeWidth="1.6" />
+      <path d="m20 14 2.8 6-2.8 6-2.8-6 2.8-6Z" fill="#34D399" />
+      <circle cx="20" cy="20" r="1.8" fill="white" />
     </svg>
   );
 }

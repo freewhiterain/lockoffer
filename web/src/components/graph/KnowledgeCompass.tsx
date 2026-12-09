@@ -4,8 +4,6 @@ import {
   Background,
   Controls,
   MarkerType,
-  MiniMap,
-  Position,
   ReactFlow,
   ReactFlowProvider,
   type Edge,
@@ -74,8 +72,11 @@ function layoutTreeNodes(
   const groups = [...new Set(nodes.map((node) => node.data.domain_group))].sort((a, b) =>
     a.localeCompare(b, "zh-CN"),
   );
-  const positioned: KnowledgeFlowNode[] = [];
-  groups.forEach((group, groupIndex) => {
+  const cols = Math.min(4, Math.max(2, Math.ceil(Math.sqrt(groups.length))));
+  const colWidth = NODE_WIDTH + 34;
+  const rowGap = 32;
+
+  const groupLayouts = groups.map((group) => {
     const groupNodes = nodes.filter((node) => node.data.domain_group === group);
     const groupKeys = new Set(groupNodes.map((node) => node.id));
     const graph = makeDagreGraph(
@@ -83,16 +84,53 @@ function layoutTreeNodes(
       edges.filter((edge) => groupKeys.has(edge.source) && groupKeys.has(edge.target)),
       "TB",
     );
-    for (const node of groupNodes) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    const localNodes = groupNodes.map((node) => {
       const center = graph.node(node.id) as { x: number; y: number };
+      const x = center.x - NODE_WIDTH / 2;
+      const y = center.y - NODE_HEIGHT / 2;
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y + NODE_HEIGHT);
+      return { node, x, y };
+    });
+    return {
+      height: Math.max(NODE_HEIGHT, maxY - minY),
+      localNodes: localNodes.map((item) => ({
+        node: item.node,
+        x: item.x - minX,
+        y: item.y - minY,
+      })),
+    };
+  });
+
+  const rowHeights: number[] = [];
+  groupLayouts.forEach((layout, idx) => {
+    const row = Math.floor(idx / cols);
+    rowHeights[row] = Math.max(rowHeights[row] ?? 0, layout.height);
+  });
+
+  const rowOffsets: number[] = [];
+  let accY = 0;
+  for (let r = 0; r < rowHeights.length; r += 1) {
+    rowOffsets[r] = accY;
+    accY += rowHeights[r] + rowGap;
+  }
+
+  const positioned: KnowledgeFlowNode[] = [];
+  groupLayouts.forEach((layout, idx) => {
+    const col = idx % cols;
+    const row = Math.floor(idx / cols);
+    const offsetX = col * colWidth;
+    const offsetY = rowOffsets[row];
+    for (const item of layout.localNodes) {
       positioned.push({
-        id: node.id,
+        id: item.node.id,
         type: "knowledge",
-        position: {
-          x: groupIndex * 252 + center.x - NODE_WIDTH / 2,
-          y: center.y - NODE_HEIGHT / 2,
-        },
-        data: node.data,
+        position: { x: offsetX + item.x, y: offsetY + item.y },
+        data: item.node.data,
       });
     }
   });
@@ -103,7 +141,7 @@ function layoutConnectionNodes(
   nodes: KnowledgeGraphNode[],
   edges: KnowledgeGraphEdge[],
 ): KnowledgeFlowNode[] {
-  const graph = makeDagreGraph(nodes, edges, "LR");
+  const graph = makeDagreGraph(nodes, edges, "TB");
   return nodes.map((node) => {
     const center = graph.node(node.id) as { x: number; y: number };
     return {
@@ -137,12 +175,10 @@ function KnowledgeCompassCanvas({ graph, onNodeSelect }: KnowledgeCompassProps) 
         target: edge.target,
         type: "smoothstep",
         markerEnd: { type: MarkerType.ArrowClosed },
-        style: { stroke: "#CBD5D0", strokeWidth: 1.2 },
+        style: { stroke: "#CBD5E1", strokeWidth: 1.4 },
       })),
     [graph.edges],
   );
-  const groupCount = new Set(graph.nodes.map((node) => node.data.domain_group)).size;
-  const canvasWidth = view === "tree" ? Math.max(600, groupCount * 252) : Math.max(600, graph.nodes.length * 200);
 
   if (graph.nodes.length === 0) {
     return (
@@ -189,13 +225,15 @@ function KnowledgeCompassCanvas({ graph, onNodeSelect }: KnowledgeCompassProps) 
       </div>
       <div className="graph-scroll-region">
         <ReactFlowProvider>
-          <div className="knowledge-flow-canvas" style={{ minWidth: canvasWidth }}>
+          <div className="knowledge-flow-canvas" style={{ width: "100%" }}>
             <ReactFlow
+              key={view}
               attributionPosition="bottom-left"
               edges={edges}
               fitView
-              maxZoom={1.45}
-              minZoom={0.35}
+              fitViewOptions={{ padding: 0.12, maxZoom: 1.05 }}
+              maxZoom={1.5}
+              minZoom={0.2}
               nodes={nodes}
               nodeTypes={nodeTypes}
               nodesConnectable={false}
@@ -203,22 +241,8 @@ function KnowledgeCompassCanvas({ graph, onNodeSelect }: KnowledgeCompassProps) 
               onNodeClick={(_event, node) => onNodeSelect(node.data.topic_key)}
               proOptions={{ hideAttribution: true }}
             >
-              <Background color="#DDE5E1" gap={22} size={1} />
+              <Background color="#CBD5E1" gap={22} size={1.1} />
               <Controls showInteractive={false} />
-              <MiniMap
-                nodeColor={(node) => {
-                  const data = node.data as KnowledgeNodeData;
-                  return data.status === "mastered" || data.status === "proficient"
-                    ? "#0D9488"
-                    : data.status === "at_risk"
-                      ? "#D97706"
-                      : data.status === "gap"
-                        ? "#DC2626"
-                        : "#64748B";
-                }}
-                pannable
-                zoomable
-              />
             </ReactFlow>
           </div>
         </ReactFlowProvider>

@@ -169,12 +169,7 @@ export default function LibraryPage() {
 
   return (
     <div className="career-page library-page">
-      <header className="career-page-heading">
-        <div>
-          <p className="workspace-eyebrow">PERSONAL KNOWLEDGE / 06</p>
-          <h1>资料库</h1>
-          <p>把项目、面经与技术笔记整理成可检索、可溯源的个人知识。</p>
-        </div>
+      <div className="workspace-compact-bar">
         <div className="library-heading-actions">
           <span className="career-heading-mark"><BookOpen size={14} /> 私有知识空间</span>
           <button
@@ -195,7 +190,7 @@ export default function LibraryPage() {
             type="file"
           />
         </div>
-      </header>
+      </div>
 
       {error && <p className="career-error" role="alert">{error}</p>}
 

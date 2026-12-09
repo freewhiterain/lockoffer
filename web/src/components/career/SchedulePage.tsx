@@ -257,10 +257,9 @@ export default function SchedulePage() {
 
   return (
     <div className="career-page schedule-page">
-      <header className="career-page-heading">
-        <div><p className="workspace-eyebrow">INTERVIEW CALENDAR / 03</p><h1>面试日程</h1><p>把时间留给关键准备，提前看见每个冲刺节点。</p></div>
+      <div className="workspace-compact-bar">
         <button className="button button-primary schedule-add-button" onClick={() => openCreate()} type="button"><CalendarPlus size={15} />新增日程</button>
-      </header>
+      </div>
 
       <section className="schedule-calendar-panel">
         <header className="schedule-calendar-toolbar">

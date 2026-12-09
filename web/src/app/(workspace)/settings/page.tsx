@@ -266,14 +266,7 @@ export default function SettingsPage() {
 
   return (
     <div className="studio-page">
-      <header className="studio-page-header">
-        <div>
-          <p className="workspace-eyebrow">SETTINGS & MEMORY AUDIT</p>
-          <h1>工作台设置与记忆审计</h1>
-          <p className="studio-page-subtitle">
-            管理求职目标、验证实时 AI 模型连通性，并透明审查或删除每一条长期记忆来源。
-          </p>
-        </div>
+      <div className="workspace-compact-bar is-start">
         <div className="studio-tabs" role="tablist" aria-label="设置分组">
           <button
             type="button"
@@ -300,7 +293,7 @@ export default function SettingsPage() {
             <ShieldCheck size={15} /> 问题清单 ({issues.length})
           </button>
         </div>
-      </header>
+      </div>
 
       {error && (
         <div className="studio-alert is-danger" role="alert">

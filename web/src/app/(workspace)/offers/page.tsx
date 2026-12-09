@@ -224,14 +224,7 @@ export default function OffersPage() {
 
   return (
     <div className="studio-page">
-      <header className="studio-page-header">
-        <div>
-          <p className="workspace-eyebrow">OFFER DECISION STUDIO</p>
-          <h1>Offer 对比决策台</h1>
-          <p className="studio-page-subtitle">
-            拆解首年总包、现金流与长期成长，按你的真实权重算出推荐排序，并一键生成谈薪策略。
-          </p>
-        </div>
+      <div className="workspace-compact-bar">
         <div className="studio-header-actions">
           {items.length === 0 && (
             <button
@@ -253,7 +246,7 @@ export default function OffersPage() {
             {aiBusy ? "DeepSeek 正在权衡分析…" : "AI 综合权衡与谈薪建议"}
           </button>
         </div>
-      </header>
+      </div>
 
       {error && (
         <div className="studio-alert is-danger" role="alert">

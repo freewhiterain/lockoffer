@@ -86,10 +86,9 @@ export default function ApplicationBoardPage() {
   const metrics = board?.metrics;
   return (
     <div className="career-page board-page">
-      <header className="career-page-heading">
-        <div><p className="workspace-eyebrow">APPLICATION PIPELINE / 02</p><h1>投递看板</h1><p>每一次推进都有据可查，下一步准备一目了然。</p></div>
+      <div className="workspace-compact-bar">
         <button className="button button-secondary" onClick={() => router.push("/jobs")} type="button"><BriefcaseBusiness size={15} />添加岗位</button>
-      </header>
+      </div>
 
       {metrics && <section aria-label="投递漏斗指标" className="board-metrics">
         <Metric label="投递总数" value={metrics.total} detail="收藏机会持续沉淀" />
@@ -110,7 +109,7 @@ export default function ApplicationBoardPage() {
       {schedulePrompt && <div className="career-modal-backdrop" onClick={() => setSchedulePrompt(null)}>
         <section aria-label="快捷创建面试日程" aria-modal="true" className="schedule-suggestion-modal" onClick={(event) => event.stopPropagation()} role="dialog">
           <span className="schedule-suggestion-icon"><CalendarPlus size={19} /></span>
-          <p className="workspace-eyebrow">NEXT STEP</p><h2>面试阶段已更新</h2>
+          <h2>面试阶段已更新</h2>
           <p>{schedulePrompt.company} · {schedulePrompt.title}，要顺手安排面试时间吗？</p>
           <button className="button button-primary" onClick={() => router.push(`/schedule?application_id=${encodeURIComponent(schedulePrompt.id)}`)} type="button">前往面试日程<ArrowRight size={15} /></button>
           <button className="schedule-suggestion-dismiss" onClick={() => setSchedulePrompt(null)} type="button">稍后安排</button>

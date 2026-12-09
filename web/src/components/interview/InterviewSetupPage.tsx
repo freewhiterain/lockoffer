@@ -104,20 +104,15 @@ export default function InterviewSetupPage() {
 
   return (
     <div className="interview-setup-page">
-      <header className="interview-page-heading">
-        <div>
-          <span className="interview-eyebrow"><Sparkles size={13} /> INTERVIEW STUDIO</span>
-          <h1>把下一场面试，练成一次可复盘的进步</h1>
-          <p>按你的岗位、准备时间和长期记忆生成一份确定性练习蓝图。</p>
-        </div>
-        {overview && (
+      {overview && (
+        <div className="workspace-compact-bar">
           <div className="interview-memory-pill" aria-label="长期记忆概览">
             <span>{overview.memory_summary.assessed_topics} 个已评估考点</span>
             <b>{overview.memory_summary.gap_topics + overview.memory_summary.at_risk_topics}</b>
             <span>个优先补强</span>
           </div>
-        )}
-      </header>
+        </div>
+      )}
 
       {error && <div className="interview-inline-error" role="alert">{error}</div>}
 

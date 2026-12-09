@@ -1212,7 +1212,34 @@ h1, h2, h3, h4 {
 }
 
 .workspace-content {
-  padding: 24px 32px 44px;
+  padding: 20px 32px 44px;
+}
+
+.workspace-compact-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.workspace-compact-bar.is-start {
+  justify-content: flex-start;
+}
+
+.career-page > .workspace-compact-bar,
+.studio-page > .workspace-compact-bar,
+.resume-list-page > .workspace-compact-bar {
+  margin-bottom: 0;
+}
+
+/* Strip decorative English uppercase eyebrow kickers across workspace pages */
+.workspace-content p.workspace-eyebrow,
+.workspace-content span.workspace-eyebrow,
+.workspace-content p.review-eyebrow,
+.workspace-content span.interview-eyebrow {
+  display: none !important;
 }
 
 .command-backdrop {

@@ -119,23 +119,14 @@ export default function JobInboxPage() {
 
   return (
     <div className="career-page jobs-page">
-      <header className="career-page-heading">
-        <div>
-          <p className="workspace-eyebrow">OPPORTUNITY INBOX / 01</p>
-          <h1>JD 智能收件箱</h1>
-          <p>把招聘原文整理成清晰要求，留住值得认真准备的机会。</p>
-        </div>
-        <span className="career-heading-mark"><BriefcaseBusiness size={19} />{jobs.length} 个机会</span>
-      </header>
-
       <section aria-labelledby="jd-ingest-title" className="jd-ingest-card">
         <div className="jd-ingest-copy">
           <span className="jd-ingest-icon"><Sparkles size={18} /></span>
           <div>
-            <p className="workspace-eyebrow">CAPTURE A ROLE</p>
             <h2 id="jd-ingest-title">粘贴 JD 文本 / 招聘链接，一键整理</h2>
             <p>招聘链接会经过安全检查。需要登录的页面可直接复制职位描述。</p>
           </div>
+          <span className="career-heading-mark" style={{ marginLeft: "auto" }}><BriefcaseBusiness size={15} />{jobs.length} 个机会</span>
         </div>
         <div aria-label="输入方式" className="jd-source-switch" role="group">
           <button aria-pressed={mode === "text"} className={mode === "text" ? "is-active" : ""} onClick={() => setMode("text")} type="button"><FileText size={14} />粘贴文本</button>
@@ -174,7 +165,7 @@ export default function JobInboxPage() {
 
       <section className="jd-inbox-section">
         <div className="career-section-heading">
-          <div><p className="workspace-eyebrow">SAVED OPPORTUNITIES</p><h2>已收藏的岗位</h2></div>
+          <div><h2>已收藏的岗位</h2></div>
           <label className="career-search"><Search size={15} /><input aria-label="搜索岗位" onChange={(event) => setQuery(event.target.value)} placeholder="搜索公司、岗位" value={query} /></label>
         </div>
         {loading ? <div className="career-loading" role="status">正在载入 JD 收件箱…</div> : filteredJobs.length ? (

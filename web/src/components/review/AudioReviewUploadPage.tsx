@@ -148,20 +148,15 @@ export default function AudioReviewUploadPage({ pollIntervalMs = 1200 }: AudioRe
 
   return (
     <main className="review-upload-page">
-      <header className="review-upload-heading">
-        <div>
-          <p className="review-eyebrow"><span /> REAL INTERVIEW REVIEW</p>
-          <h1>把真实对话，变成下一次的底气。</h1>
-          <p className="review-upload-intro">上传面试录音，LockOffer 会为你整理问答、表达表现与下一步值得补齐的考点。</p>
-        </div>
-        <div className="review-upload-trust"><ShieldCheck size={17} /><span>仅你本人可查看的私密复盘</span></div>
-      </header>
+      <div className="workspace-compact-bar">
+        <div className="review-upload-trust"><ShieldCheck size={15} /><span>仅你本人可查看的私密复盘</span></div>
+      </div>
 
       <div className="review-upload-layout">
         <section className="review-upload-card">
           <div className="review-section-heading">
             <span className="review-icon-tile"><Upload size={18} /></span>
-            <div><p className="review-eyebrow">01 / ADD RECORDING</p><h2>添加面试录音</h2></div>
+            <div><h2>添加面试录音</h2></div>
           </div>
 
           <label

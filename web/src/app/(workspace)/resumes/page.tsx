@@ -56,7 +56,7 @@ export default function ResumeListPage() {
 
   return (
     <div className="workspace-page resume-list-page">
-      <header className="resume-list-heading"><div><p className="workspace-eyebrow">RESUME WORKSPACE</p><h1>我的简历</h1><p>管理不同岗位版本，编辑后自动保存并保留历史记录。</p></div><div><Link className="button button-quiet" href="/templates">浏览模板</Link><Link className="button button-primary" href="/resumes/new"><FilePlus2 size={15} />新建简历</Link></div></header>
+      <div className="workspace-compact-bar"><Link className="button button-quiet" href="/templates">浏览模板</Link><Link className="button button-primary" href="/resumes/new"><FilePlus2 size={15} />新建简历</Link></div>
       {error && <div className="resume-error-banner" role="alert"><AlertCircle size={15} />{error}</div>}
       {busy ? <div className="resume-list-state" role="status">正在载入你的简历…</div> : resumes.length ? (
         <div className="resume-list-grid">{resumes.map((resume) => <article className="resume-list-card" key={resume.id}>

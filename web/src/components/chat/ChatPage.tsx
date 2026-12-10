@@ -22,6 +22,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, type FormEven
 import { ApiError, apiRequest } from "@/lib/api";
 import { loadAuthSession } from "@/lib/auth";
 import { streamApiEvents } from "@/lib/sse";
+import AppSelect from "@/components/shared/AppSelect";
 import MarkdownContent from "@/components/shared/MarkdownContent";
 
 interface ChatThread {
@@ -110,6 +111,7 @@ export default function ChatPage() {
   const sourceParam = searchParams.get("doc_id") ?? searchParams.get("doc");
   const applicationParam = searchParams.get("application_id");
   const [token, setToken] = useState<string | null>(null);
+  const [userName, setUserName] = useState("我");
   const [threads, setThreads] = useState<ChatThread[]>([]);
   const [activeThread, setActiveThread] = useState<ChatThread | null>(null);
   const [documents, setDocuments] = useState<LibraryDocument[]>([]);
@@ -166,6 +168,7 @@ export default function ChatPage() {
     }
     const accessToken = session.access_token;
     setToken(accessToken);
+    setUserName(session.user.name || "我");
     let cancelled = false;
     async function initialize() {
       try {
@@ -360,10 +363,7 @@ export default function ChatPage() {
       <section className="chat-main">
         <header className="chat-main-header">
           <div><h2>{activeThread?.title ?? "正在准备对话"}</h2></div>
-          <label className="chat-application-select"><span>关联投递</span><select aria-label="关联投递" onChange={(event) => setSelectedApplication(event.target.value)} value={selectedApplication}>
-            <option value="">不关联</option>
-            {applications.map((application) => <option key={application.id} value={application.id}>{application.company} · {application.title}</option>)}
-          </select></label>
+          <label className="chat-application-select"><span>关联投递</span><AppSelect ariaLabel="关联投递" onChange={setSelectedApplication} value={selectedApplication} options={[{ value: "", label: "不关联" }, ...applications.map((application) => ({ value: application.id, label: `${application.company} · ${application.title}` }))]} size="sm" /></label>
         </header>
 
         {error && <p className="career-error" role="alert">{error}</p>}
@@ -385,9 +385,9 @@ export default function ChatPage() {
               <div className="chat-message-list">
                 {messages.map((message) => (
                   <article className={`chat-message is-${message.role}`} key={message.id}>
-                    <div className="chat-message-avatar">{message.role === "assistant" ? <Sparkles size={14} /> : "我"}</div>
+                    <div className="chat-message-avatar">{message.role === "assistant" ? <Sparkles size={14} /> : userName.slice(0, 1) || "我"}</div>
                     <div className="chat-message-body">
-                      <p className="chat-message-label">{message.role === "assistant" ? "LockOffer AI 搭档" : "你"}</p>
+                      <p className="chat-message-label">{message.role === "assistant" ? "LockOffer AI 搭档" : userName}</p>
                       <div className="chat-message-content">{message.content ? <MarkdownContent content={message.content} /> : (streaming && message.role === "assistant" ? <span className="chat-thinking"><LoaderCircle className="career-spinner" size={13} />正在梳理上下文…</span> : null)}</div>
                       {message.citations.length > 0 && <div aria-label="回答来源" className="chat-citations">
                         {message.citations.map((citation) => <button key={`${message.id}-${citation.chunk_id ?? citation.index}`} onClick={() => setActiveCitation(citation)} type="button"><BookOpen size={13} /><span>{citation.title}<small>{citation.heading_path || "原文片段"}</small></span><ChevronRight size={13} /></button>)}
@@ -421,7 +421,7 @@ export default function ChatPage() {
               <button aria-expanded={referencePickerOpen} className="chat-reference-toggle" onClick={() => setReferencePickerOpen((current) => !current)} type="button"><BookOpen size={14} />引用资料{selectedDocumentIds.length > 0 && <span>{selectedDocumentIds.length}</span>}<ChevronDown size={12} /></button>
               <label className="chat-auto-retrieve"><input checked={autoRetrieve} onChange={(event) => setAutoRetrieve(event.target.checked)} type="checkbox" />自动检索</label>
               <div aria-label="选择模型" className="chat-model-switch"><button aria-pressed={model === "fast"} onClick={() => setModel("fast")} type="button">极速</button><button aria-pressed={model === "strong"} onClick={() => setModel("strong")} type="button">深度</button></div>
-              {modelProfiles && modelProfiles.profiles.length > 0 && <label className="chat-profile-picker"><span className="sr-only">模型配置</span><select aria-label="模型配置" onChange={(event) => setSelectedProfileId(event.target.value)} value={selectedProfileId}><option value={modelProfiles.default_profile.id}>默认模型</option>{modelProfiles.profiles.filter((item) => item.id !== modelProfiles.default_profile.id).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
+              {modelProfiles && modelProfiles.profiles.length > 0 && <label className="chat-profile-picker"><span className="sr-only">模型配置</span><AppSelect ariaLabel="模型配置" onChange={setSelectedProfileId} value={selectedProfileId} options={[{ value: modelProfiles.default_profile.id, label: "默认模型" }, ...modelProfiles.profiles.filter((item) => item.id !== modelProfiles.default_profile.id).map((item) => ({ value: item.id, label: item.name }))]} size="sm" /></label>}
               <button className="chat-model-settings-link" onClick={() => router.push("/settings")} type="button">配置模型</button>
             </div>
             {streaming ? <button aria-label="停止生成" className="chat-send-button is-stop" onClick={() => abortRef.current?.abort()} type="button"><CircleStop size={16} />停止</button> : <button aria-label="发送消息" className="chat-send-button" disabled={!input.trim() || loading} type="submit"><Send size={15} /></button>}

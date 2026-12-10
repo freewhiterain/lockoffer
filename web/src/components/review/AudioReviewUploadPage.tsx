@@ -6,6 +6,7 @@ import { ArrowRight, Check, FileAudio2, LoaderCircle, Mic2, ShieldCheck, Upload,
 
 import { apiRequest } from "@/lib/api";
 import { loadAuthSession } from "@/lib/auth";
+import AppSelect from "@/components/shared/AppSelect";
 import {
   AUDIO_REVIEW_STAGES,
   type AudioReviewJobStatus,
@@ -186,15 +187,14 @@ export default function AudioReviewUploadPage({ pollIntervalMs = 1200 }: AudioRe
           )}
 
           <label className="review-field-label" htmlFor="review-application">关联投递（可选）</label>
-          <select
+            <AppSelect
             id="review-application"
-            aria-label="关联投递（可选）"
+            ariaLabel="关联投递（可选）"
             value={applicationId}
-            onChange={(event) => setApplicationId(event.target.value)}
-          >
-            <option value="">暂不关联投递</option>
-            {applications.map((application) => <option key={application.id} value={application.id}>{application.company} · {application.title}</option>)}
-          </select>
+            onChange={setApplicationId}
+            size="lg"
+            options={[{ value: "", label: "暂不关联投递" }, ...applications.map((application) => ({ value: application.id, label: `${application.company} · ${application.title}` }))]}
+          />
 
           {taskError && <p className="review-inline-error" role="alert">{taskError}</p>}
           <button
@@ -218,9 +218,9 @@ export default function AudioReviewUploadPage({ pollIntervalMs = 1200 }: AudioRe
             <h2>从一段录音，到一份可行动的复盘</h2>
             <p>保留真实表达与原话证据，帮你找到值得带走的亮点和下一次可以练习的细节。</p>
             <ol className="review-process-list">
-              <li><span>01</span><div><strong>听见回答</strong><small>整理对话与关键表达</small></div></li>
-              <li><span>02</span><div><strong>看见表现</strong><small>回顾节奏、结构与考点</small></div></li>
-              <li><span>03</span><div><strong>准备下一次</strong><small>保存面后待补考点</small></div></li>
+            <li><span className="review-step-badge is-blue">1</span><div><strong>听见回答</strong><small>整理对话与关键表达</small></div></li>
+            <li><span className="review-step-badge is-teal">2</span><div><strong>看见表现</strong><small>回顾节奏、结构与考点</small></div></li>
+            <li><span className="review-step-badge is-green">3</span><div><strong>准备下一次</strong><small>保存面后待补考点</small></div></li>
             </ol>
           </section>
 
@@ -233,7 +233,7 @@ export default function AudioReviewUploadPage({ pollIntervalMs = 1200 }: AudioRe
                   const complete = phase !== "failed" && (index < currentStage || (progress >= 100 && index === currentStage));
                   const active = phase !== "failed" && index === currentStage && progress < 100;
                   return <li key={stage.label} className={complete ? "is-complete" : active ? "is-active" : ""}>
-                    <span className="review-stage-check">{complete ? <Check size={13} /> : String(index + 1).padStart(2, "0")}</span><span>{stage.label}</span>{active && <LoaderCircle size={14} className="review-spinner" />}
+                  <span className="review-stage-check">{complete ? <Check size={13} /> : index + 1}</span><span>{stage.label}</span>{active && <LoaderCircle size={14} className="review-spinner" />}
                   </li>;
                 })}
               </ol>

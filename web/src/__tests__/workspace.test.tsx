@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -186,6 +186,20 @@ describe("workspace shell and dashboard", () => {
     fireEvent.keyDown(document, { key: "k", ctrlKey: true });
     expect(screen.getByRole("dialog", { name: "快速跳转" })).toBeInTheDocument();
     expect(screen.getByRole("searchbox", { name: "搜索页面与内容" })).toBeInTheDocument();
+  });
+
+  it("opens personal settings from the user menu and keeps settings in quick search", async () => {
+    apiRequestMock.mockResolvedValue(overview);
+    render(<WorkspaceLayout><p>Workspace content</p></WorkspaceLayout>);
+
+    fireEvent.click(screen.getByRole("button", { name: /林知远/ }));
+    const accountMenu = screen.getByRole("menu", { name: "账户与个人设置" });
+    expect(within(accountMenu).getByText("lin@example.com")).toBeInTheDocument();
+    expect(within(accountMenu).getByRole("menuitem", { name: "AI 模型配置中心" })).toHaveAttribute("href", "/settings?tab=models");
+    expect(within(accountMenu).getByRole("menuitem", { name: "退出登录" })).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: "k", ctrlKey: true });
+    expect(screen.getByRole("button", { name: /设置与记忆/ })).toBeInTheDocument();
   });
 
   it("renders overview, switches compass views, and opens the evidence drawer", async () => {

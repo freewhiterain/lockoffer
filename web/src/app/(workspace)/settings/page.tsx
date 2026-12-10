@@ -21,6 +21,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { ApiError, apiRequest } from "@/lib/api";
 import { loadAuthSession, saveAuthSession } from "@/lib/auth";
 import { fetchTtsAudioBlob } from "@/lib/voice";
+import AppSelect from "@/components/shared/AppSelect";
 
 interface UserProfile {
   id: string;
@@ -106,6 +107,20 @@ const DEFAULT_SPEECH_SETTINGS: SpeechSettings = {
   local_asr_model: "iic/SenseVoiceSmall", tts_provider: "edge_tts", tts_voice: "zh-CN-YunxiNeural",
   tts_rate: "+0%", auto_vad: true, vad_silence_ms: 2000,
 };
+
+type SettingsTab = "profile" | "models" | "speech" | "memory" | "issues";
+const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
+  { id: "profile", label: "个人资料" },
+  { id: "models", label: "模型配置" },
+  { id: "speech", label: "语音引擎" },
+  { id: "memory", label: "记忆来源" },
+  { id: "issues", label: "问题清单" },
+];
+
+function readSettingsTab(search: string): SettingsTab {
+  const requested = new URLSearchParams(search).get("tab");
+  return SETTINGS_TABS.some((tab) => tab.id === requested) ? requested as SettingsTab : "profile";
+}
 
 const ASR_OPTIONS: Array<{ value: AsrProvider; label: string; description: string }> = [
   { value: "browser", label: "浏览器原生语音", description: "免配置、零延迟，直接调用 Chrome / Edge 语音识别" },
@@ -201,6 +216,18 @@ const LEVEL_OPTIONS = [
   { value: "senior", label: "社招高级（3年以上）" },
 ];
 
+function normalizeRoleOption(value: string | null | undefined): string {
+  const raw = (value ?? "").trim();
+  if (!raw) return "backend";
+  if (ROLE_OPTIONS.some((opt) => opt.value === raw)) return raw;
+  if (/前端|frontend/i.test(raw)) return "frontend";
+  if (/算法|agent|ai|大模型|algorithm/i.test(raw)) return "algorithm";
+  if (/产品|pm/i.test(raw)) return "pm";
+  if (/运营|增长|ops/i.test(raw)) return "ops";
+  if (/设计|design|ui|ux/i.test(raw)) return "design";
+  return "backend";
+}
+
 function formatTime(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "近期";
@@ -215,7 +242,7 @@ function formatTime(value: string): string {
 export default function SettingsPage() {
   const router = useRouter();
   const [token, setToken] = useState<string | null>(null);
-  const [tab, setTab] = useState<"profile" | "memory" | "issues" | "speech">("profile");
+  const [tab, setTab] = useState<SettingsTab>("profile");
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
   const [modelSettings, setModelSettings] = useState<ModelSettings | null>(null);
@@ -256,8 +283,8 @@ export default function SettingsPage() {
       ]);
       setProfile(me);
       setName(me.name);
-      setTargetRole(me.target_role || "backend");
-      setTargetLevel(me.target_level || "campus");
+      setTargetRole(normalizeRoleOption(me.target_role));
+      setTargetLevel(LEVEL_OPTIONS.some((opt) => opt.value === me.target_level) ? me.target_level : "campus");
       setAiStatus(status);
       if (models) setModelSettings(models);
       setSources(sourceList);
@@ -374,6 +401,18 @@ export default function SettingsPage() {
     setToken(session.access_token);
     void loadAll(session.access_token);
   }, [loadAll, router]);
+
+  useEffect(() => {
+    const syncTab = () => setTab(readSettingsTab(window.location.search));
+    syncTab();
+    window.addEventListener("popstate", syncTab);
+    return () => window.removeEventListener("popstate", syncTab);
+  }, []);
+
+  function changeTab(nextTab: SettingsTab) {
+    setTab(nextTab);
+    router.replace(`/settings?tab=${nextTab}`, { scroll: false });
+  }
 
   async function saveProfile(event: React.FormEvent) {
     event.preventDefault();
@@ -534,15 +573,18 @@ export default function SettingsPage() {
             type="button"
             role="tab"
             aria-selected={tab === "profile"}
-            onClick={() => setTab("profile")}
+            onClick={() => changeTab("profile")}
           >
-            <UserCog size={15} /> 目标与模型
+            <UserCog size={15} /> 个人资料
+          </button>
+          <button type="button" role="tab" aria-selected={tab === "models"} onClick={() => changeTab("models")}>
+            <Sparkles size={15} /> 模型配置
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={tab === "memory"}
-            onClick={() => setTab("memory")}
+            onClick={() => changeTab("memory")}
           >
             <Database size={15} /> 记忆来源 ({sources.length})
           </button>
@@ -550,11 +592,11 @@ export default function SettingsPage() {
             type="button"
             role="tab"
             aria-selected={tab === "issues"}
-            onClick={() => setTab("issues")}
+            onClick={() => changeTab("issues")}
           >
             <ShieldCheck size={15} /> 问题清单 ({issues.length})
           </button>
-          <button type="button" role="tab" aria-selected={tab === "speech"} onClick={() => setTab("speech")}>
+          <button type="button" role="tab" aria-selected={tab === "speech"} onClick={() => changeTab("speech")}>
             <Volume2 size={15} /> 语音引擎
           </button>
         </div>
@@ -572,9 +614,9 @@ export default function SettingsPage() {
         </div>
       )}
 
-      {tab === "profile" && (
+      {(tab === "profile" || tab === "models") && (
         <div className="settings-two-col">
-          <section className="studio-card">
+          <section className="studio-card" hidden={tab !== "profile"}>
             <div className="studio-card-head">
               <div>
                 <h2>求职画像与目标</h2>
@@ -597,23 +639,11 @@ export default function SettingsPage() {
               <div className="studio-field-row">
                 <label className="studio-field">
                   <span>主攻岗位方向</span>
-                  <select value={targetRole} onChange={(e) => setTargetRole(e.target.value)}>
-                    {ROLE_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                  <AppSelect ariaLabel="主攻岗位方向" value={targetRole} onChange={setTargetRole} options={ROLE_OPTIONS} />
                 </label>
                 <label className="studio-field">
                   <span>目标职级</span>
-                  <select value={targetLevel} onChange={(e) => setTargetLevel(e.target.value)}>
-                    {LEVEL_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                  <AppSelect ariaLabel="目标职级" value={targetLevel} onChange={setTargetLevel} options={LEVEL_OPTIONS} />
                 </label>
               </div>
               <button className="button button-primary" type="submit" disabled={busy}>
@@ -622,7 +652,7 @@ export default function SettingsPage() {
             </form>
           </section>
 
-          <section className="studio-card settings-model-center">
+          <section className="studio-card settings-model-center" hidden={tab !== "models"}>
             <div className="studio-card-head settings-model-heading"><div><h2>模型配置中心</h2><p className="studio-card-desc">管理默认引擎与兼容 OpenAI 接口的自定义模型。</p></div><button className="button button-primary" type="button" onClick={() => openModelForm()}><Plus size={15} />添加自定义模型</button></div>
             {modelSettings && <div className="settings-active-summary"><span className="studio-badge is-brand">当前使用</span><strong>{modelSettings.profiles.find((item) => item.id === modelSettings.active_profile_id)?.name ?? modelSettings.default_profile.name ?? "系统默认模型"}</strong><span className="mono">{modelSettings.profiles.find((item) => item.id === modelSettings.active_profile_id)?.model_fast ?? modelSettings.default_profile.model_fast}</span></div>}
             <div className="settings-model-list">
@@ -760,14 +790,14 @@ export default function SettingsPage() {
 
             {speechSettings.asr_provider === "browser" && <p className="settings-speech-note">无需 API Key，Chrome / Edge 会直接使用浏览器内置语音识别。</p>}
             {speechSettings.asr_provider === "openai_compatible" && <div className="settings-speech-fields">
-              <div className="settings-provider-presets">{ASR_PRESETS.map((preset) => <button key={preset.name} type="button" onClick={() => applyAsrPreset(preset)}>{preset.name}</button>)}</div>
+              <div className="settings-provider-presets">{ASR_PRESETS.map((preset) => <button className={speechSettings.asr_base_url.replace(/\/$/, "") === preset.baseUrl.replace(/\/$/, "") ? "is-active" : ""} key={preset.name} type="button" onClick={() => applyAsrPreset(preset)}>{preset.name}</button>)}</div>
               <label className="studio-field"><span>API Base URL</span><input aria-label="API Base URL" type="url" placeholder="https://api.openai.com/v1" value={speechSettings.asr_base_url} onChange={(event) => setSpeechSettings((current) => ({ ...current, asr_base_url: event.target.value }))} /></label>
               <label className="studio-field"><span>API Key</span><span className="settings-model-key"><input aria-label="API Key" autoComplete="new-password" type={showSpeechKey ? "text" : "password"} placeholder={speechSettings.asr_api_key_configured ? "已配置 sk-****xxxx，留空保持不变" : "输入 ASR API Key"} value={speechSettings.asr_api_key} onChange={(event) => setSpeechSettings((current) => ({ ...current, asr_api_key: event.target.value }))} /><button aria-label={showSpeechKey ? "隐藏 ASR API Key" : "显示 ASR API Key"} onClick={() => setShowSpeechKey((shown) => !shown)} type="button">{showSpeechKey ? <EyeOff size={15} /> : <Eye size={15} />}</button></span></label>
               <label className="studio-field"><span>模型名称</span><input aria-label="模型名称" placeholder="FunAudioLLM/SenseVoiceSmall" value={speechSettings.asr_model} onChange={(event) => setSpeechSettings((current) => ({ ...current, asr_model: event.target.value }))} /></label>
             </div>}
             {speechSettings.asr_provider === "dashscope" && <div className="settings-speech-fields">
               <label className="studio-field"><span>DashScope API Key</span><span className="settings-model-key"><input aria-label="DashScope API Key" autoComplete="new-password" type={showDashscopeKey ? "text" : "password"} placeholder={speechSettings.dashscope_api_key_configured ? "已配置 sk-****xxxx，留空保持不变" : "输入 DashScope API Key"} value={speechSettings.dashscope_api_key} onChange={(event) => setSpeechSettings((current) => ({ ...current, dashscope_api_key: event.target.value }))} /><button aria-label={showDashscopeKey ? "隐藏 DashScope API Key" : "显示 DashScope API Key"} onClick={() => setShowDashscopeKey((shown) => !shown)} type="button">{showDashscopeKey ? <EyeOff size={15} /> : <Eye size={15} />}</button></span></label>
-              <label className="studio-field"><span>识别模型</span><select aria-label="识别模型" value={speechSettings.dashscope_model} onChange={(event) => setSpeechSettings((current) => ({ ...current, dashscope_model: event.target.value }))}><option value="paraformer-v2">paraformer-v2</option><option value="paraformer-realtime-v2">paraformer-realtime-v2</option></select></label>
+              <label className="studio-field"><span>识别模型</span><AppSelect ariaLabel="识别模型" value={speechSettings.dashscope_model} onChange={(value) => setSpeechSettings((current) => ({ ...current, dashscope_model: value }))} size="lg" options={[{ value: "paraformer-v2", label: "paraformer-v2" }, { value: "paraformer-realtime-v2", label: "paraformer-realtime-v2" }]} /></label>
             </div>}
             {speechSettings.asr_provider === "local_sensevoice" && <div className="settings-speech-fields">
               <label className="studio-field"><span>本地接口地址</span><input aria-label="本地接口地址" type="url" value={speechSettings.local_asr_url} onChange={(event) => setSpeechSettings((current) => ({ ...current, local_asr_url: event.target.value }))} /></label>
@@ -780,13 +810,11 @@ export default function SettingsPage() {
             <div className="studio-card-head"><div><h2>面试官语音（TTS）与停顿检测</h2><p className="studio-card-desc">设置题目播报音色与候选人停顿判定方式。</p></div></div>
             <div className="settings-speech-fields">
               <fieldset className="settings-speech-choice"><legend>播报方式</legend><label><input type="radio" name="tts-provider" value="edge_tts" checked={speechSettings.tts_provider === "edge_tts"} onChange={() => setSpeechSettings((current) => ({ ...current, tts_provider: "edge_tts" }))} />Edge-TTS 拟真神经语音（免费推荐）</label><label><input type="radio" name="tts-provider" value="browser" checked={speechSettings.tts_provider === "browser"} onChange={() => setSpeechSettings((current) => ({ ...current, tts_provider: "browser" }))} />浏览器默认朗读</label></fieldset>
-              <label className="studio-field"><span>面试官音色</span><select aria-label="面试官音色" value={speechSettings.tts_voice} onChange={(event) => setSpeechSettings((current) => ({ ...current, tts_voice: event.target.value }))}>
-                <option value="zh-CN-YunxiNeural">云希 · 沉稳男声（技术面试官推荐）</option><option value="zh-CN-XiaoxiaoNeural">晓晓 · 亲和女声（自然流畅）</option><option value="zh-CN-YunjianNeural">云健 · 资深架构师男声</option><option value="zh-CN-XiaoyiNeural">晓伊 · 清晰干练女声</option>
-              </select></label>
-              <label className="studio-field"><span>播报语速</span><select aria-label="播报语速" value={speechSettings.tts_rate} onChange={(event) => setSpeechSettings((current) => ({ ...current, tts_rate: event.target.value }))}><option value="-10%">-10% 稍慢</option><option value="+0%">+0% 标准</option><option value="+10%">+10% 稍快</option><option value="+15%">+15% 紧凑</option></select></label>
+              <label className="studio-field"><span>面试官音色</span><AppSelect ariaLabel="面试官音色" value={speechSettings.tts_voice} onChange={(value) => setSpeechSettings((current) => ({ ...current, tts_voice: value }))} size="lg" options={[{ value: "zh-CN-YunxiNeural", label: "云希 · 沉稳男声（技术面试官推荐）" }, { value: "zh-CN-XiaoxiaoNeural", label: "晓晓 · 亲和女声（自然流畅）" }, { value: "zh-CN-YunjianNeural", label: "云健 · 资深架构师男声" }, { value: "zh-CN-XiaoyiNeural", label: "晓伊 · 清晰干练女声" }]} /></label>
+              <label className="studio-field"><span>播报语速</span><AppSelect ariaLabel="播报语速" value={speechSettings.tts_rate} onChange={(value) => setSpeechSettings((current) => ({ ...current, tts_rate: value }))} size="lg" options={[{ value: "-10%", label: "-10% 稍慢" }, { value: "+0%", label: "+0% 标准" }, { value: "+10%", label: "+10% 稍快" }, { value: "+15%", label: "+15% 紧凑" }]} /></label>
               <button className="button button-secondary settings-speech-preview" disabled={speechPreviewBusy || speechPreviewPlaying} onClick={() => void previewSpeech()} type="button"><Volume2 size={15} />{speechPreviewBusy ? "正在试听…" : speechPreviewPlaying ? "正在播放…" : "试听当前音色"}</button>
               <label className="settings-speech-vad"><input type="checkbox" checked={speechSettings.auto_vad} onChange={(event) => setSpeechSettings((current) => ({ ...current, auto_vad: event.target.checked }))} /><span><strong>自动停顿检测（无需部署模型）</strong><small>纯浏览器音量能量检测，无需部署任何模型；录音时也随时可手动点击结束。</small></span></label>
-              <label className="studio-field"><span>停顿判定时长</span><select aria-label="停顿判定时长" value={speechSettings.vad_silence_ms} onChange={(event) => setSpeechSettings((current) => ({ ...current, vad_silence_ms: Number(event.target.value) }))}><option value={1500}>1500 ms</option><option value={2000}>2000 ms</option><option value={3000}>3000 ms</option></select></label>
+              <label className="studio-field"><span>停顿判定时长</span><AppSelect ariaLabel="停顿判定时长" value={String(speechSettings.vad_silence_ms)} onChange={(value) => setSpeechSettings((current) => ({ ...current, vad_silence_ms: Number(value) }))} size="lg" options={[1500, 2000, 3000].map((value) => ({ value: String(value), label: `${value} ms` }))} /></label>
               {speechFeedback && <div className={`studio-alert ${speechFeedbackOk ? "is-success" : "is-danger"}`} role={speechFeedbackOk ? "status" : "alert"}>{speechFeedback}</div>}
               <button className="button button-primary settings-speech-save" disabled={speechSaving} onClick={() => void saveSpeechSettings()} type="button">{speechSaving ? "正在保存…" : "保存语音配置"}</button>
             </div>
@@ -796,7 +824,7 @@ export default function SettingsPage() {
       {modelDialogOpen && <div className="career-modal-backdrop" onMouseDown={() => setModelDialogOpen(false)}>
         <section aria-label={editingModel ? "编辑模型配置" : "添加自定义模型"} aria-modal="true" className="settings-model-dialog" onMouseDown={(event) => event.stopPropagation()} role="dialog">
           <header><div><h2>{editingModel ? "编辑模型配置" : "添加自定义模型"}</h2><p>连接任意兼容 OpenAI API 的服务。</p></div><button aria-label="关闭" onClick={() => setModelDialogOpen(false)} type="button"><X size={17} /></button></header>
-          <div className="settings-provider-presets">{MODEL_PRESETS.map((preset) => <button key={preset.name} type="button" onClick={() => setModelDraft((draft) => ({ ...draft, base_url: preset.base_url, model_fast: draft.model_fast || preset.model, name: draft.name || preset.name }))}>{preset.name}</button>)}</div>
+          <div className="settings-provider-presets">{MODEL_PRESETS.map((preset) => <button className={modelDraft.base_url.replace(/\/$/, "") === preset.base_url.replace(/\/$/, "") ? "is-active" : ""} key={preset.name} type="button" onClick={() => setModelDraft((draft) => ({ ...draft, base_url: preset.base_url, model_fast: draft.model_fast || preset.model, name: draft.name || preset.name }))}>{preset.name}</button>)}</div>
           <form className="settings-model-form" onSubmit={(event) => void saveModel(event)}>
             <label className="studio-field"><span>配置名称</span><input required value={modelDraft.name} onChange={(event) => setModelDraft({ ...modelDraft, name: event.target.value })} /></label>
             <label className="studio-field"><span>API Base URL</span><input required type="url" placeholder="https://api.openai.com/v1" value={modelDraft.base_url} onChange={(event) => setModelDraft({ ...modelDraft, base_url: event.target.value })} /></label>

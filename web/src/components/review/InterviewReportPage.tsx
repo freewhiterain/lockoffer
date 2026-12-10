@@ -44,7 +44,7 @@ function ReportTurn({ turn, sessionId }: { turn: AudioReviewTurn; sessionId: str
   return (
     <details className={`review-turn${weak ? " is-weak" : ""}`}>
       <summary>
-        <span className="review-turn-number">Q{String(turn.turn_index).padStart(2, "0")}</span>
+        <span className="review-turn-number">{turn.turn_index}</span>
         <span className="review-turn-question">{turn.question_text}</span>
         <span className={`review-turn-score${weak ? " is-weak" : ""}`}>{turn.score}<small> / 100</small></span>
         {weak && <span className="review-turn-weak-badge">待加强</span>}

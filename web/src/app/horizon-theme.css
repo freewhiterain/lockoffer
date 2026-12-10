@@ -734,11 +734,11 @@
 }
 
 .studio-field input:focus,
-.studio-field select:focus,
+.studio-field .app-select-trigger:focus-visible,
 .studio-field textarea:focus,
 .resume-field input:focus,
 .resume-field textarea:focus,
-.resume-field select:focus,
+.resume-field .app-select-trigger:focus-visible,
 .chat-composer:focus-within,
 .resume-title-control input:focus {
   border-color: var(--brand-accent);
@@ -792,10 +792,10 @@
   color: var(--text-muted);
 }
 
-.horizon-main .application-stage-control select {
+.horizon-main .application-stage-control .app-select-trigger {
   width: 100%;
   min-width: 0;
-  padding: 3px 6px;
+  padding-inline: 7px;
   font-size: 11.5px;
 }
 
@@ -1959,37 +1959,8 @@
 .template-preview-canvas .resume-document,.resume-gallery-modal-paper .resume-document { position: relative; left: auto; margin: 0 auto !important; transform-origin: top center !important; }
 .library-storage-card { min-width: 0; }
 
-/* Consistent select geometry across the workspace (especially Windows Chromium). */
-.horizon-main .interview-field select,
-.horizon-main .studio-field select { height: 38px !important; }
-.horizon-main .review-upload-card select { height: 40px !important; }
-.horizon-main .resume-field select,
-.horizon-main .settings-model-form select { height: 34px !important; }
-.horizon-main .application-stage-control select { height: 30px !important; }
-.horizon-main .chat-application-select select,
-.horizon-main .chat-profile-picker select { height: 32px !important; }
-.horizon-main .interview-field select,
-.horizon-main .review-upload-card select,
-.horizon-main .studio-field select,
-.horizon-main .resume-field select,
-.horizon-main .chat-application-select select,
-.horizon-main .chat-profile-picker select,
-.horizon-main .application-stage-control select,
-.horizon-main .settings-model-form select {
-  -webkit-appearance: none !important;
-  appearance: none !important;
-  box-sizing: border-box !important;
-  line-height: 1.25 !important;
-  padding: 0 32px 0 12px !important;
-  vertical-align: middle !important;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%235d6a64' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") !important;
-  background-repeat: no-repeat !important;
-  background-position: right 10px center !important;
-  background-size: 14px 14px !important;
-}
-.horizon-main .application-stage-control select,
-.horizon-main .chat-application-select select,
-.horizon-main .chat-profile-picker select { padding: 0 26px 0 8px !important; background-position: right 7px center !important; background-size: 12px 12px !important; }
+.horizon-main .chat-application-select .app-select-trigger,
+.horizon-main .chat-profile-picker .app-select-trigger { min-width: 0; }
 
 .horizon-main .interview-recommended-card { border: 1px solid #f0e4d2 !important; border-left: 3px solid #d97706 !important; border-radius: 12px !important; }
 .horizon-main .interview-history-score.is-pending { padding: 4px 9px; border-radius: 999px; background: #fff7e8; color: #a15b0b; font-size: 12px; }
@@ -2025,13 +1996,13 @@
 .horizon-main .settings-provider-presets button { padding: 6px 10px; border: 1px solid var(--border-subtle); border-radius: 999px; background: #f8faf8; color: var(--text-primary); cursor: pointer; }
 .horizon-main .settings-model-form { display: grid; gap: 12px; }
 .horizon-main .settings-model-form .studio-field-row { gap: 12px; }
-.horizon-main .settings-model-form select { width: 100%; }
+.horizon-main .settings-model-form .app-select { width: 100%; }
 .horizon-main .settings-model-key { display: flex; align-items: center; border: 1px solid var(--border-subtle); border-radius: 8px; }
 .horizon-main .settings-model-key input { flex: 1; min-width: 0; border: 0; }
 .horizon-main .settings-model-key > button { width: 38px; height: 36px; color: var(--text-muted); }
 .horizon-main .settings-model-active-check { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .horizon-main .settings-model-form footer { display: flex; justify-content: flex-end; gap: 8px; }
-.horizon-main .chat-profile-picker select { max-width: 150px; }
+.horizon-main .chat-profile-picker .app-select { max-width: 150px; }
 .horizon-main .chat-model-settings-link { border: 0; background: transparent; color: var(--brand-primary); font-size: 12px; cursor: pointer; }
 @media (max-width: 760px) { .horizon-main .settings-model-card dl { grid-template-columns: 1fr; gap: 7px; } }
 
@@ -2057,7 +2028,147 @@
 .horizon-main .settings-speech-vad span small { margin-top: 3px; color: var(--text-muted); font-size: 11px; line-height: 1.45; }
 .horizon-main .settings-speech-preview { justify-self: start; min-height: 34px; }
 .horizon-main .settings-speech-save { justify-self: end; }
-.horizon-main .settings-speech-card select { width: 100%; height: 40px !important; -webkit-appearance: none !important; appearance: none !important; box-sizing: border-box !important; line-height: 1.25 !important; padding: 0 32px 0 12px !important; vertical-align: middle !important; text-align: left !important; background-position: right 10px center !important; }
+.horizon-main .settings-speech-card .app-select { width: 100%; }
+
+/* Shared custom select: consistent text alignment and a single chevron on every OS. */
+.app-select { position: relative; min-width: 0; }
+.app-select-trigger {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 11px;
+  border: 1px solid var(--border-subtle, #d9e1dc);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--text-primary, #183a37);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+}
+.app-select-sm .app-select-trigger { height: 30px; font-size: 12px; }
+.app-select-md .app-select-trigger { height: 38px; font-size: 13px; }
+.app-select-lg .app-select-trigger { height: 40px; font-size: 13px; }
+.app-select-trigger:hover { border-color: #9ebbb0; background: #fcfefd; }
+.app-select-trigger:focus-visible { outline: 2px solid #72a993; outline-offset: 2px; }
+.app-select-trigger:disabled { opacity: .52; cursor: not-allowed; }
+.app-select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-select-trigger > svg { flex: 0 0 auto; color: #62756d; transition: transform 160ms ease; }
+.app-select-trigger > svg.is-open { transform: rotate(180deg); }
+.app-select-menu {
+  position: absolute;
+  z-index: 140;
+  top: calc(100% + 5px);
+  right: 0;
+  left: 0;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 5px;
+  border: 1px solid #dce5df;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 12px 30px rgba(16, 45, 38, .16), 0 2px 6px rgba(16, 45, 38, .08);
+}
+.app-select-menu.opens-up { top: auto; bottom: calc(100% + 5px); }
+.app-select-option {
+  display: flex;
+  width: 100%;
+  min-height: 34px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #304a42;
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.app-select-option:hover,.app-select-option.is-active { background: #f0f6f2; }
+.app-select-option.is-selected { color: #17634d; font-weight: 600; }
+.app-select-option > svg { flex: 0 0 auto; color: #28745d; }
+
+.horizon-search-pill,.horizon-search-pill span,.horizon-search-pill kbd,
+.horizon-pillar-nav,.horizon-pillar-link,.horizon-sprint-chip,.horizon-account-trigger {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.horizon-header-primary { min-width: 0; }
+.horizon-left,.horizon-right { flex-shrink: 0; }
+.horizon-account-menu-wrap { position: relative; flex: 0 0 auto; }
+.horizon-account-trigger { display: inline-flex; height: 36px; align-items: center; gap: 8px; padding: 0 10px 0 5px; border: 1px solid var(--border-subtle); border-radius: 999px; background: #fff; color: var(--text-primary); cursor: pointer; }
+.horizon-account-trigger:hover,.horizon-account-trigger[aria-expanded="true"] { border-color: #b7cec4; background: #fbfdfc; }
+.horizon-account-trigger > svg { color: var(--text-muted); transition: transform 140ms ease; }
+.horizon-account-trigger[aria-expanded="true"] > svg { transform: rotate(180deg); }
+.horizon-account-popover { position: absolute; z-index: 145; top: calc(100% + 9px); right: 0; width: min(300px, calc(100vw - 24px)); padding: 8px; border: 1px solid #dce5df; border-radius: 13px; background: #fff; box-shadow: 0 16px 38px rgba(16,45,38,.17), 0 3px 8px rgba(16,45,38,.08); }
+.horizon-account-popover-head { display: flex; align-items: center; gap: 10px; padding: 9px 10px 12px; border-bottom: 1px solid #edf1ee; }
+.horizon-account-popover-head > span:last-child { display: grid; min-width: 0; gap: 3px; }
+.horizon-account-popover-head strong { color: #183a37; font-size: 13px; }
+.horizon-account-popover-head small { overflow: hidden; color: #718079; font-size: 11px; text-overflow: ellipsis; }
+.horizon-account-menu-items { display: grid; gap: 2px; padding: 7px 0; }
+.horizon-account-menu-items a,.horizon-account-logout { display: flex; min-height: 35px; align-items: center; gap: 8px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; color: #344b43; font: inherit; font-size: 12.5px; text-align: left; text-decoration: none; cursor: pointer; }
+.horizon-account-menu-items a:hover { background: #f1f6f3; color: #17634d; }
+.horizon-account-logout { width: 100%; border-top: 1px solid #edf1ee; border-radius: 0 0 7px 7px; color: #a3443d; }
+.horizon-account-logout:hover { background: #fff5f3; }
+
+@media (max-width: 1240px) {
+  .horizon-header-primary { padding: 0 16px; }
+  .horizon-pillar-link { padding-inline: 10px; }
+  .horizon-search-pill kbd { display: none; }
+}
+@media (max-width: 1080px) {
+  .horizon-search-pill { width: 34px; padding: 0; justify-content: center; }
+  .horizon-search-pill span { display: none; }
+  .horizon-sprint-chip { max-width: 165px; overflow: hidden; text-overflow: ellipsis; }
+  .horizon-header-primary { gap: 8px; }
+  .horizon-left,.horizon-right { gap: 7px; }
+}
+
+.horizon-main .settings-provider-presets button { display: inline-flex; height: 32px; align-items: center; justify-content: center; padding: 0 13px; border: 1px solid var(--border-subtle); border-radius: 999px; background: #f8faf8; color: var(--text-primary); font-size: 12.5px; line-height: 1; white-space: nowrap; transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, box-shadow 140ms ease; }
+.horizon-main .settings-provider-presets button:hover { border-color: #a9c8ba; background: #f0f7f3; }
+.horizon-main .settings-provider-presets button.is-active { border-color: #7eb39a; background: #e7f4ed; color: #155b43; box-shadow: inset 0 0 0 1px rgba(40,116,93,.08); }
+.studio-field > .app-select,.interview-field > .app-select,.resume-field > .app-select,.schedule-editor-modal .app-select { width: 100%; }
+.interview-step { display: inline-flex !important; width: 28px; height: 28px; align-items: center; justify-content: center; border-radius: 50%; background: #e8f0ff; color: #315a9b; font-size: 12px; font-weight: 700; }
+.board-stage-count { display: inline-flex !important; min-width: 22px; height: 22px; align-items: center; justify-content: center; padding: 0 6px; border-radius: 999px; font-size: 12px; font-weight: 650; }
+.board-stage-column.stage-wishlist .board-stage-count { background: #eef1f4; color: #536171; }
+.board-stage-column.stage-applied .board-stage-count,.board-stage-column.stage-screening .board-stage-count { background: #e4f2fb; color: #28658e; }
+.board-stage-column.stage-written_test .board-stage-count { background: #eeeaff; color: #6052a7; }
+.board-stage-column.stage-interview_1 .board-stage-count { background: #e4f4f0; color: #287468; }
+.board-stage-column.stage-interview_2_3 .board-stage-count { background: #e7f4e9; color: #3e7950; }
+.board-stage-column.stage-hr .board-stage-count { background: #fff2dc; color: #986a20; }
+.board-stage-column.stage-offer_archived .board-stage-count { background: #fff0cf; color: #94681d; }
+
+.chat-message.is-user { display: flex; flex-direction: row-reverse; align-items: flex-start; justify-content: flex-start; max-width: 78%; margin-left: auto; }
+.chat-message.is-user .chat-message-body { display: flex; flex: 1 1 auto; flex-direction: column; align-items: flex-end; min-width: 0; }
+.chat-message.is-user .chat-message-label { width: 100%; text-align: right; }
+.chat-message.is-user .chat-message-content { width: fit-content; max-width: 100%; padding: 10px 14px; border: 1px solid #d6e4ff; border-radius: 14px 4px 14px 14px; background: #eef4ff; color: #1e293b; }
+.chat-message.is-assistant { width: 100%; max-width: 100%; }
+.chat-message.is-assistant .chat-message-body { width: 100%; }
+
+@media (max-width: 860px) {
+  .horizon-left,.horizon-right { min-width: 0; }
+  .horizon-account-trigger { gap: 5px; padding-inline: 4px; }
+  .chat-message.is-user { max-width: 92%; }
+}
+.sprint-pack-step,.review-turn-number,.review-step-badge,.auth-pillar-number { display: inline-flex !important; width: 28px; height: 28px; flex: 0 0 28px; align-items: center; justify-content: center; border-radius: 50%; background: #e8f0ff; color: #315a9b; font-size: 12px !important; font-weight: 700; font-family: inherit !important; }
+.review-step-badge { width: 24px; height: 24px; flex-basis: 24px; }
+.review-step-badge.is-blue { background: #e8f0ff; color: #315a9b; }
+.review-step-badge.is-teal { background: #e3f4f1; color: #27756e; }
+.review-step-badge.is-green { background: #e7f4e9; color: #3d7850; }
+.review-stage-check { display: inline-flex; width: 24px; height: 24px; flex: 0 0 24px; align-items: center; justify-content: center; border-radius: 50%; background: #e8f0ff; color: #315a9b; font-size: 11px; font-weight: 700; }
+.review-upload-card > .app-select { width: 100%; }
+.review-turn-number { width: 28px; height: 28px; flex-basis: 28px; }
+.auth-pillar-number { width: 26px; height: 26px; flex-basis: 26px; margin-bottom: 9px; }
+.interview-room-turn > span:first-child { display: inline-flex; width: 28px; height: 28px; align-items: center; justify-content: center; border: 1px solid #dce6df; border-radius: 50%; background: #f5f8f6; color: #52685e; font-size: 12px; font-weight: 650; }
+.interview-room-turn.is-current > span:first-child { border-color: #9dbfad; background: #eaf4ee; color: #17634d; }
+.interview-room-turn.is-done > span:first-child { border-color: #b9d9c3; background: #e8f5eb; color: #287348; }
+.settings-two-col > [hidden] { display: none !important; }
+.hl-engine-step > span { display: inline-flex; width: 28px; height: 28px; align-items: center; justify-content: center; border-radius: 50%; background: #e8f0ff; color: #315a9b; font-variant-numeric: tabular-nums; }
 .interview-room-main h1 { font-size: clamp(18px, 1.75vw, 22px) !important; line-height: 1.5 !important; margin: 6px 0 8px !important; }
 .interview-room-question-note { margin: 0 0 10px !important; font-size: 12.5px !important; }
 .interview-room-answer-card { padding: 12px 14px !important; }

@@ -43,17 +43,17 @@ export function AuthShell({ children, heading, intro, variant }: AuthShellProps)
 
         <div aria-label="LockOffer 求职成长闭环" className="horizon-auth-pillars">
           <div>
-            <span>01</span>
+            <span className="auth-pillar-number">1</span>
             <b>沉淀真实经历</b>
             <small>简历、面经与笔记统一溯源</small>
           </div>
           <div>
-            <span>02</span>
+            <span className="auth-pillar-number">2</span>
             <b>验证能力证据</b>
             <small>拒绝玄学评分，原话可查证</small>
           </div>
           <div>
-            <span>03</span>
+            <span className="auth-pillar-number">3</span>
             <b>聚焦临考冲刺</b>
             <small>48h 突击包直击薄弱缺口</small>
           </div>

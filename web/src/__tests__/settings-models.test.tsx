@@ -65,9 +65,12 @@ describe("模型配置中心", () => {
 
   it("loads, adds from a provider preset, activates, and deletes a custom model", async () => {
     render(<SettingsPage />);
+    fireEvent.click(screen.getByRole("tab", { name: "模型配置" }));
+    expect(routerMock.replace).toHaveBeenCalledWith("/settings?tab=models", { scroll: false });
     expect(await screen.findByRole("heading", { name: "系统默认模型" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "添加自定义模型" }));
     fireEvent.click(screen.getByRole("button", { name: "OpenAI" }));
+    expect(screen.getByRole("button", { name: "OpenAI" })).toHaveClass("is-active");
     fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "sk-test-key" } });
     fireEvent.click(screen.getByRole("button", { name: "保存模型" }));
 

@@ -5,6 +5,7 @@ import {
   BriefcaseBusiness,
   BookOpenCheck,
   CalendarDays,
+  ChevronDown,
   Columns3,
   Command,
   FileText,
@@ -21,7 +22,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import React, { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { ApiError, apiRequest } from "@/lib/api";
 import type { DashboardOverview } from "@/lib/dashboard";
@@ -145,6 +146,8 @@ export default function WorkspaceLayout({ children }: Readonly<{ children: React
   const [overview, setOverview] = useState<DashboardOverview | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
   const [logoutBusy, setLogoutBusy] = useState(false);
 
   useEffect(() => {
@@ -181,10 +184,18 @@ export default function WorkspaceLayout({ children }: Readonly<{ children: React
       if (event.key === "Escape") {
         setPaletteOpen(false);
         setDrawerOpen(false);
+        setAccountMenuOpen(false);
       }
     };
+    const onPointerDown = (event: PointerEvent) => {
+      if (!accountMenuRef.current?.contains(event.target as Node)) setAccountMenuOpen(false);
+    };
     document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
   }, []);
 
   const navigate = useCallback((href: string) => {
@@ -214,12 +225,16 @@ export default function WorkspaceLayout({ children }: Readonly<{ children: React
     return <main className="workspace-loading" role="status">正在进入 LockOffer 工作台…</main>;
   }
 
+  const isSettingsPage = pathname.startsWith("/settings");
   const activeItem = ALL_NAV_ITEMS.find(
     (item) => pathname === item.href || pathname.startsWith(`${item.href}/`),
   );
-  const activeGroupId: NavItem["group"] =
-    activeItem?.group ?? (pathname.startsWith("/sprint/") ? "pipeline" : "overview");
-  const subNavItems = ALL_NAV_ITEMS.filter((item) => item.group === activeGroupId);
+  const activeGroupId: NavItem["group"] | null = isSettingsPage
+    ? null
+    : (activeItem?.group ?? (pathname.startsWith("/sprint/") ? "pipeline" : "overview"));
+  const subNavItems = isSettingsPage
+    ? []
+    : ALL_NAV_ITEMS.filter((item) => item.group === activeGroupId && item.href !== "/settings");
   const urgent = overview?.urgent_interview;
 
   return (
@@ -280,27 +295,25 @@ export default function WorkspaceLayout({ children }: Readonly<{ children: React
               </Link>
             )}
 
-            <button
-              aria-label="工作台设置"
-              className={pathname.startsWith("/settings") ? "horizon-icon-btn is-active" : "horizon-icon-btn"}
-              onClick={() => navigate("/settings")}
-              type="button"
-            >
-              <Settings2 size={16} />
-            </button>
-
-            <div className="horizon-account-chip">
-              <span className="horizon-avatar">{session.user.name.slice(0, 1)}</span>
-              <span className="horizon-account-name">{session.user.name}</span>
-              <button
-                aria-label="退出登录"
-                className="horizon-logout-btn"
-                disabled={logoutBusy}
-                onClick={() => void logout()}
-                type="button"
-              >
-                <LogOut size={14} />
+            <div className="horizon-account-menu-wrap" ref={accountMenuRef}>
+              <button aria-expanded={accountMenuOpen} aria-haspopup="menu" className="horizon-account-trigger" onClick={() => setAccountMenuOpen((open) => !open)} type="button">
+                <span className="horizon-avatar">{session.user.name.slice(0, 1) || "我"}</span>
+                <span className="horizon-account-name">{session.user.name}</span>
+                <ChevronDown size={13} aria-hidden="true" />
               </button>
+              {accountMenuOpen && <div aria-label="账户与个人设置" className="horizon-account-popover" role="menu">
+                <div className="horizon-account-popover-head"><span className="horizon-avatar">{session.user.name.slice(0, 1) || "我"}</span><span><strong>{session.user.name}</strong><small>{session.user.email}</small></span></div>
+                <div className="horizon-account-menu-items">
+                  {[
+                    ["个人资料与求职目标", "/settings?tab=profile"],
+                    ["AI 模型配置中心", "/settings?tab=models"],
+                    ["语音引擎设置", "/settings?tab=speech"],
+                    ["记忆来源与审计", "/settings?tab=memory"],
+                    ["问题清单追踪", "/settings?tab=issues"],
+                  ].map(([label, href]) => <Link key={href} href={href} onClick={() => setAccountMenuOpen(false)} role="menuitem">{label}</Link>)}
+                </div>
+                <button aria-label="退出登录" className="horizon-account-logout" disabled={logoutBusy} onClick={() => { setAccountMenuOpen(false); void logout(); }} role="menuitem" type="button"><LogOut size={14} />退出登录</button>
+              </div>}
             </div>
           </div>
         </div>

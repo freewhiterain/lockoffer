@@ -468,12 +468,12 @@ export default function InterviewRoomPage() {
 
       <div className="interview-room-layout">
         <aside className="interview-room-progress" aria-label="题目进度">
-          <div className="interview-room-progress-label"><span>答题进度</span><b>{String(completedCount).padStart(2, "0")}<i> / {String(payload.turns.length).padStart(2, "0")}</i></b></div>
+              <div className="interview-room-progress-label"><span>答题进度</span><b>{completedCount}<i> / {payload.turns.length}</i></b></div>
           <div className="interview-room-progress-line"><span style={{ height: `${payload.turns.length ? completedCount / payload.turns.length * 100 : 0}%` }} /></div>
           <div className="interview-room-turn-list">
             {payload.turns.map((turn) => (
               <div className={turn.id === activeTurn?.id ? "interview-room-turn is-current" : turn.status === "completed" ? "interview-room-turn is-done" : "interview-room-turn"} key={turn.id}>
-                <span>{turn.status === "completed" ? <Check size={13} /> : String(turn.turn_index).padStart(2, "0")}</span>
+                  <span>{turn.status === "completed" ? <Check size={13} /> : String(turn.turn_index)}</span>
                 <small>{topicLabel(turn.topic_key)}</small>
               </div>
             ))}
@@ -483,7 +483,7 @@ export default function InterviewRoomPage() {
 
         <section className="interview-room-main">
           <div className="interview-room-question-meta">
-            <span>{activeTurn ? `第 ${String(activeTurn.turn_index).padStart(2, "0")} 题 / 共 ${String(payload.turns.length).padStart(2, "0")} 题` : "本场练习已完成"}</span>
+                  <span>{activeTurn ? `第 ${activeTurn.turn_index} 题 / 共 ${payload.turns.length} 题` : "本场练习已完成"}</span>
             {activeTurn && <span>难度 L{activeTurn.difficulty_level} · {topicLabel(activeTurn.topic_key)}</span>}
           </div>
           <h1 aria-live="polite">{prompt}</h1>

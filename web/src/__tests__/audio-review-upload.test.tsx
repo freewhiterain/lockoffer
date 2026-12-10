@@ -65,9 +65,8 @@ describe("真实面试录音上传", () => {
     fireEvent.change(screen.getByLabelText("选择录音文件"), { target: { files: [file] } });
 
     expect(await screen.findByLabelText("录音预览")).toHaveAttribute("src", "blob:recording-preview");
-    fireEvent.change(await screen.findByRole("combobox", { name: "关联投递（可选）" }), {
-      target: { value: "application-1" },
-    });
+    fireEvent.click(await screen.findByRole("combobox", { name: "关联投递（可选）" }));
+    fireEvent.click(screen.getByRole("option", { name: "青松科技 · 后端工程师" }));
     fireEvent.click(screen.getByRole("button", { name: "开始录音复盘" }));
 
     await waitFor(() => expect(apiRequestMock).toHaveBeenCalledWith(

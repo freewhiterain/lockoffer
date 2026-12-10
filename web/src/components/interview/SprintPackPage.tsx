@@ -108,10 +108,10 @@ export default function SprintPackPage() {
         <div className="sprint-pack-layout">
           <div className="sprint-pack-main-column">
             <section className="sprint-pack-section">
-              <div className="sprint-pack-section-title"><span>01</span><div><h2>优先练习</h2><p>先回答最贴近岗位与近期薄弱项的题目</p></div></div>
+              <div className="sprint-pack-section-title"><span className="sprint-pack-step">1</span><div><h2>优先练习</h2><p>先回答最贴近岗位与近期薄弱项的题目</p></div></div>
               {content.top_questions.length ? content.top_questions.map((question, index) => (
                 <article className="sprint-pack-question" key={`${question.topic_key}-${index}`}>
-                  <div className="sprint-pack-question-meta"><span>QUESTION {String(index + 1).padStart(2, "0")}</span><span>{question.topic_label}</span></div>
+                  <div className="sprint-pack-question-meta"><span>第 {index + 1} 题</span><span>{question.topic_label}</span></div>
                   <h3>{question.question_text}</h3>
                   <ol>{question.answer_skeleton.map((step) => <li key={step}>{step}</li>)}</ol>
                 </article>
@@ -119,14 +119,14 @@ export default function SprintPackPage() {
             </section>
 
             <section className="sprint-pack-section sprint-pack-reverse-section">
-              <div className="sprint-pack-section-title"><span>03</span><div><h2>留给面试官的问题</h2><p>结合团队目标、质量标准和协作方式追问</p></div></div>
-              <ol className="sprint-pack-reverse-list">{content.reverse_questions.map((question, index) => <li key={question}><span>{String(index + 1).padStart(2, "0")}</span>{question}</li>)}</ol>
+              <div className="sprint-pack-section-title"><span className="sprint-pack-step">3</span><div><h2>留给面试官的问题</h2><p>结合团队目标、质量标准和协作方式追问</p></div></div>
+              <ol className="sprint-pack-reverse-list">{content.reverse_questions.map((question, index) => <li key={question}><span className="sprint-pack-step">{index + 1}</span>{question}</li>)}</ol>
             </section>
           </div>
 
           <aside className="sprint-pack-side-column">
             <section className="sprint-pack-section sprint-pack-rescue-section">
-              <div className="sprint-pack-section-title"><span>02</span><div><h2>短板急救卡</h2><p>每个考点只抓最有用的三步</p></div></div>
+              <div className="sprint-pack-section-title"><span className="sprint-pack-step">2</span><div><h2>短板急救卡</h2><p>每个考点只抓最有用的三步</p></div></div>
               {content.rescue_cards.length ? content.rescue_cards.map((card) => (
                 <article className="sprint-pack-rescue-card" key={card.topic_key}>
                   <header><ShieldAlert size={14} /><strong>{card.topic_label}</strong><span>{card.status === "gap" ? "待补强" : "需复测"}</span></header>

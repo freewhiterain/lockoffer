@@ -86,9 +86,8 @@ describe("模拟面试准备页", () => {
 
   it("starts the selected interview and navigates into the room", async () => {
     render(<InterviewSetupPage />);
-    fireEvent.change(await screen.findByRole("combobox", { name: "关联投递" }), {
-      target: { value: "application-1" },
-    });
+    fireEvent.click(await screen.findByRole("combobox", { name: "关联投递" }));
+    fireEvent.click(screen.getByRole("option", { name: "青松科技 · 后端开发工程师" }));
     fireEvent.change(screen.getByRole("spinbutton", { name: "距离面试天数" }), {
       target: { value: "2" },
     });

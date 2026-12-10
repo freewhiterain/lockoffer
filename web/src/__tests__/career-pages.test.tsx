@@ -89,7 +89,8 @@ describe("投递看板", () => {
     });
     render(<ApplicationBoardPage />);
     const stage = await screen.findByRole("combobox", { name: "青松科技 后端开发工程师 投递阶段" });
-    fireEvent.change(stage, { target: { value: "interview_1" } });
+    fireEvent.click(stage);
+    fireEvent.click(screen.getByRole("option", { name: "一面" }));
     await waitFor(() => expect(apiRequestMock).toHaveBeenCalledWith(
       "/applications/application-1/move",
       expect.objectContaining({ method: "PATCH", body: JSON.stringify({ target_stage: "interview_1", target_order: 9999 }) }),

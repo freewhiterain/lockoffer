@@ -9,6 +9,7 @@ import React, { useCallback, useEffect, useState } from "react";
 
 import { ApiError, apiRequest } from "@/lib/api";
 import { loadAuthSession } from "@/lib/auth";
+import AppSelect from "@/components/shared/AppSelect";
 import type { ApplicationBoard, ApplicationCard, BoardColumn } from "@/lib/career";
 import { resolveBoardDrop } from "@/lib/career";
 
@@ -132,8 +133,8 @@ function Metric({ label, value, detail }: { label: string; value: number; detail
 function BoardStageColumn({ column, busy, onMove }: { column: BoardColumn; busy: boolean; onMove: (application: ApplicationCard, stage: string, order: number) => Promise<void> }) {
   const { setNodeRef, isOver } = useDroppable({ id: column.id });
   return (
-    <section aria-label={column.title} className={isOver ? "board-stage-column is-over" : "board-stage-column"} ref={setNodeRef}>
-      <header className="board-stage-heading"><div><h2>{column.title}</h2><span>{column.items.length.toString().padStart(2, "0")}</span></div><i /></header>
+    <section aria-label={column.title} className={`board-stage-column stage-${column.id}${isOver ? " is-over" : ""}`} ref={setNodeRef}>
+      <header className={`board-stage-heading stage-${column.id}`}><div><h2>{column.title}</h2><span className="board-stage-count">{column.items.length}</span></div></header>
       <SortableContext items={column.items.map((item) => item.id)} strategy={verticalListSortingStrategy}>
         <div className="board-stage-items">
           {column.items.map((application) => <SortableApplicationCard key={application.id} application={application} busy={busy} onMove={onMove} />)}
@@ -163,7 +164,7 @@ function SortableApplicationCard({ application, busy, onMove }: { application: A
       <div className="application-card-meta">{application.resume_title ? <span><FileText size={12} />{application.resume_title} · v{application.resume_version}</span> : <span><FileText size={12} />未绑定简历</span>}</div>
       {application.deadline_at && <p className={deadlineUrgent ? "application-deadline is-urgent" : "application-deadline"}><Clock3 size={12} />截止 {new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(application.deadline_at))}{deadlineUrgent && <b>剩余 {deadlineHours}h</b>}</p>}
       {nextInterview && <p className="application-interview-time"><CalendarPlus size={12} />下次面试 · {nextInterview}</p>}
-      <label className="application-stage-control">移动到<select aria-label={`${application.company} ${application.title} 投递阶段`} disabled={busy} onChange={(event) => void onMove(application, event.target.value, 9999)} value={application.stage}>{STAGES.map(([stage, label]) => <option key={stage} value={stage}>{label}</option>)}</select></label>
+      <label className="application-stage-control">移动到<AppSelect ariaLabel={`${application.company} ${application.title} 投递阶段`} disabled={busy} onChange={(stage) => void onMove(application, stage, 9999)} value={application.stage} size="sm" options={STAGES.map(([stage, label]) => ({ value: stage, label }))} /></label>
     </article>
   );
 }

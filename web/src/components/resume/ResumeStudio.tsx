@@ -5,6 +5,7 @@ import Link from "next/link";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 
 import { ResumeContentEditor } from "@/components/resume/ResumeContentEditor";
+import AppSelect from "@/components/shared/AppSelect";
 import { ResumeAiPanel, type ResumeAiPanelHandle } from "@/components/resume/ResumeAiPanel";
 import { RESUME_TEMPLATES, type ResumeTemplateProps } from "@/components/resume/templates";
 import { apiRequest } from "@/lib/api";
@@ -280,7 +281,7 @@ export function ResumeStudio({ resume, revisions, onSave, onRestore, onExport, o
             <label className="resume-field" htmlFor="resume-line-height"><span>行距</span><input id="resume-line-height" max="1.8" min="1.15" onChange={(event) => updateDraft({ style_config: { ...draft.style_config, line_height: Number(event.target.value) } })} step="0.01" type="number" value={draft.style_config.line_height} /></label>
             <label className="resume-field" htmlFor="resume-page-margin"><span>页边距</span><input id="resume-page-margin" max="24" min="8" onChange={(event) => updateDraft({ style_config: { ...draft.style_config, page_margin_mm: Number(event.target.value) } })} type="number" value={draft.style_config.page_margin_mm} /></label>
             <label className="resume-color-field" htmlFor="resume-accent"><span>主题色</span><input id="resume-accent" onChange={(event) => updateDraft({ style_config: { ...draft.style_config, accent_color: event.target.value } })} type="color" value={draft.style_config.accent_color} /></label>
-            <label className="resume-field" htmlFor="resume-font-family"><span>字体风格</span><select id="resume-font-family" onChange={(event) => updateDraft({ style_config: { ...draft.style_config, font_family: event.target.value as ResumeDraft["style_config"]["font_family"] } })} value={draft.style_config.font_family}><option value="noto-sans">Noto Sans SC</option><option value="noto-serif">Noto Serif SC</option></select></label>
+            <label className="resume-field" htmlFor="resume-font-family"><span>字体风格</span><AppSelect id="resume-font-family" ariaLabel="字体风格" onChange={(value) => updateDraft({ style_config: { ...draft.style_config, font_family: value as ResumeDraft["style_config"]["font_family"] } })} value={draft.style_config.font_family} options={[{ value: "noto-sans", label: "Noto Sans SC" }, { value: "noto-serif", label: "Noto Serif SC" }]} /></label>
           </div>
           <div className="resume-pitch-panel">
             <div className="resume-edit-section-heading">

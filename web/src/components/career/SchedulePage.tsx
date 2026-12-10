@@ -6,6 +6,7 @@ import React, { useCallback, useEffect, useMemo, useState, type FormEvent } from
 
 import { ApiError, apiRequest } from "@/lib/api";
 import { loadAuthSession } from "@/lib/auth";
+import AppSelect from "@/components/shared/AppSelect";
 
 interface ScheduleEvent {
   id: string;
@@ -291,7 +292,7 @@ export default function SchedulePage() {
           <header><div><p className="workspace-eyebrow">安排下一步</p><h2>{editingEvent ? "编辑日程" : "新增日程"}</h2></div><button aria-label="关闭日程表单" onClick={() => setEditorOpen(false)} type="button"><X size={16} /></button></header>
           <form onSubmit={handleSave}>
             <label>日程标题<input aria-label="日程标题" onChange={(event) => setForm({ ...form, title: event.target.value })} required value={form.title} /></label>
-            <div className="schedule-form-grid"><label>日程类型<select aria-label="日程类型" onChange={(event) => setForm({ ...form, event_type: event.target.value as ScheduleEvent["event_type"] })} value={form.event_type}><option value="interview">面试</option><option value="written_test">笔试 / 测评</option><option value="result_notice">结果节点</option></select></label><label>状态<select aria-label="日程状态" onChange={(event) => setForm({ ...form, status: event.target.value as ScheduleEvent["status"] })} value={form.status}><option value="upcoming">待进行</option><option value="completed">已完成</option><option value="cancelled">已取消</option></select></label></div>
+            <div className="schedule-form-grid"><label>日程类型<AppSelect ariaLabel="日程类型" onChange={(value) => setForm({ ...form, event_type: value as ScheduleEvent["event_type"] })} value={form.event_type} options={[{ value: "interview", label: "面试" }, { value: "written_test", label: "笔试 / 测评" }, { value: "result_notice", label: "结果节点" }]} /></label><label>状态<AppSelect ariaLabel="日程状态" onChange={(value) => setForm({ ...form, status: value as ScheduleEvent["status"] })} value={form.status} options={[{ value: "upcoming", label: "待进行" }, { value: "completed", label: "已完成" }, { value: "cancelled", label: "已取消" }]} /></label></div>
             <div className="schedule-form-grid"><label>开始时间<input aria-label="开始时间" onChange={(event) => setForm({ ...form, start_at: event.target.value })} required type="datetime-local" value={form.start_at} /></label><label>结束时间<input aria-label="结束时间" onChange={(event) => setForm({ ...form, end_at: event.target.value })} required type="datetime-local" value={form.end_at} /></label></div>
             <label>地点 / 会议链接<input aria-label="地点或会议链接" onChange={(event) => setForm({ ...form, location_or_link: event.target.value })} placeholder="可选" value={form.location_or_link} /></label>
             <div className="schedule-editor-actions"><button className="button button-secondary" onClick={() => setEditorOpen(false)} type="button">取消</button><button className="button button-primary" disabled={busy} type="submit">{busy ? "保存中…" : "保存日程"}</button></div>

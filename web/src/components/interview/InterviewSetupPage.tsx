@@ -6,6 +6,7 @@ import React, { useEffect, useMemo, useState } from "react";
 
 import { ApiError, apiRequest } from "@/lib/api";
 import { loadAuthSession } from "@/lib/auth";
+import AppSelect from "@/components/shared/AppSelect";
 import {
   interviewTypeLabel,
   previewInterviewStrategy,
@@ -119,34 +120,23 @@ export default function InterviewSetupPage() {
       <div className="interview-setup-grid">
         <section className="interview-setup-card">
           <div className="interview-card-heading">
-            <div><span className="interview-step">01</span><div><h2>配置练习</h2><p>蓝图会结合记忆缺口与目标岗位动态排题</p></div></div>
+            <div><span className="interview-step">1</span><div><h2>配置练习</h2><p>蓝图会结合记忆缺口与目标岗位动态排题</p></div></div>
             <CircleHelp aria-hidden="true" size={17} />
           </div>
 
           <label className="interview-field">
             <span>关联投递</span>
-            <select aria-label="关联投递" onChange={(event) => setApplicationId(event.target.value)} value={applicationId}>
-              <option value="">仅练习通用考点</option>
-              {applications.map((application) => (
-                <option key={application.id} value={application.id}>
-                  {application.company} · {application.title}
-                </option>
-              ))}
-            </select>
+            <AppSelect ariaLabel="关联投递" onChange={setApplicationId} value={applicationId} options={[{ value: "", label: "仅练习通用考点" }, ...applications.map((application) => ({ value: application.id, label: `${application.company} · ${application.title}` }))]} />
           </label>
 
           <div className="interview-fields-row">
             <label className="interview-field">
               <span>面试类型</span>
-              <select aria-label="面试类型" onChange={(event) => setInterviewType(event.target.value as InterviewType)} value={interviewType}>
-                {interviewTypes.map((type) => <option key={type} value={type}>{interviewTypeLabel(type)}</option>)}
-              </select>
+              <AppSelect ariaLabel="面试类型" onChange={(value) => setInterviewType(value as InterviewType)} value={interviewType} options={interviewTypes.map((type) => ({ value: type, label: interviewTypeLabel(type) }))} />
             </label>
             <label className="interview-field">
               <span>练习题数</span>
-              <select aria-label="练习题数" onChange={(event) => setTotalQuestions(Number(event.target.value))} value={totalQuestions}>
-                {[4, 6, 8, 10, 12].map((count) => <option key={count} value={count}>{count} 道</option>)}
-              </select>
+              <AppSelect ariaLabel="练习题数" onChange={(value) => setTotalQuestions(Number(value))} value={String(totalQuestions)} options={[4, 6, 8, 10, 12].map((count) => ({ value: String(count), label: `${count} 道` }))} />
             </label>
           </div>
 

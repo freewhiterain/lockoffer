@@ -17,6 +17,7 @@ class LibraryDocumentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    visibility: str = "private"
     folder: LibraryFolder
     title: str
     file_type: str

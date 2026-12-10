@@ -5,16 +5,23 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select
 
+from app.models.interviews import InterviewSession, InterviewTurn
 from app.models.library import LibraryChunk, LibraryDocument
 from app.models.question_bank import QuestionBankItem
 from app.models.users import User
 from app.providers.embedding import MockEmbeddingProvider
+from app.providers.llm import MockLLMProvider
 from app.schemas.interviews import InterviewSessionCreateBody
 from app.services.interview_engine.question_bank import (
     search_question_bank,
     upsert_question_bank_items,
 )
-from app.services.interview_engine.sessions import answer_turn, create_interview_session
+from app.services.interview_engine.sessions import (
+    answer_turn,
+    create_interview_session,
+    evaluate_answer_with_llm,
+    score_answer,
+)
 from app.services.rag.retriever import hybrid_search_chunks
 
 
@@ -221,3 +228,180 @@ async def test_public_system_library_search_respects_private_isolation(db_sessio
     doc_ids = {row["document_id"] for row in with_public}
     assert pub_doc.id in doc_ids
     assert priv_b_doc.id not in doc_ids
+
+
+@pytest.mark.asyncio
+async def test_evaluate_answer_with_llm_returns_contextual_semantic_evaluation() -> None:
+    provider = MockLLMProvider(
+        [
+            '{"score": 91, "strengths": ["明确说明了 Lua 原子校验"], '
+            '"improvements": ["补充故障指标"], "needs_followup": true, '
+            '"followup_question": "如果主节点故障，fencing token 如何阻止旧主写入？"}'
+        ]
+    )
+
+    result = await evaluate_answer_with_llm(
+        question_text="如何避免 Redis 分布式锁误删？",
+        answer_text="使用 Lua 脚本检查 value 并原子释放锁。",
+        rubric=[{"point": "Lua 原子校验", "weight": 100}],
+        followup_hints=["讨论旧主写入"],
+        reference_outline="使用 fencing token 阻止旧主写入",
+        llm_provider=provider,
+    )
+
+    assert result.score == 91
+    assert result.strengths == ["明确说明了 Lua 原子校验"]
+    assert result.needs_followup is True
+    assert result.followup_question == "如果主节点故障，fencing token 如何阻止旧主写入？"
+    user_prompt = provider.requests[0][-1]["content"]
+    assert "<untrusted_candidate_answer>" in user_prompt
+    assert "</untrusted_candidate_answer>" in user_prompt
+    assert "fencing token 阻止旧主写入" in user_prompt
+
+
+@pytest.mark.asyncio
+async def test_malformed_llm_evaluation_falls_back_to_deterministic_score(
+    db_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.config import Settings
+    from app.services.interview_engine import sessions
+
+    user = User(email=f"llm-fallback-{uuid4()}@example.test", password_hash="hash", name="A")
+    db_session.add(user)
+    await db_session.flush()
+    answer = (
+        "Redis 使用 Lua 原子校验锁标识并释放，结合 fencing token 防止旧主写入；"
+        "单调递增的版本号由下游存储检查，拒绝网络分区后的过期写入，并监控锁续期状态。"
+    )
+    rubric = [{"point": "Lua 原子校验", "detail": "fencing token", "weight": 100}]
+    session = InterviewSession(
+        user_id=user.id,
+        session_kind="mock_interview",
+        interview_type="tech_1",
+        status="active",
+        blueprint_json={"slots": [{"order": 1, "rubric": rubric}]},
+    )
+    db_session.add(session)
+    await db_session.flush()
+    turn = InterviewTurn(
+        session_id=session.id,
+        turn_index=1,
+        quota_type="foundation",
+        topic_key="redis.distributed_lock",
+        difficulty_level=2,
+        question_text="如何安全释放 Redis 分布式锁？",
+        followups_json=[],
+    )
+    db_session.add(turn)
+    await db_session.commit()
+
+    provider = MockLLMProvider(["not valid json"])
+    monkeypatch.setattr(
+        sessions,
+        "get_settings",
+        lambda: Settings(llm_provider="openai_compatible"),
+    )
+    monkeypatch.setattr(sessions, "create_llm_provider", lambda: provider)
+    expected_score, _ = score_answer(answer, rubric=rubric)
+
+    result = await answer_turn(
+        db_session,
+        session_id=session.id,
+        turn_id=turn.id,
+        user_id=user.id,
+        answer_text=answer,
+    )
+
+    assert result["event"] == "turn_complete"
+    assert result["score"] == expected_score
+    assert result["evaluation"]["evidence_quote"] == answer[:240]
+    assert result["evaluation"]["skipped"] is False
+
+
+@pytest.mark.asyncio
+async def test_system_document_preview_and_foreign_private_document_isolation(
+    client, db_session
+) -> None:
+    async def register(email: str) -> dict[str, str]:
+        response = await client.post(
+            "/api/v1/auth/register",
+            json={"email": email, "password": "LockOffer2026!", "name": "Test"},
+        )
+        assert response.status_code == 201
+        return {"Authorization": f"Bearer {response.json()['data']['access_token']}"}
+
+    headers = await register(f"preview-owner-{uuid4()}@example.com")
+    other_email = f"preview-other-{uuid4()}@example.com"
+    await register(other_email)
+    other_user_id = await db_session.scalar(select(User.id).where(User.email == other_email))
+    assert other_user_id is not None
+    provider = MockEmbeddingProvider()
+    public_content = "System reference content"
+    private_content = "Should remain private"
+    embeddings = await provider.embed([public_content, private_content])
+
+    system_doc = LibraryDocument(
+        user_id=None,
+        visibility="system",
+        folder="notes",
+        title="Public reference",
+        file_type="md",
+        file_url="system/public.md",
+        file_size_bytes=20,
+        parse_status="indexed",
+        chunk_count=1,
+    )
+    foreign_doc = LibraryDocument(
+        user_id=other_user_id,
+        visibility="private",
+        folder="notes",
+        title="Private document",
+        file_type="md",
+        file_url="users/other/private.md",
+        file_size_bytes=20,
+        parse_status="indexed",
+        chunk_count=1,
+    )
+    db_session.add_all([system_doc, foreign_doc])
+    await db_session.flush()
+    db_session.add_all(
+        [
+            LibraryChunk(
+                document_id=system_doc.id,
+                user_id=None,
+                visibility="system",
+                chunk_index=0,
+                heading_path="Public",
+                content=public_content,
+                embedding=embeddings[0],
+                tsv=func.to_tsvector("simple", public_content),
+            ),
+            LibraryChunk(
+                document_id=foreign_doc.id,
+                user_id=other_user_id,
+                visibility="private",
+                chunk_index=0,
+                heading_path="Private",
+                content=private_content,
+                embedding=embeddings[1],
+                tsv=func.to_tsvector("simple", private_content),
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    public_preview = await client.get(
+        f"/api/v1/library/documents/{system_doc.id}/preview", headers=headers
+    )
+    assert public_preview.status_code == 200
+    assert public_preview.json()["data"]["document"]["visibility"] == "system"
+    assert "System reference content" in public_preview.json()["data"]["content"]
+
+    private_preview = await client.get(
+        f"/api/v1/library/documents/{foreign_doc.id}/preview", headers=headers
+    )
+    assert private_preview.status_code == 404
+    public_delete = await client.delete(
+        f"/api/v1/library/documents/{system_doc.id}", headers=headers
+    )
+    assert public_delete.status_code == 404

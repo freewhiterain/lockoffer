@@ -3,6 +3,7 @@
 import {
   BookOpen,
   BriefcaseBusiness,
+  BookOpenCheck,
   CalendarDays,
   Columns3,
   Command,
@@ -52,6 +53,7 @@ const ALL_NAV_ITEMS: NavItem[] = [
   { label: "我的简历", href: "/resumes", icon: FileText, keywords: "简历 编辑 导出", group: "prep" },
   { label: "简历模板", href: "/templates", icon: LayoutTemplate, keywords: "模板 版式 A4", group: "prep" },
   { label: "模拟面试", href: "/interviews", icon: Mic2, keywords: "练习 语音 问答", group: "prep" },
+  { label: "精修题库", href: "/question-bank", icon: BookOpenCheck, keywords: "面试 题库 题目", group: "prep" },
   { label: "录音复盘", href: "/reviews", icon: Sparkles, keywords: "录音 转写 复盘", group: "prep" },
   { label: "JD 收件箱", href: "/jobs", icon: BriefcaseBusiness, keywords: "岗位 JD 职位", group: "pipeline" },
   { label: "投递看板", href: "/board", icon: Columns3, keywords: "投递 申请 看板", group: "pipeline" },

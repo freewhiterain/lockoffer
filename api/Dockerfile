@@ -18,12 +18,15 @@ RUN apt-get update \
 
 WORKDIR /app/api
 COPY pyproject.toml ./
-COPY app ./app
 
-RUN python -m pip install --no-cache-dir --upgrade pip \
+RUN mkdir -p app && touch app/__init__.py \
+    && python -m pip install --no-cache-dir --upgrade pip \
     && python -m pip install --no-cache-dir . \
     && python -m playwright install --with-deps chromium \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* app
+
+COPY app ./app
+RUN python -m pip install --no-cache-dir --no-deps --no-build-isolation .
 
 RUN groupadd --system --gid 10001 lockoffer \
     && useradd --system --uid 10001 --gid lockoffer --create-home lockoffer \

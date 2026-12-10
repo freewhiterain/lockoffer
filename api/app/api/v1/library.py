@@ -183,14 +183,27 @@ async def preview_library_document(
     user: CurrentUser,
     db: Database,
 ) -> dict:
-    document = await _owned_document(db, document_id=document_id, user_id=user.id)
+    document = await db.scalar(
+        select(LibraryDocument).where(
+            LibraryDocument.id == document_id,
+            or_(
+                LibraryDocument.user_id == user.id,
+                LibraryDocument.visibility == "system",
+            ),
+        )
+    )
+    if document is None:
+        raise APIError(404, 40401, "璧勬枡涓嶅瓨鍦?")
     chunks = list(
         (
             await db.scalars(
                 select(LibraryChunk)
                 .where(
                     LibraryChunk.document_id == document.id,
-                    LibraryChunk.user_id == user.id,
+                    or_(
+                        LibraryChunk.user_id == user.id,
+                        LibraryChunk.visibility == "system",
+                    ),
                 )
                 .order_by(LibraryChunk.chunk_index)
             )

@@ -31,6 +31,7 @@ interface LibraryDocument {
   chunk_count: number;
   created_at: string;
   updated_at: string;
+  visibility?: "private" | "system";
 }
 
 interface PreviewData {
@@ -67,6 +68,9 @@ export default function LibraryPage() {
   const [documents, setDocuments] = useState<LibraryDocument[]>([]);
   const [folder, setFolder] = useState<string>("all");
   const [query, setQuery] = useState("");
+  const [scope, setScope] = useState<"private" | "system">("private");
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
   const [view, setView] = useState<"grid" | "list">("grid");
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -75,21 +79,27 @@ export default function LibraryPage() {
   const [pendingDelete, setPendingDelete] = useState<LibraryDocument | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const pageSize = scope === "system" ? 24 : 100;
+
   const loadDocuments = useCallback(async (accessToken: string) => {
     setLoading(true);
     try {
+      const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
+      if (scope !== "private") params.set("scope", scope);
+      if (query.trim()) params.set("q", query.trim());
       const result = await apiRequest<{ items: LibraryDocument[]; total: number }>(
-        "/library/documents?page=1&page_size=100",
+        `/library/documents?${params.toString()}`,
         { accessToken },
       );
       setDocuments(result.items);
+      setTotal(result.total);
       setError(null);
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : "资料列表暂时无法读取，请稍后重试");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [page, pageSize, query, scope]);
 
   useEffect(() => {
     const session = loadAuthSession();
@@ -99,16 +109,18 @@ export default function LibraryPage() {
       return;
     }
     setToken(session.access_token);
-    void loadDocuments(session.access_token);
-  }, [loadDocuments, router]);
+  }, [router]);
+
+  useEffect(() => {
+    if (token) void loadDocuments(token);
+  }, [loadDocuments, token]);
 
   const visibleDocuments = useMemo(() => {
-    const normalized = query.trim().toLocaleLowerCase();
     return documents.filter((item) => {
       const folderMatches = folder === "all" || item.folder === folder;
-      return folderMatches && (!normalized || item.title.toLocaleLowerCase().includes(normalized));
+      return folderMatches;
     });
-  }, [documents, folder, query]);
+  }, [documents, folder]);
   const usedBytes = documents.reduce((total, item) => total + item.file_size_bytes, 0);
   const usagePercent = Math.min(100, Math.round((usedBytes / (500 * 1024 * 1024)) * 100));
 
@@ -164,7 +176,10 @@ export default function LibraryPage() {
   }
 
   function openChat(document: LibraryDocument) {
-    router.push(`/chat?doc_id=${encodeURIComponent(document.id)}`);
+    const id = encodeURIComponent(document.id);
+    router.push(scope === "system" || document.visibility === "system"
+      ? `/chat?doc=${id}&doc_id=${id}`
+      : `/chat?doc_id=${id}`);
   }
 
   return (
@@ -204,14 +219,18 @@ export default function LibraryPage() {
         <div className="library-main">
           <div className="library-toolbar">
             <div>
-              <h2>{FOLDERS.find((item) => item.id === folder)?.label ?? "全部资料"} <span>{visibleDocuments.length}</span></h2>
+              <h2>{FOLDERS.find((item) => item.id === folder)?.label ?? "全部资料"} <span>{total}</span></h2>
             </div>
             <div className="library-toolbar-actions">
+              <div aria-label="资料范围" className="lib-scope-switcher">
+                <button aria-pressed={scope === "private"} className={scope === "private" ? "is-active" : ""} onClick={() => { setScope("private"); setPage(1); }} type="button">我的资料</button>
+                <button aria-pressed={scope === "system"} className={scope === "system" ? "is-active" : ""} onClick={() => { setScope("system"); setPage(1); }} type="button">系统知识库</button>
+              </div>
               <label className="career-search">
                 <Search size={14} />
                 <input
                   aria-label="搜索资料"
-                  onChange={(event) => setQuery(event.target.value)}
+                  onChange={(event) => { setQuery(event.target.value); setPage(1); }}
                   placeholder="搜索资料名称"
                   value={query}
                 />
@@ -243,17 +262,21 @@ export default function LibraryPage() {
           {loading ? (
             <div className="career-loading" role="status"><LoaderCircle className="career-spinner" size={16} />正在整理你的资料…</div>
           ) : visibleDocuments.length ? (
-            <section aria-label="资料列表" className={view === "grid" ? "library-documents is-grid" : "library-documents is-list"}>
+            <section aria-label="资料列表" className={`${view === "grid" ? "library-documents is-grid" : "library-documents is-list"} lib-scope-documents`}>
               {visibleDocuments.map((document) => {
                 const indexed = document.parse_status === "indexed" || document.parse_status === "completed";
                 const failed = document.parse_status === "failed";
+                const systemDocument = scope === "system" || document.visibility === "system";
                 return (
                   <article className="library-doc-card" key={document.id}>
                     <div className="library-doc-card-top">
                       <span className="library-doc-icon"><FileText size={18} /></span>
-                      <span className={`library-status ${failed ? "is-failed" : indexed ? "is-indexed" : "is-pending"}`}>
-                        {indexed && <Check size={11} />}{statusLabel(document.parse_status, document.chunk_count)}
-                      </span>
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        {systemDocument && <span className="lib-scope-system-badge">系统库</span>}
+                        <span className={`library-status ${failed ? "is-failed" : indexed ? "is-indexed" : "is-pending"}`}>
+                          {indexed && <Check size={11} />}{statusLabel(document.parse_status, document.chunk_count)}
+                        </span>
+                      </div>
                     </div>
                     <h3 title={document.title}>{document.title}</h3>
                     <p className="library-doc-meta">
@@ -263,7 +286,7 @@ export default function LibraryPage() {
                     <div className="library-doc-actions">
                       <button disabled={!indexed} onClick={() => void openPreview(document)} type="button"><FileText size={13} />预览内容</button>
                       <button disabled={!indexed} onClick={() => openChat(document)} type="button"><MessageCircle size={13} />引用对话</button>
-                      <button aria-label={`删除 ${document.title}`} className="library-delete-button" onClick={() => setPendingDelete(document)} type="button"><Trash2 size={13} /></button>
+                      {!systemDocument && <button aria-label={`删除 ${document.title}`} className="library-delete-button" onClick={() => setPendingDelete(document)} type="button"><Trash2 size={13} /></button>}
                     </div>
                   </article>
                 );
@@ -277,6 +300,11 @@ export default function LibraryPage() {
               {!query && <button className="button button-secondary" onClick={() => fileInput.current?.click()} type="button"><Upload size={14} />添加第一份资料</button>}
             </section>
           )}
+          {!loading && total > pageSize && <nav aria-label="资料分页" className="lib-scope-pagination">
+            <button disabled={page <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))} type="button">上一页</button>
+            <span>第 {page}/{Math.ceil(total / pageSize)} 页</span>
+            <button disabled={page >= Math.ceil(total / pageSize)} onClick={() => setPage((current) => Math.min(Math.ceil(total / pageSize), current + 1))} type="button">下一页</button>
+          </nav>}
         </div>
       </div>
 

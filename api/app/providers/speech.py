@@ -33,6 +33,235 @@ class SpeechProvider(Protocol):
     async def synthesize(self, text: str) -> bytes: ...
 
 
+class OpenAICompatibleASRProvider:
+    """Transcribe audio through an OpenAI-compatible transcription endpoint."""
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key: str,
+        model: str,
+        http_client: httpx.AsyncClient | None = None,
+        timeout: float = 60.0,
+    ) -> None:
+        base_url = base_url.strip().rstrip("/")
+        self._url = (
+            base_url
+            if base_url.lower().endswith("/audio/transcriptions")
+            else f"{base_url}/audio/transcriptions"
+        )
+        self._api_key = api_key.strip()
+        self._model = model
+        self._http_client = http_client
+        self._timeout = timeout
+
+    @asynccontextmanager
+    async def _client(self):
+        if self._http_client is not None:
+            yield self._http_client
+            return
+        async with httpx.AsyncClient(timeout=self._timeout) as client:
+            yield client
+
+    async def transcribe(
+        self,
+        audio: bytes,
+        *,
+        filename: str = "recording.wav",
+        content_type: str = "application/octet-stream",
+    ) -> list[TranscriptSegment]:
+        if not audio:
+            raise ValueError("audio must not be empty")
+        headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
+        try:
+            async with self._client() as client:
+                response = await client.post(
+                    self._url,
+                    headers=headers,
+                    files={"file": (filename, audio, content_type)},
+                    data={"model": self._model, "language": "zh"},
+                )
+                response.raise_for_status()
+                payload = response.json()
+        except (httpx.HTTPError, ValueError) as error:
+            raise RuntimeError("ASR transcription request failed") from error
+        return _segments_from_asr_payload(payload)
+
+    async def synthesize(self, text: str) -> bytes:
+        del text
+        raise NotImplementedError("ASR provider does not synthesize speech")
+
+
+class LocalSenseVoiceASRProvider:
+    """Transcribe with a local SenseVoice/FunASR or OpenAI-compatible endpoint."""
+
+    def __init__(
+        self,
+        *,
+        endpoint_url: str,
+        model: str,
+        http_client: httpx.AsyncClient | None = None,
+        timeout: float = 60.0,
+    ) -> None:
+        self._url = endpoint_url.strip()
+        self._openai_format = "/audio/transcriptions" in self._url.lower()
+        self._model = model
+        self._http_client = http_client
+        self._timeout = timeout
+
+    @asynccontextmanager
+    async def _client(self):
+        if self._http_client is not None:
+            yield self._http_client
+            return
+        async with httpx.AsyncClient(timeout=self._timeout) as client:
+            yield client
+
+    async def transcribe(
+        self,
+        audio: bytes,
+        *,
+        filename: str = "recording.wav",
+        content_type: str = "application/octet-stream",
+    ) -> list[TranscriptSegment]:
+        if not audio:
+            raise ValueError("audio must not be empty")
+        files = (
+            {"file": (filename, audio, content_type)}
+            if self._openai_format
+            else {"files": (filename, audio, content_type)}
+        )
+        data = {"model": self._model} if self._openai_format else {"lang": "auto"}
+        try:
+            async with self._client() as client:
+                response = await client.post(self._url, files=files, data=data)
+                response.raise_for_status()
+                payload = response.json()
+        except (httpx.HTTPError, ValueError) as error:
+            raise RuntimeError("local ASR transcription request failed") from error
+        return _segments_from_asr_payload(payload)
+
+    async def synthesize(self, text: str) -> bytes:
+        del text
+        raise NotImplementedError("ASR provider does not synthesize speech")
+
+
+def _segments_from_asr_payload(payload: object) -> list[TranscriptSegment]:
+    if not isinstance(payload, dict):
+        raise RuntimeError("ASR response must be a JSON object")
+    raw_segments = payload.get("segments")
+    if isinstance(raw_segments, list):
+        segments: list[TranscriptSegment] = []
+        for item in raw_segments:
+            if not isinstance(item, dict):
+                continue
+            text = str(item.get("text", "")).strip()
+            if not text:
+                continue
+            try:
+                start = float(item.get("start_seconds", item.get("start", 0)) or 0)
+                end = float(item.get("end_seconds", item.get("end", start)) or 0)
+                segments.append(
+                    TranscriptSegment(
+                        start_seconds=max(start, 0),
+                        end_seconds=max(end, 0),
+                        speaker=str(item.get("speaker", "speaker_0")),
+                        text=text,
+                    )
+                )
+            except (TypeError, ValueError):
+                continue
+        if segments:
+            return segments
+    result = payload.get("result")
+    if isinstance(result, list):
+        texts = [
+            str(item.get("text", "")).strip()
+            for item in result
+            if isinstance(item, dict) and str(item.get("text", "")).strip()
+        ]
+        text = "\n".join(texts)
+    else:
+        text = str(payload.get("text", "")).strip()
+    if not text:
+        raise RuntimeError("ASR response returned no usable transcript")
+    return [TranscriptSegment(start_seconds=0, end_seconds=0, speaker="speaker_0", text=text)]
+
+
+DEFAULT_USER_SPEECH_CONFIG = {
+    "asr_provider": "browser",
+    "asr_base_url": "https://api.siliconflow.cn/v1",
+    "asr_api_key": "",
+    "asr_model": "FunAudioLLM/SenseVoiceSmall",
+    "dashscope_api_key": "",
+    "dashscope_model": "paraformer-v2",
+    "local_asr_url": "http://host.docker.internal:8001/v1/audio/transcriptions",
+    "local_asr_model": "iic/SenseVoiceSmall",
+    "tts_provider": "edge_tts",
+    "tts_voice": "zh-CN-YunxiNeural",
+    "tts_rate": "+0%",
+    "auto_vad": True,
+    "vad_silence_ms": 2000,
+}
+_USER_SPEECH_CONFIG_KEY = "_speech_config"
+
+
+def resolve_user_speech_config(user, settings: Settings | None = None) -> dict:
+    del settings
+    preferences = user.preferences if isinstance(user.preferences, dict) else {}
+    stored = preferences.get(_USER_SPEECH_CONFIG_KEY)
+    config = dict(DEFAULT_USER_SPEECH_CONFIG)
+    if isinstance(stored, dict):
+        config.update({key: value for key, value in stored.items() if key in config})
+    return config
+
+
+def create_user_asr_provider(user, settings: Settings | None = None) -> SpeechProvider:
+    settings = settings or get_settings()
+    config = resolve_user_speech_config(user, settings)
+    provider = config["asr_provider"]
+    if provider == "openai_compatible":
+        return OpenAICompatibleASRProvider(
+            base_url=config["asr_base_url"],
+            api_key=config["asr_api_key"],
+            model=config["asr_model"],
+        )
+    if provider == "local_sensevoice":
+        return LocalSenseVoiceASRProvider(
+            endpoint_url=config["local_asr_url"],
+            model=config["local_asr_model"],
+        )
+    if provider == "dashscope":
+        api_key = config["dashscope_api_key"] or settings.dashscope_api_key.get_secret_value()
+        return DashScopeFileSpeechProvider(
+            api_key=api_key,
+            model=config["dashscope_model"],
+            api_base_url=settings.dashscope_asr_base_url,
+        )
+    return create_speech_provider(settings)
+
+
+async def synthesize_edge_tts(
+    text: str,
+    *,
+    voice: str = "zh-CN-YunxiNeural",
+    rate: str = "+0%",
+) -> bytes:
+    try:
+        import edge_tts
+    except ImportError as error:
+        raise RuntimeError("edge-tts is not installed") from error
+    output = bytearray()
+    communicate = edge_tts.Communicate(text, voice=voice, rate=rate)
+    async for chunk in communicate.stream():
+        if chunk.get("type") == "audio":
+            output.extend(chunk.get("data", b""))
+    if not output:
+        raise RuntimeError("Edge-TTS returned no audio")
+    return bytes(output)
+
+
 class MockSpeechProvider:
     async def transcribe(
         self, audio: bytes, *, filename: str = "recording.wav"
@@ -227,7 +456,9 @@ class DashScopeFileSpeechProvider:
         audio: bytes,
         *,
         filename: str = "recording.wav",
+        content_type: str = "application/octet-stream",
     ) -> list[TranscriptSegment]:
+        del content_type
         if not audio:
             raise ValueError("audio must not be empty")
         async with self._client() as client:

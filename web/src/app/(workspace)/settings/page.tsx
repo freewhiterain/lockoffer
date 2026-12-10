@@ -10,6 +10,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Volume2,
   Trash2,
   UserCog,
   X,
@@ -19,6 +20,7 @@ import React, { useCallback, useEffect, useState } from "react";
 
 import { ApiError, apiRequest } from "@/lib/api";
 import { loadAuthSession, saveAuthSession } from "@/lib/auth";
+import { fetchTtsAudioBlob } from "@/lib/voice";
 
 interface UserProfile {
   id: string;
@@ -77,6 +79,46 @@ interface ModelDraft {
   model_strong: string;
   set_active: boolean;
 }
+
+type AsrProvider = "browser" | "openai_compatible" | "dashscope" | "local_sensevoice";
+interface SpeechSettings {
+  asr_provider: AsrProvider;
+  asr_base_url: string;
+  asr_api_key: string;
+  asr_api_key_configured: boolean;
+  asr_model: string;
+  dashscope_api_key: string;
+  dashscope_api_key_configured: boolean;
+  dashscope_model: string;
+  local_asr_url: string;
+  local_asr_model: string;
+  tts_provider: "edge_tts" | "browser";
+  tts_voice: string;
+  tts_rate: string;
+  auto_vad: boolean;
+  vad_silence_ms: number;
+}
+
+const DEFAULT_SPEECH_SETTINGS: SpeechSettings = {
+  asr_provider: "browser", asr_base_url: "", asr_api_key: "", asr_api_key_configured: false,
+  asr_model: "", dashscope_api_key: "", dashscope_api_key_configured: false,
+  dashscope_model: "paraformer-v2", local_asr_url: "http://host.docker.internal:8001/v1/audio/transcriptions",
+  local_asr_model: "iic/SenseVoiceSmall", tts_provider: "edge_tts", tts_voice: "zh-CN-YunxiNeural",
+  tts_rate: "+0%", auto_vad: true, vad_silence_ms: 2000,
+};
+
+const ASR_OPTIONS: Array<{ value: AsrProvider; label: string; description: string }> = [
+  { value: "browser", label: "浏览器原生语音", description: "免配置、零延迟，直接调用 Chrome / Edge 语音识别" },
+  { value: "openai_compatible", label: "OpenAI 兼容 ASR", description: "推荐：支持硅基流动 SenseVoice、OpenAI Whisper、Groq 等" },
+  { value: "dashscope", label: "阿里云 DashScope", description: "Paraformer / FunASR 语音识别" },
+  { value: "local_sensevoice", label: "本地开源 SenseVoice / FunASR", description: "连接本机或局域网服务，完全免费离线" },
+];
+
+const ASR_PRESETS = [
+  { name: "硅基流动 SenseVoice", baseUrl: "https://api.siliconflow.cn/v1", model: "FunAudioLLM/SenseVoiceSmall" },
+  { name: "OpenAI Whisper", baseUrl: "https://api.openai.com/v1", model: "whisper-1" },
+  { name: "Groq Whisper", baseUrl: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo" },
+];
 
 const EMPTY_MODEL_DRAFT: ModelDraft = {
   name: "", base_url: "", api_key: "", model_fast: "", model_strong: "", set_active: false,
@@ -173,7 +215,7 @@ function formatTime(value: string): string {
 export default function SettingsPage() {
   const router = useRouter();
   const [token, setToken] = useState<string | null>(null);
-  const [tab, setTab] = useState<"profile" | "memory" | "issues">("profile");
+  const [tab, setTab] = useState<"profile" | "memory" | "issues" | "speech">("profile");
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
   const [modelSettings, setModelSettings] = useState<ModelSettings | null>(null);
@@ -186,6 +228,14 @@ export default function SettingsPage() {
   const [modelPingBusy, setModelPingBusy] = useState<string | null>(null);
   const [sources, setSources] = useState<MemorySourceItem[]>([]);
   const [issues, setIssues] = useState<MemoryIssueItem[]>([]);
+  const [speechSettings, setSpeechSettings] = useState<SpeechSettings>(DEFAULT_SPEECH_SETTINGS);
+  const [speechSaving, setSpeechSaving] = useState(false);
+  const [speechFeedback, setSpeechFeedback] = useState<string | null>(null);
+  const [speechFeedbackOk, setSpeechFeedbackOk] = useState(true);
+  const [showSpeechKey, setShowSpeechKey] = useState(false);
+  const [showDashscopeKey, setShowDashscopeKey] = useState(false);
+  const [speechPreviewBusy, setSpeechPreviewBusy] = useState(false);
+  const [speechPreviewPlaying, setSpeechPreviewPlaying] = useState(false);
 
   const [name, setName] = useState("");
   const [targetRole, setTargetRole] = useState("backend");
@@ -213,6 +263,8 @@ export default function SettingsPage() {
       setSources(sourceList);
       setIssues(issueList);
       setError(null);
+      const speech = await apiRequest<Partial<SpeechSettings>>("/settings/speech", { accessToken }).catch(() => null);
+      if (speech) setSpeechSettings((current) => ({ ...current, ...speech }));
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : "设置信息加载失败");
     }
@@ -409,6 +461,71 @@ export default function SettingsPage() {
     }
   }
 
+  function applyAsrPreset(preset: typeof ASR_PRESETS[number]) {
+    setSpeechSettings((current) => ({ ...current, asr_provider: "openai_compatible", asr_base_url: preset.baseUrl, asr_model: preset.model }));
+  }
+
+  async function saveSpeechSettings() {
+    if (!token || speechSaving) return;
+    setSpeechSaving(true);
+    setSpeechFeedback(null);
+    setSpeechFeedbackOk(true);
+    try {
+      const speechConfig = {
+        asr_provider: speechSettings.asr_provider,
+        asr_base_url: speechSettings.asr_base_url,
+        asr_api_key: speechSettings.asr_api_key,
+        asr_model: speechSettings.asr_model,
+        dashscope_api_key: speechSettings.dashscope_api_key,
+        dashscope_model: speechSettings.dashscope_model,
+        local_asr_url: speechSettings.local_asr_url,
+        local_asr_model: speechSettings.local_asr_model,
+        tts_provider: speechSettings.tts_provider,
+        tts_voice: speechSettings.tts_voice,
+        tts_rate: speechSettings.tts_rate,
+        auto_vad: speechSettings.auto_vad,
+        vad_silence_ms: speechSettings.vad_silence_ms,
+      };
+      const saved = await apiRequest<Partial<SpeechSettings>>("/settings/speech", {
+        method: "PUT", accessToken: token, body: JSON.stringify(speechConfig),
+      });
+      setSpeechSettings((current) => ({ ...current, ...saved, asr_api_key: "", dashscope_api_key: "" }));
+      if (speechSettings.asr_api_key) setSpeechSettings((current) => ({ ...current, asr_api_key_configured: true }));
+      if (speechSettings.dashscope_api_key) setSpeechSettings((current) => ({ ...current, dashscope_api_key_configured: true }));
+      setSpeechFeedback("语音配置已保存");
+    } catch (cause) {
+      setSpeechFeedbackOk(false);
+      setSpeechFeedback(cause instanceof Error ? cause.message : "保存失败，请稍后重试");
+    } finally {
+      setSpeechSaving(false);
+    }
+  }
+
+  async function previewSpeech() {
+    setSpeechPreviewBusy(true);
+    try {
+      const blob = await fetchTtsAudioBlob("你好，我们开始今天的模拟面试。请结合一个真实项目，说明你做出的关键判断和验证结果。", token ?? "", {
+        voice: speechSettings.tts_voice, rate: speechSettings.tts_rate,
+      });
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      audio.onended = () => { URL.revokeObjectURL(url); setSpeechPreviewPlaying(false); };
+      await audio.play();
+      setSpeechPreviewPlaying(true);
+    } catch {
+      if (window.speechSynthesis && typeof SpeechSynthesisUtterance !== "undefined") {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance("你好，我们开始今天的模拟面试。请结合一个真实项目，说明你做出的关键判断和验证结果。");
+        utterance.lang = "zh-CN";
+        utterance.onend = () => setSpeechPreviewPlaying(false);
+        setSpeechPreviewPlaying(true);
+        window.speechSynthesis.speak(utterance);
+      }
+    } finally {
+      setSpeechPreviewBusy(false);
+    }
+  }
+
   return (
     <div className="studio-page">
       <div className="workspace-compact-bar is-start">
@@ -436,6 +553,9 @@ export default function SettingsPage() {
             onClick={() => setTab("issues")}
           >
             <ShieldCheck size={15} /> 问题清单 ({issues.length})
+          </button>
+          <button type="button" role="tab" aria-selected={tab === "speech"} onClick={() => setTab("speech")}>
+            <Volume2 size={15} /> 语音引擎
           </button>
         </div>
       </div>
@@ -624,6 +744,54 @@ export default function SettingsPage() {
             {issues.length === 0 && <p className="studio-empty">目前没有待处理问题，继续保持！</p>}
           </div>
         </section>
+      )}
+      {tab === "speech" && (
+        <div className="settings-two-col settings-speech-layout">
+          <section className="studio-card settings-speech-card">
+            <div className="studio-card-head"><div><h2>语音转文字（ASR）引擎配置</h2><p className="studio-card-desc">选择回答录音使用的识别服务。</p></div></div>
+            <div className="settings-asr-options" role="radiogroup" aria-label="语音转文字引擎">
+              {ASR_OPTIONS.map((option) => (
+                <button className={`settings-asr-option${speechSettings.asr_provider === option.value ? " is-selected" : ""}`} type="button" role="radio" aria-checked={speechSettings.asr_provider === option.value} key={option.value} onClick={() => setSpeechSettings((current) => ({ ...current, asr_provider: option.value }))}>
+                  <span className="settings-asr-radio" />
+                  <span><strong>{option.label}</strong><small>{option.description}</small></span>
+                </button>
+              ))}
+            </div>
+
+            {speechSettings.asr_provider === "browser" && <p className="settings-speech-note">无需 API Key，Chrome / Edge 会直接使用浏览器内置语音识别。</p>}
+            {speechSettings.asr_provider === "openai_compatible" && <div className="settings-speech-fields">
+              <div className="settings-provider-presets">{ASR_PRESETS.map((preset) => <button key={preset.name} type="button" onClick={() => applyAsrPreset(preset)}>{preset.name}</button>)}</div>
+              <label className="studio-field"><span>API Base URL</span><input aria-label="API Base URL" type="url" placeholder="https://api.openai.com/v1" value={speechSettings.asr_base_url} onChange={(event) => setSpeechSettings((current) => ({ ...current, asr_base_url: event.target.value }))} /></label>
+              <label className="studio-field"><span>API Key</span><span className="settings-model-key"><input aria-label="API Key" autoComplete="new-password" type={showSpeechKey ? "text" : "password"} placeholder={speechSettings.asr_api_key_configured ? "已配置 sk-****xxxx，留空保持不变" : "输入 ASR API Key"} value={speechSettings.asr_api_key} onChange={(event) => setSpeechSettings((current) => ({ ...current, asr_api_key: event.target.value }))} /><button aria-label={showSpeechKey ? "隐藏 ASR API Key" : "显示 ASR API Key"} onClick={() => setShowSpeechKey((shown) => !shown)} type="button">{showSpeechKey ? <EyeOff size={15} /> : <Eye size={15} />}</button></span></label>
+              <label className="studio-field"><span>模型名称</span><input aria-label="模型名称" placeholder="FunAudioLLM/SenseVoiceSmall" value={speechSettings.asr_model} onChange={(event) => setSpeechSettings((current) => ({ ...current, asr_model: event.target.value }))} /></label>
+            </div>}
+            {speechSettings.asr_provider === "dashscope" && <div className="settings-speech-fields">
+              <label className="studio-field"><span>DashScope API Key</span><span className="settings-model-key"><input aria-label="DashScope API Key" autoComplete="new-password" type={showDashscopeKey ? "text" : "password"} placeholder={speechSettings.dashscope_api_key_configured ? "已配置 sk-****xxxx，留空保持不变" : "输入 DashScope API Key"} value={speechSettings.dashscope_api_key} onChange={(event) => setSpeechSettings((current) => ({ ...current, dashscope_api_key: event.target.value }))} /><button aria-label={showDashscopeKey ? "隐藏 DashScope API Key" : "显示 DashScope API Key"} onClick={() => setShowDashscopeKey((shown) => !shown)} type="button">{showDashscopeKey ? <EyeOff size={15} /> : <Eye size={15} />}</button></span></label>
+              <label className="studio-field"><span>识别模型</span><select aria-label="识别模型" value={speechSettings.dashscope_model} onChange={(event) => setSpeechSettings((current) => ({ ...current, dashscope_model: event.target.value }))}><option value="paraformer-v2">paraformer-v2</option><option value="paraformer-realtime-v2">paraformer-realtime-v2</option></select></label>
+            </div>}
+            {speechSettings.asr_provider === "local_sensevoice" && <div className="settings-speech-fields">
+              <label className="studio-field"><span>本地接口地址</span><input aria-label="本地接口地址" type="url" value={speechSettings.local_asr_url} onChange={(event) => setSpeechSettings((current) => ({ ...current, local_asr_url: event.target.value }))} /></label>
+              <label className="studio-field"><span>模型名称</span><input aria-label="模型名称" value={speechSettings.local_asr_model} onChange={(event) => setSpeechSettings((current) => ({ ...current, local_asr_model: event.target.value }))} /></label>
+              <p className="settings-speech-note">支持 OpenAI `/v1/audio/transcriptions` 与 FunASR `/api/v1/asr` 接口。</p>
+            </div>}
+          </section>
+
+          <section className="studio-card settings-speech-card">
+            <div className="studio-card-head"><div><h2>面试官语音（TTS）与停顿检测</h2><p className="studio-card-desc">设置题目播报音色与候选人停顿判定方式。</p></div></div>
+            <div className="settings-speech-fields">
+              <fieldset className="settings-speech-choice"><legend>播报方式</legend><label><input type="radio" name="tts-provider" value="edge_tts" checked={speechSettings.tts_provider === "edge_tts"} onChange={() => setSpeechSettings((current) => ({ ...current, tts_provider: "edge_tts" }))} />Edge-TTS 拟真神经语音（免费推荐）</label><label><input type="radio" name="tts-provider" value="browser" checked={speechSettings.tts_provider === "browser"} onChange={() => setSpeechSettings((current) => ({ ...current, tts_provider: "browser" }))} />浏览器默认朗读</label></fieldset>
+              <label className="studio-field"><span>面试官音色</span><select aria-label="面试官音色" value={speechSettings.tts_voice} onChange={(event) => setSpeechSettings((current) => ({ ...current, tts_voice: event.target.value }))}>
+                <option value="zh-CN-YunxiNeural">云希 · 沉稳男声（技术面试官推荐）</option><option value="zh-CN-XiaoxiaoNeural">晓晓 · 亲和女声（自然流畅）</option><option value="zh-CN-YunjianNeural">云健 · 资深架构师男声</option><option value="zh-CN-XiaoyiNeural">晓伊 · 清晰干练女声</option>
+              </select></label>
+              <label className="studio-field"><span>播报语速</span><select aria-label="播报语速" value={speechSettings.tts_rate} onChange={(event) => setSpeechSettings((current) => ({ ...current, tts_rate: event.target.value }))}><option value="-10%">-10% 稍慢</option><option value="+0%">+0% 标准</option><option value="+10%">+10% 稍快</option><option value="+15%">+15% 紧凑</option></select></label>
+              <button className="button button-secondary settings-speech-preview" disabled={speechPreviewBusy || speechPreviewPlaying} onClick={() => void previewSpeech()} type="button"><Volume2 size={15} />{speechPreviewBusy ? "正在试听…" : speechPreviewPlaying ? "正在播放…" : "试听当前音色"}</button>
+              <label className="settings-speech-vad"><input type="checkbox" checked={speechSettings.auto_vad} onChange={(event) => setSpeechSettings((current) => ({ ...current, auto_vad: event.target.checked }))} /><span><strong>自动停顿检测（无需部署模型）</strong><small>纯浏览器音量能量检测，无需部署任何模型；录音时也随时可手动点击结束。</small></span></label>
+              <label className="studio-field"><span>停顿判定时长</span><select aria-label="停顿判定时长" value={speechSettings.vad_silence_ms} onChange={(event) => setSpeechSettings((current) => ({ ...current, vad_silence_ms: Number(event.target.value) }))}><option value={1500}>1500 ms</option><option value={2000}>2000 ms</option><option value={3000}>3000 ms</option></select></label>
+              {speechFeedback && <div className={`studio-alert ${speechFeedbackOk ? "is-success" : "is-danger"}`} role={speechFeedbackOk ? "status" : "alert"}>{speechFeedback}</div>}
+              <button className="button button-primary settings-speech-save" disabled={speechSaving} onClick={() => void saveSpeechSettings()} type="button">{speechSaving ? "正在保存…" : "保存语音配置"}</button>
+            </div>
+          </section>
+        </div>
       )}
       {modelDialogOpen && <div className="career-modal-backdrop" onMouseDown={() => setModelDialogOpen(false)}>
         <section aria-label={editingModel ? "编辑模型配置" : "添加自定义模型"} aria-modal="true" className="settings-model-dialog" onMouseDown={(event) => event.stopPropagation()} role="dialog">

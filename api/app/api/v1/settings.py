@@ -13,9 +13,89 @@ from app.api.v1.auth import CurrentUser, Database
 from app.core.config import get_settings
 from app.core.responses import APIError, success_response
 from app.providers.llm import OpenAICompatibleProvider, ResolvedLLM, resolve_user_llm
+from app.providers.speech import resolve_user_speech_config
 
 router = APIRouter()
 _LLM_CONFIG_KEY = "_llm_config"
+_SPEECH_CONFIG_KEY = "_speech_config"
+_ASR_PROVIDERS = {"browser", "openai_compatible", "dashscope", "local_sensevoice"}
+_TTS_PROVIDERS = {"edge_tts", "browser"}
+_CURATED_TTS_VOICES = [
+    "zh-CN-YunxiNeural",
+    "zh-CN-XiaoxiaoNeural",
+    "zh-CN-YunjianNeural",
+    "zh-CN-XiaoyiNeural",
+    "zh-CN-YunyangNeural",
+]
+
+
+class SpeechConfigBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    asr_provider: str | None = None
+    asr_base_url: str | None = Field(default=None, max_length=500)
+    asr_api_key: str | None = Field(default=None, max_length=2000)
+    asr_model: str | None = Field(default=None, max_length=200)
+    dashscope_api_key: str | None = Field(default=None, max_length=2000)
+    dashscope_model: str | None = Field(default=None, max_length=200)
+    local_asr_url: str | None = Field(default=None, max_length=500)
+    local_asr_model: str | None = Field(default=None, max_length=200)
+    tts_provider: str | None = None
+    tts_voice: str | None = Field(default=None, max_length=100)
+    tts_rate: str | None = Field(default=None, max_length=20)
+    auto_vad: bool | None = None
+    vad_silence_ms: int | None = Field(default=None, ge=200, le=10000)
+    clear_asr_api_key: bool = False
+    clear_dashscope_api_key: bool = False
+
+    @field_validator("asr_provider")
+    @classmethod
+    def validate_asr_provider(cls, value: str | None) -> str | None:
+        if value is not None and value not in _ASR_PROVIDERS:
+            raise ValueError("unsupported ASR provider")
+        return value
+
+    @field_validator("tts_provider")
+    @classmethod
+    def validate_tts_provider(cls, value: str | None) -> str | None:
+        if value is not None and value not in _TTS_PROVIDERS:
+            raise ValueError("unsupported TTS provider")
+        return value
+
+    @field_validator("asr_base_url", "local_asr_url")
+    @classmethod
+    def validate_speech_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        parsed = urlparse(value.strip())
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            raise ValueError("URL must be an absolute HTTP(S) URL")
+        return value.strip().rstrip("/")
+
+    @field_validator("asr_model", "dashscope_model", "local_asr_model", "tts_voice", "tts_rate")
+    @classmethod
+    def validate_nonblank_speech_text(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("value cannot be blank")
+        return value.strip() if value is not None else None
+
+    @field_validator("tts_voice")
+    @classmethod
+    def validate_voice_id(cls, value: str | None) -> str | None:
+        is_safe = value is None or all(
+            char.isascii() and (char.isalnum() or char == "-") for char in value
+        )
+        if not is_safe:
+            raise ValueError("invalid voice id")
+        return value
+
+    @model_validator(mode="after")
+    def validate_clear_flags(self) -> SpeechConfigBody:
+        if self.clear_asr_api_key and self.asr_api_key not in (None, ""):
+            raise ValueError("clear_asr_api_key cannot be combined with a key")
+        if self.clear_dashscope_api_key and self.dashscope_api_key not in (None, ""):
+            raise ValueError("clear_dashscope_api_key cannot be combined with a key")
+        return self
 
 
 class ModelProfileCreate(BaseModel):
@@ -149,6 +229,32 @@ def _models_data(user, settings=None) -> dict[str, Any]:
         },
         "profiles": [_profile_public(profile) for profile in config["profiles"]],
     }
+
+
+def _speech_config_public(user) -> dict[str, Any]:
+    config = resolve_user_speech_config(user)
+    asr_key = str(config.pop("asr_api_key", "") or "")
+    dashscope_key = str(config.pop("dashscope_api_key", "") or "")
+    return {
+        **config,
+        "asr_api_key_masked": _masked_key(asr_key),
+        "asr_api_key_configured": bool(asr_key.strip()),
+        "dashscope_api_key_masked": _masked_key(dashscope_key),
+        "dashscope_api_key_configured": bool(dashscope_key.strip()),
+        "preset_catalog": [
+            {"id": "browser", "label": "浏览器原生语音"},
+            {"id": "openai_compatible", "label": "OpenAI 兼容 ASR"},
+            {"id": "dashscope", "label": "阿里云 DashScope ASR"},
+            {"id": "local_sensevoice", "label": "本地 SenseVoice / FunASR"},
+        ],
+        "available_voices": list(_CURATED_TTS_VOICES),
+    }
+
+
+def _store_speech_config(user, config: dict[str, Any]) -> None:
+    preferences = dict(user.preferences) if isinstance(user.preferences, dict) else {}
+    preferences[_SPEECH_CONFIG_KEY] = config
+    user.preferences = preferences
 
 
 @router.get("/ai-status")
@@ -360,3 +466,35 @@ async def ping_ai_provider(
             "error": str(exc)[:200],
         }
     return success_response(result, request_id=request.state.request_id)
+
+
+@router.get("/speech")
+async def get_speech_settings(request: Request, user: CurrentUser) -> dict[str, Any]:
+    return success_response(_speech_config_public(user), request_id=request.state.request_id)
+
+
+@router.put("/speech")
+async def update_speech_settings(
+    body: SpeechConfigBody,
+    request: Request,
+    user: CurrentUser,
+    db: Database,
+) -> dict[str, Any]:
+    config = resolve_user_speech_config(user)
+    values = body.model_dump(exclude_unset=True)
+    clear_asr_key = values.pop("clear_asr_api_key", False)
+    clear_dashscope_key = values.pop("clear_dashscope_api_key", False)
+    for key in ("asr_api_key", "dashscope_api_key"):
+        value = values.pop(key, None)
+        if value is not None and value.strip():
+            config[key] = value.strip()
+    if clear_asr_key:
+        config["asr_api_key"] = ""
+    if clear_dashscope_key:
+        config["dashscope_api_key"] = ""
+    for key, value in values.items():
+        if value is not None:
+            config[key] = value
+    _store_speech_config(user, config)
+    await db.commit()
+    return success_response(_speech_config_public(user), request_id=request.state.request_id)

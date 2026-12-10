@@ -13,6 +13,7 @@ dependencies = [
   "asyncpg>=0.30,<1",
   "boto3>=1.35,<2",
   "email-validator>=2.2,<3",
+  "edge-tts>=6.1,<8",
   "fastapi>=0.115,<1",
   "httpx>=0.27,<1",
   "openai>=1.54,<3",

@@ -16,9 +16,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.models import InterviewSession, InterviewTurn, KnowledgeState, MemorySource
+from app.models import InterviewSession, InterviewTurn, KnowledgeState, MemorySource, User
 from app.providers.llm import LLMProvider, create_llm_provider
-from app.providers.speech import SpeechProvider, TranscriptSegment, create_speech_provider
+from app.providers.speech import (
+    SpeechProvider,
+    TranscriptSegment,
+    create_speech_provider,
+    create_user_asr_provider,
+    resolve_user_speech_config,
+)
 from app.providers.storage import StorageProvider, create_storage_provider
 from app.schemas.reviews import (
     AudioReviewAssessment,
@@ -513,7 +519,17 @@ async def process_audio_review(
         return {"session_id": str(session.id), "report": session.report_json}
 
     storage = storage or create_storage_provider()
-    speech_provider = speech_provider or create_speech_provider()
+    if speech_provider is None:
+        user = await db.get(User, user_id)
+        speech_config = resolve_user_speech_config(user) if user is not None else {}
+        if speech_config.get("asr_provider") in {
+            "openai_compatible",
+            "dashscope",
+            "local_sensevoice",
+        }:
+            speech_provider = create_user_asr_provider(user)
+        else:
+            speech_provider = create_speech_provider()
     llm_provider = llm_provider or create_llm_provider()
     extension = PurePosixPath(session.audio_file_url).suffix.lower()
     if extension not in SUPPORTED_AUDIO_EXTENSIONS:

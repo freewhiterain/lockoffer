@@ -40,6 +40,7 @@ class LibraryDocumentListResponse(BaseModel):
     total: int
     page: int
     page_size: int
+    folder_counts: dict[str, int] | None = None
 
 
 class LibraryDocumentUploadResponse(BaseModel):

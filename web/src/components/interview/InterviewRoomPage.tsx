@@ -26,6 +26,25 @@ function currentPrompt(turn: InterviewTurn): string {
   return pendingFollowup?.question ?? turn.question_text;
 }
 
+function topicLabel(topicKey: string): string {
+  const key = topicKey.split(".").at(-1) ?? topicKey;
+  const labels: Record<string, string> = {
+    tradeoff: "方案权衡",
+    conflict: "冲突处理",
+    leadership: "团队协作",
+    ownership: "责任担当",
+    failure: "复盘与改进",
+    ambiguity: "模糊问题分析",
+    communication: "沟通表达",
+    system_design: "系统设计",
+    algorithms: "算法与数据结构",
+    fundamentals: "基础知识",
+    project: "项目经历",
+    behavioral: "行为面试",
+  };
+  return labels[key] ?? key.replaceAll("_", " ").replace(/^./, (letter) => letter.toLocaleUpperCase());
+}
+
 export default function InterviewRoomPage() {
   const params = useParams<{ sessionId: string }>();
   const sessionId = params.sessionId;
@@ -221,13 +240,13 @@ export default function InterviewRoomPage() {
 
       <div className="interview-room-layout">
         <aside className="interview-room-progress" aria-label="题目进度">
-          <div className="interview-room-progress-label"><span>SESSION</span><b>{String(completedCount).padStart(2, "0")}<i> / {String(payload.turns.length).padStart(2, "0")}</i></b></div>
+          <div className="interview-room-progress-label"><span>答题进度</span><b>{String(completedCount).padStart(2, "0")}<i> / {String(payload.turns.length).padStart(2, "0")}</i></b></div>
           <div className="interview-room-progress-line"><span style={{ height: `${payload.turns.length ? completedCount / payload.turns.length * 100 : 0}%` }} /></div>
           <div className="interview-room-turn-list">
             {payload.turns.map((turn) => (
               <div className={turn.id === activeTurn?.id ? "interview-room-turn is-current" : turn.status === "completed" ? "interview-room-turn is-done" : "interview-room-turn"} key={turn.id}>
                 <span>{turn.status === "completed" ? <Check size={13} /> : String(turn.turn_index).padStart(2, "0")}</span>
-                <small>{turn.topic_key.split(".").at(-1)?.replaceAll("_", " ")}</small>
+                <small>{topicLabel(turn.topic_key)}</small>
               </div>
             ))}
           </div>
@@ -236,20 +255,20 @@ export default function InterviewRoomPage() {
 
         <section className="interview-room-main">
           <div className="interview-room-question-meta">
-            <span>{activeTurn ? `QUESTION ${String(activeTurn.turn_index).padStart(2, "0")} / ${String(payload.turns.length).padStart(2, "0")}` : "SESSION COMPLETE"}</span>
-            {activeTurn && <span>难度 L{activeTurn.difficulty_level} · {activeTurn.topic_key}</span>}
+            <span>{activeTurn ? `第 ${String(activeTurn.turn_index).padStart(2, "0")} 题 / 共 ${String(payload.turns.length).padStart(2, "0")} 题` : "本场练习已完成"}</span>
+            {activeTurn && <span>难度 L{activeTurn.difficulty_level} · {topicLabel(activeTurn.topic_key)}</span>}
           </div>
           <h1 aria-live="polite">{prompt}</h1>
           {activeTurn && <p className="interview-room-question-note">先讲清背景与判断，再说明关键行动和验证结果。</p>}
 
           {!finished && activeTurn && (
             <div className="interview-room-answer-card">
-              <div className="interview-room-answer-heading"><span>YOUR RESPONSE</span><span>{answer.trim().length} 字</span></div>
+              <div className="interview-room-answer-heading"><span>你的回答</span><span>{answer.trim().length} 字</span></div>
               <textarea
                 aria-label="你的回答"
                 maxLength={10000}
                 onChange={(event) => setAnswer(event.target.value)}
-                placeholder="像真实面试一样组织你的回答…\n可以从背景、行动、结果开始。"
+                placeholder="像真实面试一样组织你的回答，可以从背景、行动、结果开始…"
                 value={answer}
               />
               <div className="interview-room-answer-footer"><span>回答会用于本场复盘与个人记忆更新</span><span>⌘ ↵ 提交</span></div>
@@ -267,14 +286,14 @@ export default function InterviewRoomPage() {
                   查看完整多维复盘报告与图表 →
                 </button>
               </div>
-              <div className="interview-room-report-score"><strong>{String(report.total_score ?? payload.session.total_score ?? 0)}</strong><span>SESSION SCORE</span></div>
+              <div className="interview-room-report-score"><strong>{String(report.total_score ?? payload.session.total_score ?? 0)}</strong><span>本场得分</span></div>
               <div><span className="interview-room-report-kicker">练习完成</span><h2>{String(report.summary ?? "本场练习已完成，复盘结果已保存。")}</h2><p>低分考点可以一题二刷，系统会保留初答与重答的差异。</p></div>
             </section>
           )}
 
           {finished && payload.turns.some((turn) => turn.answer_text && turn.score !== null && turn.score < 75) && (
             <section className="interview-room-retry-list" aria-label="复测薄弱考点">
-              <div className="interview-room-retry-heading"><span>SECOND PASS</span><h2>把薄弱题再答一遍</h2><p>保留初答分数，对照你补充的证据与表达。</p></div>
+              <div className="interview-room-retry-heading"><span>二次练习</span><h2>把薄弱题再答一遍</h2><p>保留初答分数，对照你补充的证据与表达。</p></div>
               {payload.turns.filter((turn) => turn.answer_text && turn.score !== null && turn.score < 75).map((turn) => {
                 const localComparison = retryComparisons[turn.id];
                 const evaluation = turn.evaluation ?? {};
@@ -296,7 +315,7 @@ export default function InterviewRoomPage() {
                 const comparison = localComparison ?? savedComparison;
                 return (
                   <article className="interview-room-retry-card" key={turn.id}>
-                    <div className="interview-room-retry-card-title"><strong>{turn.topic_key}</strong><span>初答 {turn.score} 分</span></div>
+                    <div className="interview-room-retry-card-title"><strong>{topicLabel(turn.topic_key)}</strong><span>初答 {turn.score} 分</span></div>
                     {comparison ? <InterviewRetryCompare comparison={comparison} /> : retryTurnId === turn.id ? (
                       <div className="interview-room-retry-editor">
                         <p>{retryQuestion || turn.retry_question_text}</p>

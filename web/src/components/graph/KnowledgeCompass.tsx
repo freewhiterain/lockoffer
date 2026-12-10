@@ -3,7 +3,9 @@
 import {
   Background,
   Controls,
+  Handle,
   MarkerType,
+  Position,
   ReactFlow,
   ReactFlowProvider,
   type Edge,
@@ -35,6 +37,11 @@ const statusLabels: Record<KnowledgeNodeData["status"], string> = {
 function KnowledgeNodeCard({ data }: NodeProps<KnowledgeFlowNode>) {
   return (
     <div className={`knowledge-node state-${data.status}`}>
+      <Handle
+        position={Position.Left}
+        style={{ opacity: 0, width: 6, height: 6, pointerEvents: "none" }}
+        type="target"
+      />
       <span className="knowledge-node-domain">{data.domain_group}</span>
       <strong>{data.label}</strong>
       <span className="knowledge-node-score-row">
@@ -43,6 +50,11 @@ function KnowledgeNodeCard({ data }: NodeProps<KnowledgeFlowNode>) {
         <b>{data.score}</b>
       </span>
       <span className="knowledge-node-confidence">置信 {Math.round(data.confidence * 100)}%</span>
+      <Handle
+        position={Position.Right}
+        style={{ opacity: 0, width: 6, height: 6, pointerEvents: "none" }}
+        type="source"
+      />
     </div>
   );
 }
@@ -207,7 +219,7 @@ function KnowledgeCompassCanvas({ graph, onNodeSelect }: KnowledgeCompassProps) 
         type: "smoothstep",
         animated: false,
         markerEnd: { type: MarkerType.ArrowClosed, color: "#9CA3AF" },
-        style: { stroke: "#9CA3AF", strokeWidth: 1.5 },
+        style: { stroke: "#64748b", strokeWidth: 1.8 },
       })),
     [graph.edges],
   );
@@ -250,13 +262,21 @@ function KnowledgeCompassCanvas({ graph, onNodeSelect }: KnowledgeCompassProps) 
           attributionPosition="bottom-left"
           edges={edges}
           fitView
-          fitViewOptions={{ padding: 0.14, maxZoom: 1.05 }}
+          fitViewOptions={{ padding: isExpanded ? 0.22 : 0.16, maxZoom: isExpanded ? 0.9 : 1.05 }}
           maxZoom={1.6}
           minZoom={0.25}
           nodes={connectionNodes}
           nodeTypes={nodeTypes}
           nodesConnectable={false}
           nodesDraggable={false}
+          onInit={(instance) => {
+            if (isExpanded) {
+              requestAnimationFrame(() => {
+                window.setTimeout(() => instance.fitView({ padding: 0.22, maxZoom: 0.9 }), 120);
+                window.setTimeout(() => instance.fitView({ padding: 0.22, maxZoom: 0.9 }), 280);
+              });
+            }
+          }}
           onNodeClick={(_event, node) => {
             setFullscreen(false);
             onNodeSelect(node.data.topic_key);

@@ -387,7 +387,7 @@ export default function OffersPage() {
             </div>
           ) : (
             <div className="studio-empty">
-              <p>还没有录入 Offer。你可以在右侧新增，或点击右上角「载入示例」立刻体验。</p>
+              <p>还没有录入 Offer。你可以在右侧新增，或点击上方「载入示例」立刻体验。</p>
             </div>
           )}
         </section>

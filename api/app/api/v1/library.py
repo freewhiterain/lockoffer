@@ -83,22 +83,34 @@ async def list_library_documents(
         ]
     else:
         filters = [LibraryDocument.user_id == user.id]
-    if folder is not None:
-        filters.append(LibraryDocument.folder == folder)
     if parse_status is not None:
         filters.append(LibraryDocument.parse_status == parse_status)
     if q and q.strip():
         term = f"%{q.strip()}%"
         filters.append(LibraryDocument.title.ilike(term))
 
+    folder_counts = {
+        str(folder_name): int(count)
+        for folder_name, count in (
+            await db.execute(
+                select(LibraryDocument.folder, func.count(LibraryDocument.id))
+                .where(*filters)
+                .group_by(LibraryDocument.folder)
+            )
+        ).all()
+    }
+    document_filters = [*filters]
+    if folder is not None:
+        document_filters.append(LibraryDocument.folder == folder)
+
     total = int(
-        await db.scalar(select(func.count(LibraryDocument.id)).where(*filters)) or 0
+        await db.scalar(select(func.count(LibraryDocument.id)).where(*document_filters)) or 0
     )
     documents = list(
         (
             await db.scalars(
                 select(LibraryDocument)
-                .where(*filters)
+                .where(*document_filters)
                 .order_by(LibraryDocument.created_at.desc(), LibraryDocument.id)
                 .offset((page - 1) * page_size)
                 .limit(page_size)
@@ -110,6 +122,7 @@ async def list_library_documents(
         total=total,
         page=page,
         page_size=page_size,
+        folder_counts=folder_counts,
     )
     return success_response(data.model_dump(mode="json"), request_id=request.state.request_id)
 
@@ -209,10 +222,36 @@ async def preview_library_document(
             )
         ).all()
     )
-    content = "\n\n".join(
-        f"{chunk.heading_path}\n{chunk.content}" if chunk.heading_path else chunk.content
-        for chunk in chunks
-    )
+    content_parts: list[str] = []
+    last_heading: str | None = None
+    for chunk in chunks:
+        chunk_content = chunk.content
+        if content_parts:
+            previous_tail = "\n\n".join(content_parts)[-200:]
+            chunk_head = chunk_content[:200]
+            overlap = next(
+                (
+                    length
+                    for length in range(min(len(previous_tail), len(chunk_head)), 11, -1)
+                    if previous_tail.endswith(chunk_head[:length])
+                ),
+                0,
+            )
+            if overlap:
+                chunk_content = chunk_content[overlap:].lstrip(" \t\r\n-–—:;,.!?。；，")
+
+        heading_path = (chunk.heading_path or "").strip()
+        if heading_path and heading_path != last_heading:
+            heading_segment = heading_path.rsplit(" > ", maxsplit=1)[-1].strip()
+            if (
+                not chunk_content.lstrip().startswith("#")
+                and not chunk_content.lstrip().startswith(heading_segment)
+            ):
+                content_parts.append(f"### {heading_segment}")
+            last_heading = heading_path
+        if chunk_content:
+            content_parts.append(chunk_content)
+    content = "\n\n".join(content_parts)
     data = LibraryDocumentPreviewResponse(
         document=LibraryDocumentResponse.model_validate(document),
         content=content[:120_000],

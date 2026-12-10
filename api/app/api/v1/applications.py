@@ -25,10 +25,14 @@ _STAGE_COLUMNS = (
     {"id": "interview_1", "title": "一面", "stages": ("interview_1",)},
     {"id": "interview_2_3", "title": "二面 / 三面", "stages": ("interview_2", "interview_3")},
     {"id": "hr", "title": "HR 面", "stages": ("hr",)},
-    {"id": "offer_archived", "title": "Offer / 已归档", "stages": ("offer", "rejected")},
+    {
+        "id": "offer_archived",
+        "title": "Offer / 已归档",
+        "stages": ("offer", "rejected", "archived"),
+    },
 )
 _INTERVIEW_STAGES = {"interview_1", "interview_2", "interview_3", "hr"}
-_CLOSED_STAGES = {"offer", "rejected"}
+_CLOSED_STAGES = {"offer", "rejected", "archived"}
 
 
 def _success(request: Request, data: Any) -> dict[str, Any]:
@@ -135,6 +139,10 @@ async def get_application_board(
         ).all()
     )
     items = [await _application_data(db, application) for application in rows]
+    known_stages = {stage for column in _STAGE_COLUMNS for stage in column["stages"]}
+    for item in items:
+        if item["stage"] not in known_stages:
+            item["stage"] = "archived"
     by_stage: dict[str, list[dict[str, Any]]] = {}
     for item in items:
         by_stage.setdefault(item["stage"], []).append(item)

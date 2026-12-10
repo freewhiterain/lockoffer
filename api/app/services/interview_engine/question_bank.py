@@ -256,6 +256,14 @@ async def search_question_bank(
         if difficulty_level is not None:
             where_parts.append("difficulty_level = :difficulty_level")
             params["difficulty_level"] = difficulty_level
+        where_parts.append(
+            "(question_text ILIKE '%' || :escaped || '%' ESCAPE '\\' "
+            "OR topic_label ILIKE '%' || :escaped || '%' ESCAPE '\\' "
+            "OR domain_group ILIKE '%' || :escaped || '%' ESCAPE '\\' "
+            "OR reference_outline ILIKE '%' || :escaped || '%' ESCAPE '\\' "
+            "OR tsv @@ plainto_tsquery('simple', :query) "
+            "OR (1.0 - (embedding <=> CAST(:embedding AS vector))) >= 0.22)"
+        )
 
         where_sql = " AND ".join(where_parts)
         stmt = text(

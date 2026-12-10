@@ -22,6 +22,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, type FormEven
 import { ApiError, apiRequest } from "@/lib/api";
 import { loadAuthSession } from "@/lib/auth";
 import { streamApiEvents } from "@/lib/sse";
+import MarkdownContent from "@/components/shared/MarkdownContent";
 
 interface ChatThread {
   id: string;
@@ -35,6 +36,8 @@ interface LibraryDocument {
   title: string;
   parse_status: string;
   chunk_count: number;
+  folder?: string;
+  visibility?: "private" | "system";
 }
 
 interface Citation {
@@ -90,75 +93,10 @@ function fromHistory(value: Record<string, unknown>): ChatMessage | null {
   };
 }
 
-function renderInlineMarkdown(text: string): React.ReactNode[] {
-  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
-  return parts.map((part, idx) => {
-    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-      return <strong key={idx}>{part.slice(2, -2)}</strong>;
-    }
-    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
-      return <code key={idx}>{part.slice(1, -1)}</code>;
-    }
-    return <React.Fragment key={idx}>{part}</React.Fragment>;
-  });
-}
-
-function ChatMarkdown({ content }: { content: string }) {
-  const lines = content.replace(/\r\n/g, "\n").split("\n");
-  const blocks: React.ReactNode[] = [];
-  let listItems: string[] = [];
-  let listOrdered = false;
-
-  const flushList = (keyPrefix: number) => {
-    if (!listItems.length) return;
-    const Tag = listOrdered ? "ol" : "ul";
-    blocks.push(
-      <Tag key={`list-${keyPrefix}`}>
-        {listItems.map((item, idx) => (
-          <li key={idx}>{renderInlineMarkdown(item)}</li>
-        ))}
-      </Tag>,
-    );
-    listItems = [];
-  };
-
-  lines.forEach((rawLine, index) => {
-    const line = rawLine.trim();
-    if (!line) {
-      flushList(index);
-      return;
-    }
-    const ulMatch = line.match(/^[-*•]\s+(.*)$/);
-    if (ulMatch) {
-      if (listItems.length && listOrdered) flushList(index);
-      listOrdered = false;
-      listItems.push(ulMatch[1]);
-      return;
-    }
-    const olMatch = line.match(/^\d+[.)]\s+(.*)$/);
-    if (olMatch) {
-      if (listItems.length && !listOrdered) flushList(index);
-      listOrdered = true;
-      listItems.push(olMatch[1]);
-      return;
-    }
-    flushList(index);
-    const headingMatch = line.match(/^#{1,4}\s+(.*)$/);
-    if (headingMatch) {
-      blocks.push(<h4 key={`h-${index}`}>{renderInlineMarkdown(headingMatch[1])}</h4>);
-      return;
-    }
-    blocks.push(<p key={`p-${index}`}>{renderInlineMarkdown(line)}</p>);
-  });
-  flushList(lines.length);
-
-  return <div className="chat-markdown">{blocks}</div>;
-}
-
 export default function ChatPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const sourceParam = searchParams.get("doc_id");
+  const sourceParam = searchParams.get("doc_id") ?? searchParams.get("doc");
   const applicationParam = searchParams.get("application_id");
   const [token, setToken] = useState<string | null>(null);
   const [threads, setThreads] = useState<ChatThread[]>([]);
@@ -230,7 +168,26 @@ export default function ChatPage() {
         ]);
         if (cancelled) return;
         const loadedThreads = threadResult;
-        const loadedDocuments = documentResult.items;
+        let loadedDocuments = documentResult.items;
+        if (sourceParam) {
+          let linkedDocument = loadedDocuments.find((document) => document.id === sourceParam);
+          if (!linkedDocument) {
+            const preview = await apiRequest<{ document?: Partial<LibraryDocument>; chunks?: number }>(
+              `/library/documents/${encodeURIComponent(sourceParam)}/preview`, { accessToken },
+            );
+            if (preview.document) {
+              linkedDocument = {
+                id: sourceParam,
+                title: preview.document.title ?? "引用资料",
+                folder: preview.document.folder ?? "",
+                parse_status: preview.document.parse_status ?? "indexed",
+                chunk_count: preview.document.chunk_count ?? preview.chunks ?? 0,
+                visibility: preview.document.visibility,
+              };
+              loadedDocuments = [...loadedDocuments, linkedDocument];
+            }
+          }
+        }
         const loadedApplications = (boardResult.columns ?? []).flatMap((column) => column.items ?? []);
         setThreads(loadedThreads);
         setDocuments(loadedDocuments);
@@ -289,6 +246,11 @@ export default function ChatPage() {
       citations: [],
     };
     const assistantId = `assistant-${Date.now()}`;
+    if (thread.title === "新对话") {
+      const renamed = { ...thread, title: content.slice(0, 72) };
+      setActiveThread(renamed);
+      setThreads((current) => current.map((item) => item.id === thread.id ? renamed : item));
+    }
     setMessages((current) => [
       ...current,
       userMessage,
@@ -328,8 +290,8 @@ export default function ChatPage() {
           }
         },
       });
-      setThreads((current) => current.map((item) => item.id === thread.id
-        ? { ...item, title: item.title === "新对话" ? content.slice(0, 72) : item.title }
+      setThreads((current) => current.map((item) => item.id === thread.id && item.title === "新对话"
+        ? { ...item, title: content.slice(0, 72) }
         : item));
     } catch (cause) {
       if (!(cause instanceof Error && cause.name === "AbortError")) {
@@ -408,7 +370,7 @@ export default function ChatPage() {
                     <div className="chat-message-avatar">{message.role === "assistant" ? <Sparkles size={14} /> : "我"}</div>
                     <div className="chat-message-body">
                       <p className="chat-message-label">{message.role === "assistant" ? "LockOffer AI 搭档" : "你"}</p>
-                      <div className="chat-message-content">{message.content ? <ChatMarkdown content={message.content} /> : (streaming && message.role === "assistant" ? <span className="chat-thinking"><LoaderCircle className="career-spinner" size={13} />正在梳理上下文…</span> : null)}</div>
+                      <div className="chat-message-content">{message.content ? <MarkdownContent content={message.content} /> : (streaming && message.role === "assistant" ? <span className="chat-thinking"><LoaderCircle className="career-spinner" size={13} />正在梳理上下文…</span> : null)}</div>
                       {message.citations.length > 0 && <div aria-label="回答来源" className="chat-citations">
                         {message.citations.map((citation) => <button key={`${message.id}-${citation.chunk_id ?? citation.index}`} onClick={() => setActiveCitation(citation)} type="button"><BookOpen size={13} /><span>{citation.title}<small>{citation.heading_path || "原文片段"}</small></span><ChevronRight size={13} /></button>)}
                       </div>}
@@ -450,8 +412,8 @@ export default function ChatPage() {
       {activeCitation && <div className="career-modal-backdrop" onMouseDown={() => setActiveCitation(null)}>
         <section aria-label="引用原文" aria-modal="true" className="chat-citation-dialog" onMouseDown={(event) => event.stopPropagation()} role="dialog">
           <header><div><p className="workspace-eyebrow">SOURCE {activeCitation.index} · VERIFIED EXCERPT</p><h2>{activeCitation.title}</h2><span>{activeCitation.heading_path}</span></div><button aria-label="关闭引用原文" onClick={() => setActiveCitation(null)} type="button"><X size={16} /></button></header>
-          <blockquote>{activeCitation.quote}</blockquote>
-          <footer><button className="button button-secondary" onClick={() => { setActiveCitation(null); router.push(`/library`); }} type="button">前往资料库</button><button className="button button-primary" onClick={() => setActiveCitation(null)} type="button">关闭</button></footer>
+          <MarkdownContent className="chat-citation-content" content={activeCitation.quote} />
+          <footer><button className="button button-secondary" onClick={() => { setActiveCitation(null); router.push(`/library?doc=${encodeURIComponent(activeCitation.document_id)}`); }} type="button">前往资料库</button><button className="button button-primary" onClick={() => setActiveCitation(null)} type="button">关闭</button></footer>
         </section>
       </div>}
     </div>

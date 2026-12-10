@@ -185,7 +185,21 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
         )
         or 0
     )
-    latest_score = sessions[0].total_score if sessions else None
+    latest_score = await db.scalar(
+        select(InterviewSession.total_score)
+        .where(
+            InterviewSession.user_id == user.id,
+            InterviewSession.status == "completed",
+            InterviewSession.total_score.is_not(None),
+            InterviewSession.total_score > 0,
+        )
+        .order_by(
+            desc(func.coalesce(InterviewSession.completed_at, InterviewSession.created_at))
+        )
+        .limit(1)
+    )
+    if latest_score is None and sessions:
+        latest_score = sessions[0].total_score
     current_week_schedules = sum(
         1 for schedule, _, _ in schedule_rows if schedule.start_at < now + timedelta(days=7)
     )

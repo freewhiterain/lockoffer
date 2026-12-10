@@ -15,11 +15,12 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { useRouter } from "next/navigation";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 
 import { ApiError, apiRequest } from "@/lib/api";
 import { loadAuthSession } from "@/lib/auth";
+import MarkdownContent from "@/components/shared/MarkdownContent";
 
 interface LibraryDocument {
   id: string;
@@ -63,6 +64,8 @@ function statusLabel(status: LibraryDocument["parse_status"], count: number): st
 
 export default function LibraryPage() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const documentParam = searchParams.get("doc");
   const fileInput = useRef<HTMLInputElement>(null);
   const [token, setToken] = useState<string | null>(null);
   const [documents, setDocuments] = useState<LibraryDocument[]>([]);
@@ -71,6 +74,7 @@ export default function LibraryPage() {
   const [scope, setScope] = useState<"private" | "system">("private");
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
+  const [folderCounts, setFolderCounts] = useState<Record<string, number>>({});
   const [view, setView] = useState<"grid" | "list">("grid");
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -86,20 +90,22 @@ export default function LibraryPage() {
     try {
       const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
       if (scope !== "private") params.set("scope", scope);
+      if (folder !== "all") params.set("folder", folder);
       if (query.trim()) params.set("q", query.trim());
-      const result = await apiRequest<{ items: LibraryDocument[]; total: number }>(
+      const result = await apiRequest<{ items: LibraryDocument[]; total?: number; folder_counts?: Record<string, number> }>(
         `/library/documents?${params.toString()}`,
         { accessToken },
       );
       setDocuments(result.items);
-      setTotal(result.total);
+      setFolderCounts(result.folder_counts ?? {});
+      setTotal(result.total ?? Object.values(result.folder_counts ?? {}).reduce((sum, value) => sum + value, 0));
       setError(null);
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : "资料列表暂时无法读取，请稍后重试");
     } finally {
       setLoading(false);
     }
-  }, [page, pageSize, query, scope]);
+  }, [folder, page, pageSize, query, scope]);
 
   useEffect(() => {
     const session = loadAuthSession();
@@ -115,12 +121,7 @@ export default function LibraryPage() {
     if (token) void loadDocuments(token);
   }, [loadDocuments, token]);
 
-  const visibleDocuments = useMemo(() => {
-    return documents.filter((item) => {
-      const folderMatches = folder === "all" || item.folder === folder;
-      return folderMatches;
-    });
-  }, [documents, folder]);
+  const visibleDocuments = documents;
   const usedBytes = documents.reduce((total, item) => total + item.file_size_bytes, 0);
   const usagePercent = Math.min(100, Math.round((usedBytes / (500 * 1024 * 1024)) * 100));
 
@@ -157,6 +158,21 @@ export default function LibraryPage() {
     }
   }
 
+  const openedUrlDocument = useRef<string | null>(null);
+  useEffect(() => {
+    if (!token || !documentParam || openedUrlDocument.current === documentParam) return;
+    const selected = documents.find((item) => item.id === documentParam);
+    if (selected) {
+      openedUrlDocument.current = documentParam;
+      void openPreview(selected);
+      return;
+    }
+    openedUrlDocument.current = documentParam;
+    void apiRequest<PreviewData>(`/library/documents/${encodeURIComponent(documentParam)}/preview`, { accessToken: token })
+      .then(setPreview)
+      .catch((cause) => setError(cause instanceof ApiError ? cause.message : "资料预览读取失败"));
+  }, [documents, documentParam, token]);
+
   async function deleteDocument() {
     if (!token || !pendingDelete || deleting) return;
     setDeleting(true);
@@ -192,14 +208,14 @@ export default function LibraryPage() {
           <nav aria-label="资料夹" className="library-folder-nav">
             {FOLDERS.map((item) => {
               const count = item.id === "all"
-                ? documents.length
-                : documents.filter((document) => document.folder === item.id).length;
+                ? (folderCounts.all ?? (Object.keys(folderCounts).length ? Object.values(folderCounts).reduce((sum, value) => sum + value, 0) : total))
+                : (folderCounts[item.id] ?? documents.filter((document) => document.folder === item.id).length);
               return (
                 <button
                   aria-current={folder === item.id ? "page" : undefined}
                   className={folder === item.id ? "library-folder is-active" : "library-folder"}
                   key={item.id}
-                  onClick={() => setFolder(item.id)}
+                  onClick={() => { setFolder(item.id); setPage(1); }}
                   type="button"
                 >
                   <span>{item.label}</span><small>{count}</small>
@@ -207,13 +223,13 @@ export default function LibraryPage() {
               );
             })}
           </nav>
-          <section aria-label="存储空间" className="library-storage-card">
+          {scope !== "system" && <section aria-label="存储空间" className="library-storage-card">
             <div><HardDrive size={14} /><span>存储空间</span></div>
             <div aria-label={`${usagePercent}% 已使用`} className="library-storage-track" role="progressbar" aria-valuenow={usagePercent} aria-valuemin={0} aria-valuemax={100}>
               <span style={{ width: `${usagePercent}%` }} />
             </div>
             <p>{formatBytes(usedBytes)} <span>/ 500 MB</span></p>
-          </section>
+          </section>}
         </aside>
 
         <div className="library-main">
@@ -311,8 +327,8 @@ export default function LibraryPage() {
       {preview && (
         <div className="career-modal-backdrop" onMouseDown={() => setPreview(null)}>
           <section aria-label="资料内容预览" aria-modal="true" className="library-preview-dialog" onMouseDown={(event) => event.stopPropagation()} role="dialog">
-            <header><div><p className="workspace-eyebrow">SOURCE PREVIEW · {preview.chunks} CHUNKS</p><h2>{preview.document.title}</h2></div><button aria-label="关闭预览" onClick={() => setPreview(null)} type="button"><X size={17} /></button></header>
-            <pre>{preview.content || "资料仍在索引中，完成后即可预览。"}</pre>
+            <header><div><span className="lib-preview-meta">共 {preview.chunks} 个知识片段</span><h2>{preview.document.title}</h2></div><button aria-label="关闭预览" onClick={() => setPreview(null)} type="button"><X size={17} /></button></header>
+            <div className="library-preview-body"><MarkdownContent content={preview.content || "资料仍在索引中，完成后即可预览。"} /></div>
             <footer><button className="button button-secondary" onClick={() => setPreview(null)} type="button">关闭</button><button className="button button-primary" onClick={() => openChat(preview.document)} type="button"><MessageCircle size={14} />引用到 AI 搭档<ChevronRight size={14} /></button></footer>
           </section>
         </div>

@@ -113,6 +113,14 @@ async def test_question_bank_upsert_search_and_session_integration(db_session) -
     assert total >= 1
     assert found[0]["topic_key"] == "database.postgresql"
 
+    matching, matching_total = await search_question_bank(
+        db_session,
+        query_text="PostgreSQL MVCC",
+        embedding_provider=MockEmbeddingProvider(),
+    )
+    assert matching_total == 1
+    assert [item["topic_key"] for item in matching] == ["database.postgresql"]
+
     session, turns = await create_interview_session(
         db_session,
         user=user,
@@ -405,3 +413,63 @@ async def test_system_document_preview_and_foreign_private_document_isolation(
         f"/api/v1/library/documents/{system_doc.id}", headers=headers
     )
     assert public_delete.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_library_preview_deduplicates_overlapping_chunks_with_same_heading(
+    client, db_session
+) -> None:
+    email = f"preview-overlap-{uuid4()}@example.com"
+    response = await client.post(
+        "/api/v1/auth/register",
+        json={"email": email, "password": "LockOffer2026!", "name": "Test"},
+    )
+    assert response.status_code == 201
+    headers = {"Authorization": f"Bearer {response.json()['data']['access_token']}"}
+    user_id = await db_session.scalar(select(User.id).where(User.email == email))
+    assert user_id is not None
+
+    document = LibraryDocument(
+        user_id=user_id,
+        folder="notes",
+        title="Overlap preview",
+        file_type="md",
+        file_url="local://overlap.md",
+        file_size_bytes=200,
+        parse_status="indexed",
+        chunk_count=2,
+    )
+    db_session.add(document)
+    await db_session.flush()
+    chunk_contents = [
+        "A careful explanation starts here and continues through the shared overlap phrase.",
+        "the shared overlap phrase. Then the next section continues with fresh material.",
+    ]
+    embeddings = await MockEmbeddingProvider().embed(chunk_contents)
+    db_session.add_all(
+        [
+            LibraryChunk(
+                document_id=document.id,
+                user_id=user_id,
+                visibility="private",
+                chunk_index=index,
+                heading_path="Guide > Lock handling",
+                content=content,
+                embedding=embedding,
+                tsv=func.to_tsvector("simple", content),
+            )
+            for index, (content, embedding) in enumerate(
+                zip(chunk_contents, embeddings, strict=True)
+            )
+        ]
+    )
+    await db_session.commit()
+
+    preview = await client.get(
+        f"/api/v1/library/documents/{document.id}/preview", headers=headers
+    )
+    assert preview.status_code == 200
+    rendered = preview.json()["data"]["content"]
+    assert rendered.count("### Lock handling") == 1
+    assert rendered.count("the shared overlap phrase") == 1
+    assert "Guide > Lock handling" not in rendered

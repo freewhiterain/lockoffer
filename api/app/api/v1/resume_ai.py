@@ -29,7 +29,7 @@ from app.models import (
     ResumeAiSuggestion,
     ResumeRevision,
 )
-from app.providers.llm import LLMProvider, create_llm_provider
+from app.providers.llm import LLMProvider, ProfiledLLMProvider, resolve_user_llm
 from app.schemas.resume import ResumeContent, ResumeStyleConfig
 from app.schemas.resume_ai import (
     CreateTailoredCopyBody,
@@ -58,8 +58,10 @@ from app.services.resume_ai.review import generate_resume_review
 router = APIRouter()
 
 
-def get_resume_ai_llm() -> LLMProvider:
-    return create_llm_provider()
+def get_resume_ai_llm(user: CurrentUser) -> LLMProvider:
+    settings = get_settings()
+    resolved = resolve_user_llm(user, settings)
+    return ProfiledLLMProvider(resolved, settings)
 
 
 ResumeLlm = Annotated[LLMProvider, Depends(get_resume_ai_llm)]

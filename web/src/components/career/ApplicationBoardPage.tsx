@@ -15,7 +15,7 @@ import { resolveBoardDrop } from "@/lib/career";
 const STAGES = [
   ["wishlist", "待投递"], ["applied", "已投递"], ["screening", "筛选中"],
   ["written_test", "笔试 / 测评"], ["interview_1", "一面"], ["interview_2", "二面"],
-  ["interview_3", "三面"], ["hr", "HR 面"], ["offer", "Offer"], ["rejected", "已归档"],
+  ["interview_3", "三面"], ["hr", "HR 面"], ["offer", "Offer"], ["archived", "已归档"], ["rejected", "已淘汰"],
 ];
 
 export default function ApplicationBoardPage() {

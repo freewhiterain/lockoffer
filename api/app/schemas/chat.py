@@ -14,6 +14,7 @@ class ChatMessageCreateBody(BaseModel):
     model: Literal["fast", "strong"] = "fast"
     referenced_doc_ids: list[UUID] = Field(default_factory=list, max_length=10)
     auto_retrieve: bool = False
+    profile_id: str | None = Field(default=None, max_length=80)
 
     @field_validator("content")
     @classmethod

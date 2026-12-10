@@ -34,7 +34,7 @@ export function ResumeCreateClient({ initialTemplate }: { initialTemplate: Resum
   return (
     <div className="workspace-page resume-create-page">
       <Link className="resume-back-link" href="/resumes"><ArrowLeft size={14} />返回简历</Link>
-      <header><p className="workspace-eyebrow">CREATE A RESUME</p><h1>开始一份新简历</h1><p>先为这份简历命名并选择版式，之后可以随时更换模板。</p></header>
+      <header><h1>开始一份新简历</h1><p>先为这份简历命名并选择版式，之后可以随时更换模板。</p></header>
       <section aria-labelledby="resume-create-title" className="resume-create-card">
         <label className="resume-field" htmlFor="new-resume-title"><span>简历名称</span><input id="new-resume-title" maxLength={120} onChange={(event) => setTitle(event.target.value)} value={title} /></label>
         <fieldset><legend>选择模板</legend><div className="resume-create-template-grid">{RESUME_TEMPLATE_IDS.map((id) => { const item = RESUME_TEMPLATES[id]; return <button aria-pressed={templateId === id} className={templateId === id ? "resume-create-template is-selected" : "resume-create-template"} key={id} onClick={() => setTemplateId(id)} type="button"><span className="resume-create-template-icon">{templateId === id ? <Check size={16} /> : <FileText size={16} />}</span><strong>{item.name}</strong><small>{item.direction}</small><span>{item.description}</span></button>; })}</div></fieldset>

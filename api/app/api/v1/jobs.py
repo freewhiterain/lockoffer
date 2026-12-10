@@ -21,7 +21,7 @@ from app.models import (
 from app.providers.llm import (
     LLMProvider,
     StructuredOutputError,
-    create_llm_provider,
+    resolve_user_llm,
 )
 from app.schemas.jobs import (
     JobApplicationSummary,
@@ -38,8 +38,8 @@ from app.services.memory_recalculation import request_memory_recalculation
 router = APIRouter()
 
 
-def get_jobs_llm() -> LLMProvider:
-    return create_llm_provider()
+def get_jobs_llm(user: CurrentUser) -> LLMProvider:
+    return resolve_user_llm(user).provider
 
 
 JobsLlm = Annotated[LLMProvider, Depends(get_jobs_llm)]
@@ -218,7 +218,11 @@ async def parse_job_description(
                 },
             ],
             response_model=JobParseOutput,
-            model=get_settings().llm_model_fast,
+            model=(
+                resolve_user_llm(user).model_fast
+                if get_jobs_llm not in request.app.dependency_overrides
+                else get_settings().llm_model_fast
+            ),
             temperature=0.0,
         )
     except StructuredOutputError as error:

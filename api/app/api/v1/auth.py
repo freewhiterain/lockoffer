@@ -27,7 +27,7 @@ from app.models import User
 
 router = APIRouter()
 _AUTH_METADATA_KEY = "__lockoffer_auth"
-_INTERNAL_PREF_KEYS = {"__lockoffer_auth", "__lockoffer_offers"}
+_INTERNAL_PREF_KEYS = {"__lockoffer_auth", "__lockoffer_offers", "_llm_config"}
 _bearer = HTTPBearer(auto_error=False)
 
 

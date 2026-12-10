@@ -182,7 +182,7 @@ export default function JobInboxPage() {
       {preview && (
         <div className="career-modal-backdrop" onClick={() => setPreview(null)}>
           <section aria-label="JD 解析预览" aria-modal="true" className="jd-preview-modal" onClick={(event) => event.stopPropagation()} role="dialog">
-            <header><div><p className="workspace-eyebrow">PARSE PREVIEW</p><h2>{preview.company} · {preview.title}</h2></div><button aria-label="关闭解析预览" onClick={() => setPreview(null)} type="button"><X size={16} /></button></header>
+            <header><div><p className="workspace-eyebrow">解析预览</p><h2>{preview.company} · {preview.title}</h2></div><button aria-label="关闭解析预览" onClick={() => setPreview(null)} type="button"><X size={16} /></button></header>
             <p className="jd-preview-meta">{preview.city ?? "地点待补充"} · {preview.salary_range ?? "薪资待补充"} · {preview.employment_type === "campus" ? "校园招聘" : "社会招聘"}</p>
             <h3>核心要求</h3>
             <ul>{preview.parsed_requirements.slice(0, 8).map((item, index) => <li key={`${item.skill_tag}-${index}`}><span>{item.must_have ? "必备" : "加分"}</span>{item.text}</li>)}</ul>

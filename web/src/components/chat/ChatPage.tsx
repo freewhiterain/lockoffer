@@ -62,6 +62,17 @@ interface ApplicationOption {
   title: string;
 }
 
+interface ChatModelProfile {
+  id: string;
+  name: string;
+}
+
+interface ChatModelSettings {
+  active_profile_id: string | null;
+  default_profile: { id: string; name: string };
+  profiles: ChatModelProfile[];
+}
+
 function asCitation(value: unknown): Citation | null {
   if (!value || typeof value !== "object") return null;
   const source = value as Partial<Citation>;
@@ -110,6 +121,8 @@ export default function ChatPage() {
   const [referencePickerOpen, setReferencePickerOpen] = useState(false);
   const [autoRetrieve, setAutoRetrieve] = useState(false);
   const [model, setModel] = useState<"fast" | "strong">("fast");
+  const [modelProfiles, setModelProfiles] = useState<ChatModelSettings | null>(null);
+  const [selectedProfileId, setSelectedProfileId] = useState("");
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(true);
   const [streaming, setStreaming] = useState(false);
@@ -156,7 +169,7 @@ export default function ChatPage() {
     let cancelled = false;
     async function initialize() {
       try {
-        const [threadResult, documentResult, boardResult] = await Promise.all([
+        const [threadResult, documentResult, boardResult, modelResult] = await Promise.all([
           apiRequest<ChatThread[]>("/chat/threads", { accessToken }),
           apiRequest<{ items: LibraryDocument[] }>("/library/documents?page=1&page_size=100", {
             accessToken,
@@ -165,6 +178,7 @@ export default function ChatPage() {
             "/applications/board",
             { accessToken },
           ).catch(() => ({ columns: [] })),
+          apiRequest<ChatModelSettings>("/settings/models", { accessToken }).catch(() => null),
         ]);
         if (cancelled) return;
         const loadedThreads = threadResult;
@@ -189,6 +203,10 @@ export default function ChatPage() {
           }
         }
         const loadedApplications = (boardResult.columns ?? []).flatMap((column) => column.items ?? []);
+        if (modelResult && Array.isArray(modelResult.profiles) && modelResult.default_profile?.id) {
+          setModelProfiles(modelResult);
+          setSelectedProfileId(modelResult.active_profile_id ?? modelResult.default_profile.id);
+        }
         setThreads(loadedThreads);
         setDocuments(loadedDocuments);
         setApplications(loadedApplications);
@@ -269,6 +287,7 @@ export default function ChatPage() {
         body: {
           content,
           model,
+          ...(selectedProfileId && selectedProfileId !== modelProfiles?.default_profile.id ? { profile_id: selectedProfileId } : {}),
           referenced_doc_ids: selectedDocumentIds,
           auto_retrieve: autoRetrieve,
         },
@@ -324,7 +343,7 @@ export default function ChatPage() {
   return (
     <div className="chat-page">
       <aside aria-label="最近对话" className="chat-thread-sidebar">
-        <div className="chat-thread-heading"><div><p className="workspace-eyebrow">YOUR AI PARTNER</p><h1>AI 搭档</h1></div>
+        <div className="chat-thread-heading"><div><h1>AI 搭档</h1></div>
           <button aria-label="新建对话" className="chat-new-thread" onClick={() => token && void createThread(token, selectedApplication || undefined)} type="button"><Plus size={16} /></button>
         </div>
         <label className="chat-thread-search"><Search size={14} /><input aria-label="搜索对话" placeholder="搜索最近对话" /></label>
@@ -340,7 +359,7 @@ export default function ChatPage() {
 
       <section className="chat-main">
         <header className="chat-main-header">
-          <div><p className="workspace-eyebrow">MEMORY-AWARE COACHING</p><h2>{activeThread?.title ?? "正在准备对话"}</h2></div>
+          <div><h2>{activeThread?.title ?? "正在准备对话"}</h2></div>
           <label className="chat-application-select"><span>关联投递</span><select aria-label="关联投递" onChange={(event) => setSelectedApplication(event.target.value)} value={selectedApplication}>
             <option value="">不关联</option>
             {applications.map((application) => <option key={application.id} value={application.id}>{application.company} · {application.title}</option>)}
@@ -355,7 +374,6 @@ export default function ChatPage() {
             {!messages.length ? (
               <section className="chat-welcome">
                 <div className="chat-welcome-mark"><Sparkles size={20} /></div>
-                <p className="workspace-eyebrow">A CLEAR NEXT STEP</p>
                 <h3>今天先把最重要的一件事想清楚。</h3>
                 <p>我会结合你的求职目标、练习记录和引用资料，给你有出处的建议。</p>
                 {suggestions.length > 0 && <div aria-label="优先建议" className="chat-suggestions">
@@ -403,6 +421,8 @@ export default function ChatPage() {
               <button aria-expanded={referencePickerOpen} className="chat-reference-toggle" onClick={() => setReferencePickerOpen((current) => !current)} type="button"><BookOpen size={14} />引用资料{selectedDocumentIds.length > 0 && <span>{selectedDocumentIds.length}</span>}<ChevronDown size={12} /></button>
               <label className="chat-auto-retrieve"><input checked={autoRetrieve} onChange={(event) => setAutoRetrieve(event.target.checked)} type="checkbox" />自动检索</label>
               <div aria-label="选择模型" className="chat-model-switch"><button aria-pressed={model === "fast"} onClick={() => setModel("fast")} type="button">极速</button><button aria-pressed={model === "strong"} onClick={() => setModel("strong")} type="button">深度</button></div>
+              {modelProfiles && modelProfiles.profiles.length > 0 && <label className="chat-profile-picker"><span className="sr-only">模型配置</span><select aria-label="模型配置" onChange={(event) => setSelectedProfileId(event.target.value)} value={selectedProfileId}><option value={modelProfiles.default_profile.id}>默认模型</option>{modelProfiles.profiles.filter((item) => item.id !== modelProfiles.default_profile.id).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
+              <button className="chat-model-settings-link" onClick={() => router.push("/settings")} type="button">配置模型</button>
             </div>
             {streaming ? <button aria-label="停止生成" className="chat-send-button is-stop" onClick={() => abortRef.current?.abort()} type="button"><CircleStop size={16} />停止</button> : <button aria-label="发送消息" className="chat-send-button" disabled={!input.trim() || loading} type="submit"><Send size={15} /></button>}
           </div>
@@ -411,7 +431,7 @@ export default function ChatPage() {
 
       {activeCitation && <div className="career-modal-backdrop" onMouseDown={() => setActiveCitation(null)}>
         <section aria-label="引用原文" aria-modal="true" className="chat-citation-dialog" onMouseDown={(event) => event.stopPropagation()} role="dialog">
-          <header><div><p className="workspace-eyebrow">SOURCE {activeCitation.index} · VERIFIED EXCERPT</p><h2>{activeCitation.title}</h2><span>{activeCitation.heading_path}</span></div><button aria-label="关闭引用原文" onClick={() => setActiveCitation(null)} type="button"><X size={16} /></button></header>
+          <header><div><h2>{activeCitation.title}</h2><span>{activeCitation.heading_path}</span></div><button aria-label="关闭引用原文" onClick={() => setActiveCitation(null)} type="button"><X size={16} /></button></header>
           <MarkdownContent className="chat-citation-content" content={activeCitation.quote} />
           <footer><button className="button button-secondary" onClick={() => { setActiveCitation(null); router.push(`/library?doc=${encodeURIComponent(activeCitation.document_id)}`); }} type="button">前往资料库</button><button className="button button-primary" onClick={() => setActiveCitation(null)} type="button">关闭</button></footer>
         </section>

@@ -72,7 +72,7 @@ export function ResumeTemplateGallery({ onUseTemplate }: { onUseTemplate: (id: R
       {selected && largePreview && (
         <div className="resume-gallery-modal-backdrop" onClick={() => setLargePreview(null)}>
           <section aria-label={`${selected.name} 模板大图预览`} aria-modal="true" className="resume-gallery-modal" onClick={(event) => event.stopPropagation()} role="dialog">
-            <header><div><p className="workspace-eyebrow">TEMPLATE PREVIEW</p><h2>{selected.name}</h2></div><button aria-label="关闭模板预览" onClick={() => setLargePreview(null)} type="button"><X size={17} /></button></header>
+            <header><div><p className="workspace-eyebrow">模板预览</p><h2>{selected.name}</h2></div><button aria-label="关闭模板预览" onClick={() => setLargePreview(null)} type="button"><X size={17} /></button></header>
             <div className="resume-gallery-modal-paper"><ResumeTemplatePreview content={demoContent} paperId={`modal-${largePreview}`} style={demoStyle} templateId={largePreview} /></div>
             <button className="button button-primary" onClick={() => onUseTemplate(largePreview)} type="button">用此模板创建<ArrowUpRight size={14} /></button>
           </section>

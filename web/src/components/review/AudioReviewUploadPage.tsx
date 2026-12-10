@@ -214,7 +214,7 @@ export default function AudioReviewUploadPage({ pollIntervalMs = 1200 }: AudioRe
 
         <aside className="review-upload-side">
           <section className="review-process-card">
-            <p className="review-eyebrow">A CLEARER NEXT STEP</p>
+            <p className="review-eyebrow">面试复盘建议</p>
             <h2>从一段录音，到一份可行动的复盘</h2>
             <p>保留真实表达与原话证据，帮你找到值得带走的亮点和下一次可以练习的细节。</p>
             <ol className="review-process-list">
@@ -226,7 +226,7 @@ export default function AudioReviewUploadPage({ pollIntervalMs = 1200 }: AudioRe
 
           {phase !== "idle" && (
             <section className="review-progress-card" aria-live="polite">
-              <div className="review-progress-title"><span className="review-icon-tile"><Mic2 size={17} /></span><div><p className="review-eyebrow">YOUR REVIEW</p><h2>{phase === "failed" ? "复盘暂未完成" : phase === "uploading" ? "正在安全上传" : "正在生成复盘报告"}</h2></div></div>
+              <div className="review-progress-title"><span className="review-icon-tile"><Mic2 size={17} /></span><div><h2>{phase === "failed" ? "复盘暂未完成" : phase === "uploading" ? "正在安全上传" : "正在生成复盘报告"}</h2></div></div>
               <div className="review-progress-track" role="progressbar" aria-label="录音复盘进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}><span style={{ width: `${progress}%` }} /></div>
               <ol className="review-stage-list">
                 {AUDIO_REVIEW_STAGES.map((stage, index) => {

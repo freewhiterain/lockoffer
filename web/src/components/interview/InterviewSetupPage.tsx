@@ -213,7 +213,7 @@ export default function InterviewSetupPage() {
               <button className="interview-history-item" key={session.id} onClick={() => router.push(session.status === "completed" ? `/interviews/${session.id}/report` : `/interviews/${session.id}`)} type="button">
                 <span className="interview-history-mark"><Mic2 size={16} /></span>
                 <span className="interview-history-copy"><b>{interviewTypeLabel(session.interview_type)}</b><small>{formatSessionDate(session.created_at)}</small></span>
-                <span className="interview-history-score">{session.total_score ?? "—"}<small>分</small></span>
+                {session.total_score == null ? <span className="interview-history-score is-pending">进行中</span> : <span className="interview-history-score">{session.total_score}<small>分</small></span>}
                 <ArrowRight aria-hidden="true" size={16} />
               </button>
             ))}

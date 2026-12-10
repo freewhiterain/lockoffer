@@ -82,7 +82,7 @@ export function NodeInspectorDrawer({ detail, onClose }: NodeInspectorDrawerProp
       >
         <div className="drawer-header">
           <div>
-            <p className="workspace-eyebrow">NODE INSPECTOR</p>
+            <p className="workspace-eyebrow">节点详情</p>
             <h2>{state.topic_label}</h2>
           </div>
           <button aria-label="关闭考点详情" className="drawer-close" onClick={onClose} type="button"><X size={17} /></button>

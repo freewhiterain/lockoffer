@@ -26,7 +26,12 @@ from app.models import (
     Resume,
     User,
 )
-from app.providers.llm import LLMProvider, create_llm_provider
+from app.providers.llm import (
+    LLMProvider,
+    ProfiledLLMProvider,
+    create_llm_provider,
+    resolve_user_llm,
+)
 from app.schemas.interviews import InterviewSessionCreateBody
 from app.schemas.resume import ResumeContent
 from app.services.interview_engine.blueprint import (
@@ -47,6 +52,18 @@ class TurnEvalLLMResult(BaseModel):
     improvements: list[str]
     needs_followup: bool
     followup_question: str | None
+
+
+def _has_active_custom_profile(user: User | None) -> bool:
+    preferences = user.preferences if user and isinstance(user.preferences, dict) else {}
+    config = preferences.get("_llm_config", {})
+    if not isinstance(config, dict):
+        return False
+    active_id = config.get("active_profile_id", "default")
+    profiles = config.get("profiles", [])
+    return active_id != "default" and isinstance(profiles, list) and any(
+        isinstance(profile, dict) and profile.get("id") == active_id for profile in profiles
+    )
 
 
 async def evaluate_answer_with_llm(
@@ -351,7 +368,20 @@ async def create_interview_session(
         exclude_questions=recent_questions,
     )
     unmatched_slots = [slot for slot in plan.slots if slot.order not in bank_by_order]
-    generated = await generate_questions(unmatched_slots) if unmatched_slots else []
+    has_custom_profile = _has_active_custom_profile(user)
+    resolved_llm = resolve_user_llm(user) if has_custom_profile else None
+    generated = (
+        await generate_questions(
+            unmatched_slots,
+            provider=(
+                ProfiledLLMProvider(resolved_llm, get_settings())
+                if resolved_llm is not None
+                else None
+            ),
+        )
+        if unmatched_slots
+        else []
+    )
     question_by_order = {question.order: question.question_text for question in generated}
     slots = []
     for slot in plan.slots:
@@ -722,7 +752,10 @@ async def answer_turn(
     )
     settings = get_settings()
     llm_result: TurnEvalLLMResult | None = None
-    if settings.llm_provider != "mock":
+    user = await db.get(User, user_id)
+    has_custom_profile = _has_active_custom_profile(user)
+    resolved_llm = resolve_user_llm(user) if has_custom_profile else None
+    if settings.llm_provider != "mock" or has_custom_profile:
         try:
             llm_result = await evaluate_answer_with_llm(
                 question_text=turn.question_text,
@@ -730,6 +763,11 @@ async def answer_turn(
                 rubric=slot_rubric,
                 followup_hints=followup_hints,
                 reference_outline=slot_reference,
+                llm_provider=(
+                    ProfiledLLMProvider(resolved_llm, get_settings())
+                    if resolved_llm is not None
+                    else None
+                ),
             )
         except Exception:
             # Provider errors, malformed structured output, and timeouts all use

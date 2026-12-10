@@ -28,15 +28,15 @@ from app.models import (
     MemoryIssue,
 )
 from app.providers.embedding import EmbeddingProvider, create_embedding_provider
-from app.providers.llm import LLMProvider, create_llm_provider
+from app.providers.llm import LLMProvider, resolve_user_llm
 from app.schemas.chat import ChatMessageCreateBody, ChatThreadCreateBody
 from app.services.rag.retriever import hybrid_search_chunks
 
 router = APIRouter()
 
 
-def get_chat_llm() -> LLMProvider:
-    return create_llm_provider()
+def get_chat_llm(user: CurrentUser) -> LLMProvider:
+    return resolve_user_llm(user).provider
 
 
 def get_chat_embedding() -> EmbeddingProvider:
@@ -487,7 +487,15 @@ async def send_chat_message(
         citations=citations,
     )
     settings = get_settings()
-    model = settings.llm_model_strong if body.model == "strong" else settings.llm_model_fast
+    if get_chat_llm in request.app.dependency_overrides:
+        resolved = None
+    else:
+        resolved = resolve_user_llm(user, settings, profile_id=body.profile_id)
+        llm = resolved.provider
+    if resolved is not None:
+        model = resolved.model_strong if body.model == "strong" else resolved.model_fast
+    else:
+        model = settings.llm_model_strong if body.model == "strong" else settings.llm_model_fast
 
     async def stream_events() -> AsyncIterator[str]:
         parts: list[str] = []

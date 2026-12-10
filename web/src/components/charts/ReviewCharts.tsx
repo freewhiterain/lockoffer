@@ -119,7 +119,7 @@ function ScoreTrendChart({ report }: { report: AudioReviewReport }) {
   return (
     <section className="review-chart-panel">
       <header className="review-chart-header">
-        <div><p className="review-eyebrow">QUESTION PERFORMANCE</p><h3>逐题得分与历史趋势</h3></div>
+        <div><p className="review-eyebrow">逐题表现</p><h3>逐题得分与历史趋势</h3></div>
         <div className="review-chart-switch" role="group" aria-label="图表模式">
           <button type="button" aria-pressed={mode === "scores"} onClick={() => setMode("scores")}>得分</button>
           <button type="button" aria-pressed={mode === "trend"} onClick={() => setMode("trend")}>趋势</button>
@@ -162,7 +162,7 @@ function AbilityRadarChart({ report }: { report: AudioReviewReport }) {
   const ref = useEChart(option);
   return (
     <section className="review-chart-panel">
-      <header className="review-chart-header"><div><p className="review-eyebrow">GENERAL ABILITIES</p><h3>通用能力六维对比</h3></div><span className="review-chart-count">06 DIMENSIONS</span></header>
+      <header className="review-chart-header"><div><p className="review-eyebrow">通用能力</p><h3>通用能力六维对比</h3></div><span className="review-chart-count">六个维度</span></header>
       <div className="review-chart-insights">
         {bestScore === lowestScore ? (
           <span>六维表现均衡 · {bestScore} 分</span>
@@ -182,7 +182,7 @@ export default function ReviewCharts({ report }: { report: AudioReviewReport }) 
   return (
     <div className="review-chart-grid">
       <section className="review-chart-panel">
-        <header className="review-chart-header"><div><p className="review-eyebrow">TOPIC TARGETS</p><h3>考察点与目标线</h3></div><span className="review-chart-count">TARGET 65</span></header>
+        <header className="review-chart-header"><div><p className="review-eyebrow">考察目标</p><h3>考察点与目标线</h3></div><span className="review-chart-count">目标 65 分</span></header>
         <p className="review-chart-summary">青玉绿为本场表现，琥珀虚线为掌握目标</p>
         <TargetRadarChart report={report} />
       </section>

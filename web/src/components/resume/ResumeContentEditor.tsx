@@ -252,14 +252,14 @@ export function ResumeContentEditor({ content, onChange }: ResumeContentEditorPr
   return (
     <div className="resume-content-editor">
       <section className="resume-edit-section basics-edit-section">
-        <div className="resume-edit-section-heading"><div><p className="workspace-eyebrow">PROFILE</p><h3>基本信息</h3></div></div>
+        <div className="resume-edit-section-heading"><div><h3>基本信息</h3></div></div>
         <div className="resume-field-grid"><Field id="resume-name" label="姓名" onChange={(value) => updateBasics("name", value)} value={basics.name} /><Field id="resume-headline" label="求职方向" onChange={(value) => updateBasics("headline", value)} value={basics.headline} /></div>
         <div className="resume-field-grid"><Field id="resume-phone" label="电话" onChange={(value) => updateBasics("phone", value)} value={basics.phone} /><Field id="resume-email" label="邮箱" onChange={(value) => updateBasics("email", value)} value={basics.email} /></div>
         <Field id="resume-city" label="所在城市" onChange={(value) => updateBasics("city", value)} value={basics.city} />
       </section>
 
       <section aria-label="简历模块顺序" className="resume-edit-section resume-sort-section">
-        <div className="resume-edit-section-heading"><div><p className="workspace-eyebrow">DOCUMENT STRUCTURE</p><h3>简历结构</h3></div><span>拖动调整顺序</span></div>
+        <div className="resume-edit-section-heading"><div><h3>简历结构</h3></div><span>拖动调整顺序</span></div>
         <DndContext collisionDetection={closestCenter} onDragEnd={onDragEnd} sensors={sensors}>
           <SortableContext items={content.section_order} strategy={verticalListSortingStrategy}>
             <ol className="resume-sort-list">
@@ -272,7 +272,7 @@ export function ResumeContentEditor({ content, onChange }: ResumeContentEditorPr
       <div className="resume-edit-sections">
         {content.section_order.map((section) => (
           <section className="resume-edit-section resume-section-form" key={section}>
-            <div className="resume-edit-section-heading"><div><p className="workspace-eyebrow">{section.toUpperCase()}</p><h3>{sectionLabels[section]}</h3></div></div>
+            <div className="resume-edit-section-heading"><div><h3>{sectionLabels[section]}</h3></div></div>
             <SectionEditor content={content} onChange={onChange} section={section} />
           </section>
         ))}

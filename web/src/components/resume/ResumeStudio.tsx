@@ -255,7 +255,7 @@ export function ResumeStudio({ resume, revisions, onSave, onRestore, onExport, o
         </aside>
 
         <section aria-label="简历实时预览" className="resume-preview-column">
-          <div className="resume-preview-heading"><div><p className="workspace-eyebrow">LIVE PREVIEW</p><h2>A4 纸面预览</h2></div><span className="resume-page-count">当前 {pages} 页</span></div>
+          <div className="resume-preview-heading"><div><p className="workspace-eyebrow">实时预览</p><h2>A4 纸面预览</h2></div><span className="resume-page-count">当前 {pages} 页</span></div>
           <div className="resume-preview-viewport">
             <div className="resume-preview-paper">
               <Template content={draft.content_json} highlights={selectedBullet ? { [selectedBullet.path]: "changed" } : undefined} onSelectBullet={(path, text) => setSelectedBullet({ path, text })} paperId="resume-paper" style={draft.style_config} />
@@ -275,7 +275,7 @@ export function ResumeStudio({ resume, revisions, onSave, onRestore, onExport, o
         <aside aria-label="简历准备助手" className="resume-assistant-column">
           <ResumeAiPanel initialSuggestions={resume.pending_suggestions?.map((item) => ({ ...item, status: "pending" as const }))} onDecide={decideSuggestion} onImport={onImport} onJdMatch={onJdMatch} onPrepareGap={onPrepareGap} onReview={onReview} ref={assistantRef} />
           <div className="resume-style-panel">
-            <div className="resume-edit-section-heading"><div><p className="workspace-eyebrow">PAGE STYLE</p><h3>版式微调</h3></div></div>
+            <div className="resume-edit-section-heading"><div><h3>版式微调</h3></div></div>
             <label className="resume-field" htmlFor="resume-font-size"><span>正文字号</span><input id="resume-font-size" max="14" min="8.8" onChange={(event) => updateDraft({ style_config: { ...draft.style_config, font_size_pt: Number(event.target.value) } })} step="0.1" type="number" value={draft.style_config.font_size_pt} /></label>
             <label className="resume-field" htmlFor="resume-line-height"><span>行距</span><input id="resume-line-height" max="1.8" min="1.15" onChange={(event) => updateDraft({ style_config: { ...draft.style_config, line_height: Number(event.target.value) } })} step="0.01" type="number" value={draft.style_config.line_height} /></label>
             <label className="resume-field" htmlFor="resume-page-margin"><span>页边距</span><input id="resume-page-margin" max="24" min="8" onChange={(event) => updateDraft({ style_config: { ...draft.style_config, page_margin_mm: Number(event.target.value) } })} type="number" value={draft.style_config.page_margin_mm} /></label>
@@ -285,7 +285,7 @@ export function ResumeStudio({ resume, revisions, onSave, onRestore, onExport, o
           <div className="resume-pitch-panel">
             <div className="resume-edit-section-heading">
               <div>
-                <p className="workspace-eyebrow">AI PITCH STUDIO</p>
+                <p className="workspace-eyebrow">自我介绍工作台</p>
                 <h3>自我介绍与求职信</h3>
               </div>
               <button
@@ -327,7 +327,7 @@ export function ResumeStudio({ resume, revisions, onSave, onRestore, onExport, o
       {historyOpen && (
         <div className="resume-history-backdrop" onClick={() => setHistoryOpen(false)}>
           <section aria-label="简历版本历史" aria-modal="true" className="resume-history-dialog" onClick={(event) => event.stopPropagation()} role="dialog">
-            <div className="resume-history-heading"><div><p className="workspace-eyebrow">VERSION HISTORY</p><h2>简历版本历史</h2></div><button aria-label="关闭版本历史" onClick={() => setHistoryOpen(false)} type="button"><X size={16} /></button></div>
+            <div className="resume-history-heading"><div><p className="workspace-eyebrow">版本记录</p><h2>简历版本历史</h2></div><button aria-label="关闭版本历史" onClick={() => setHistoryOpen(false)} type="button"><X size={16} /></button></div>
             {revisions.length ? <ol className="resume-revision-list">{[...revisions].sort((a, b) => b.version - a.version).map((revision) => <li key={revision.id}><div><strong>v{revision.version} <span>{revision.change_summary || "手动保存"}</span></strong><time>{formatRevisionDate(revision.created_at)}</time></div><button disabled={restoreBusy} onClick={() => void restoreRevision(revision.id)} type="button"><RotateCcw size={13} />{restoreBusy ? "恢复中…" : `恢复 v${revision.version}`}</button></li>)}</ol> : <div className="resume-history-empty">保存后的简历版本会保留在这里。</div>}
           </section>
         </div>

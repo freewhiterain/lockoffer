@@ -168,7 +168,7 @@ export default function InterviewReportPage({ sessionId }: InterviewReportPagePr
       <div className="review-report-back-row"><Link href={realInterview ? "/reviews" : "/interviews"}><ArrowLeft size={15} />返回{realInterview ? "录音复盘" : "模拟面试"}</Link><span>{shortDate(payload.session.completed_at ?? payload.session.created_at)}</span></div>
       <header className="review-report-hero">
         <div className="review-report-title-block">
-          <p className="review-eyebrow"><span /> INTERVIEW REVIEW</p>
+          <p className="review-eyebrow"><span /> 面试复盘</p>
           <div className="review-report-title-row"><h1>本场面试复盘</h1><span className={`review-source-badge${realInterview ? " is-real" : " is-simulated"}`}>{realInterview ? "真实面试 · 权重 1.0" : "模拟面试 · 权重 0.8"}</span></div>
           <p className="review-report-context">{sessionTitle}<span aria-hidden="true">·</span>{report.turns.length} 道问答</p>
           <p className="review-report-verdict">{report.verdict_label}</p>
@@ -185,13 +185,13 @@ export default function InterviewReportPage({ sessionId }: InterviewReportPagePr
       <div className="review-report-dashboard">
         <ReviewCharts report={report} />
         <section className="review-memory-card">
-          <header><span className="review-icon-tile"><Check size={17} /></span><div><p className="review-eyebrow">MEMORY UPDATE</p><h2>长期记忆更新</h2></div><span className="review-reliability">来源可靠度 {payload.source_reliability.toFixed(1)}</span></header>
+          <header><span className="review-icon-tile"><Check size={17} /></span><div><p className="review-eyebrow">记忆更新</p><h2>长期记忆更新</h2></div><span className="review-reliability">来源可靠度 {payload.source_reliability.toFixed(1)}</span></header>
           {report.memory_updates.length > 0 ? <ul>{report.memory_updates.map((item) => <li key={item.topic_key}><div><strong>{item.topic_label}</strong><small>{item.delta_text}</small></div><span className="review-memory-change">{item.before}<b>→</b>{item.after}</span></li>)}</ul> : <p className="review-memory-empty">本场暂未产生新的长期记忆变化，更多证据会在后续练习中逐步累积。</p>}
         </section>
       </div>
 
       <section className="review-turns-section">
-        <header className="review-turns-header"><div><p className="review-eyebrow">QUESTION BY QUESTION</p><h2>逐题深挖</h2><p>保留可核验的原话证据，找到下一次可以直接练习的细节。</p></div><div className="review-turn-filter" role="group" aria-label="题目筛选"><button aria-pressed={filter === "all"} onClick={() => setFilter("all")} type="button">全部 <span>{report.turns.length}</span></button><button aria-pressed={filter === "weak"} onClick={() => setFilter("weak")} type="button">仅看未达标 <span>{weakTurns.length}</span></button></div></header>
+        <header className="review-turns-header"><div><p className="review-eyebrow">逐题分析</p><h2>逐题深挖</h2><p>保留可核验的原话证据，找到下一次可以直接练习的细节。</p></div><div className="review-turn-filter" role="group" aria-label="题目筛选"><button aria-pressed={filter === "all"} onClick={() => setFilter("all")} type="button">全部 <span>{report.turns.length}</span></button><button aria-pressed={filter === "weak"} onClick={() => setFilter("weak")} type="button">仅看未达标 <span>{weakTurns.length}</span></button></div></header>
         <div className="review-turn-list" aria-live="polite">
           {visibleTurns.map((turn) => <ReportTurn key={turn.turn_index} sessionId={payload.session.id} turn={turn} />)}
           {visibleTurns.length === 0 && <p className="review-empty-turns">{filter === "weak" ? "本场没有低于目标线的题目，保持这份状态。" : "当前报告暂无逐题内容。"}</p>}
@@ -200,7 +200,7 @@ export default function InterviewReportPage({ sessionId }: InterviewReportPagePr
 
       {realInterview && (
         <section className="review-checklist-card">
-          <header><span className="review-icon-tile"><Check size={17} /></span><div><p className="review-eyebrow">AFTER INTERVIEW</p><h2>面后考点确认</h2><p>勾选面试中实际出现的考点，帮助长期记忆获得更准确的反馈。</p></div>{savedAt && <span className="review-checklist-saved">已保存 · {savedAt}</span>}</header>
+          <header><span className="review-icon-tile"><Check size={17} /></span><div><p className="review-eyebrow">面后确认</p><h2>面后考点确认</h2><p>勾选面试中实际出现的考点，帮助长期记忆获得更准确的反馈。</p></div>{savedAt && <span className="review-checklist-saved">已保存 · {savedAt}</span>}</header>
           {checklistOptions.length > 0 ? <fieldset className="review-topic-options"><legend>本场实际被问到的考点</legend>{checklistOptions.map(({ key, label }) => <label key={key}><input checked={checkedTopics.includes(key)} onChange={() => { setCheckedTopics((current) => current.includes(key) ? current.filter((item) => item !== key) : [...current, key]); setSaveMessage(null); }} type="checkbox" /><span className="review-custom-check"><Check size={12} /></span>{label}</label>)}</fieldset> : <p className="review-memory-empty">当前报告没有可确认的考点。</p>}
           <label className="review-notes-label" htmlFor="review-post-notes">补充说明 <span>可选</span></label>
           <textarea id="review-post-notes" aria-label="补充面后复盘" maxLength={2000} onChange={(event) => { setNotes(event.target.value); setSaveMessage(null); }} placeholder="记录面试官特别关注的方向，或你希望之后重点练习的内容。" value={notes} />

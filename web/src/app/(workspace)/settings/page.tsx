@@ -1,15 +1,18 @@
 "use client";
 
 import {
-  Activity,
   CheckCircle2,
-  Cpu,
   Database,
+  Eye,
+  EyeOff,
+  Pencil,
+  Plus,
   RefreshCw,
   ShieldCheck,
   Sparkles,
   Trash2,
   UserCog,
+  X,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import React, { useCallback, useEffect, useState } from "react";
@@ -46,6 +49,47 @@ interface AiPingResult {
   reply_preview?: string;
   error?: string;
 }
+
+interface ModelProfile {
+  id: string;
+  name: string;
+  provider?: string;
+  base_url?: string;
+  model_fast: string;
+  model_strong?: string | null;
+  api_key_configured?: boolean;
+  is_default?: boolean;
+  is_system_default?: boolean;
+  [key: string]: unknown;
+}
+
+interface ModelSettings {
+  active_profile_id: string | null;
+  default_profile: ModelProfile;
+  profiles: ModelProfile[];
+}
+
+interface ModelDraft {
+  name: string;
+  base_url: string;
+  api_key: string;
+  model_fast: string;
+  model_strong: string;
+  set_active: boolean;
+}
+
+const EMPTY_MODEL_DRAFT: ModelDraft = {
+  name: "", base_url: "", api_key: "", model_fast: "", model_strong: "", set_active: false,
+};
+
+const MODEL_PRESETS = [
+  { name: "OpenAI", base_url: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+  { name: "DeepSeek", base_url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+  { name: "OpenRouter", base_url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini" },
+  { name: "硅基流动", base_url: "https://api.siliconflow.cn/v1", model: "Qwen/Qwen2.5-7B-Instruct" },
+  { name: "阿里云百炼", base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus" },
+  { name: "本地 Ollama", base_url: "http://localhost:11434/v1", model: "qwen2.5:7b" },
+];
 
 interface MemorySourceItem {
   id: string;
@@ -132,7 +176,14 @@ export default function SettingsPage() {
   const [tab, setTab] = useState<"profile" | "memory" | "issues">("profile");
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
-  const [pingResult, setPingResult] = useState<AiPingResult | null>(null);
+  const [modelSettings, setModelSettings] = useState<ModelSettings | null>(null);
+  const [modelDialogOpen, setModelDialogOpen] = useState(false);
+  const [editingModel, setEditingModel] = useState<ModelProfile | null>(null);
+  const [modelDraft, setModelDraft] = useState<ModelDraft>(EMPTY_MODEL_DRAFT);
+  const [modelBusy, setModelBusy] = useState(false);
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [modelFeedback, setModelFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [modelPingBusy, setModelPingBusy] = useState<string | null>(null);
   const [sources, setSources] = useState<MemorySourceItem[]>([]);
   const [issues, setIssues] = useState<MemoryIssueItem[]>([]);
 
@@ -140,24 +191,25 @@ export default function SettingsPage() {
   const [targetRole, setTargetRole] = useState("backend");
   const [targetLevel, setTargetLevel] = useState("campus");
   const [busy, setBusy] = useState(false);
-  const [pingBusy, setPingBusy] = useState(false);
   const [recomputeBusy, setRecomputeBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const loadAll = useCallback(async (accessToken: string) => {
     try {
-      const [me, status, sourceList, issueList] = await Promise.all([
+      const [me, status, sourceList, issueList, models] = await Promise.all([
         apiRequest<UserProfile>("/auth/me", { accessToken }),
         apiRequest<AiStatus>("/settings/ai-status", { accessToken }),
         apiRequest<MemorySourceItem[]>("/memory/sources", { accessToken }),
         apiRequest<MemoryIssueItem[]>("/memory/issues", { accessToken }),
+        apiRequest<ModelSettings>("/settings/models", { accessToken }).catch(() => null),
       ]);
       setProfile(me);
       setName(me.name);
       setTargetRole(me.target_role || "backend");
       setTargetLevel(me.target_level || "campus");
       setAiStatus(status);
+      if (models) setModelSettings(models);
       setSources(sourceList);
       setIssues(issueList);
       setError(null);
@@ -165,6 +217,101 @@ export default function SettingsPage() {
       setError(cause instanceof ApiError ? cause.message : "设置信息加载失败");
     }
   }, []);
+
+  function openModelForm(model?: ModelProfile) {
+    setEditingModel(model ?? null);
+    setModelDraft(model ? {
+      name: model.name,
+      base_url: model.base_url ?? "",
+      api_key: "",
+      model_fast: model.model_fast,
+      model_strong: model.model_strong ?? "",
+      set_active: modelSettings?.active_profile_id === model.id,
+    } : EMPTY_MODEL_DRAFT);
+    setModelFeedback(null);
+    setShowApiKey(false);
+    setModelDialogOpen(true);
+  }
+
+  async function refreshModels(accessToken = token) {
+    if (!accessToken) return;
+    const models = await apiRequest<ModelSettings>("/settings/models", { accessToken });
+    setModelSettings(models);
+  }
+
+  async function saveModel(event: React.FormEvent) {
+    event.preventDefault();
+    if (!token || modelBusy) return;
+    setModelBusy(true);
+    setModelFeedback(null);
+    try {
+      const body = {
+        name: modelDraft.name.trim(),
+        base_url: modelDraft.base_url.trim(),
+        api_key: modelDraft.api_key,
+        model_fast: modelDraft.model_fast.trim(),
+        model_strong: modelDraft.model_strong.trim() || null,
+        set_active: modelDraft.set_active,
+      };
+      if (editingModel) {
+        await apiRequest(`/settings/models/${encodeURIComponent(editingModel.id)}`, {
+          method: "PATCH", accessToken: token, body: JSON.stringify(body),
+        });
+      } else {
+        await apiRequest("/settings/models", { method: "POST", accessToken: token, body: JSON.stringify(body) });
+      }
+      await refreshModels(token);
+      setModelDialogOpen(false);
+      setNotice(editingModel ? "模型配置已更新。" : "自定义模型已添加。 ");
+    } catch (cause) {
+      setModelFeedback({ ok: false, text: cause instanceof Error ? cause.message : "保存模型失败，请检查配置后重试。" });
+    } finally {
+      setModelBusy(false);
+    }
+  }
+
+  async function activateModel(profileId: string) {
+    if (!token) return;
+    try {
+      await apiRequest("/settings/models/active", { method: "POST", accessToken: token, body: JSON.stringify({ profile_id: profileId }) });
+      await refreshModels(token);
+      setNotice("当前使用模型已切换。 ");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "切换模型失败。");
+    }
+  }
+
+  async function removeModel(model: ModelProfile) {
+    if (!token) return;
+    try {
+      await apiRequest(`/settings/models/${encodeURIComponent(model.id)}`, { method: "DELETE", accessToken: token });
+      await refreshModels(token);
+      setNotice("模型配置已删除。 ");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "删除模型失败。");
+    }
+  }
+
+  async function testModel(profile?: ModelProfile) {
+    if (!token) return;
+    const key = profile?.id ?? "draft";
+    setModelPingBusy(key);
+    setModelFeedback(null);
+    try {
+      const body = profile ? { profile_id: profile.id } : {
+        base_url: modelDraft.base_url.trim(), api_key: modelDraft.api_key,
+        model: modelDraft.model_fast.trim(),
+      };
+      const result = await apiRequest<AiPingResult>("/settings/ai-ping", {
+        method: "POST", accessToken: token, body: JSON.stringify(body),
+      });
+      setModelFeedback({ ok: result.ok, text: result.ok ? `连通成功 · ${result.model} · ${result.latency_ms}ms` : `连通失败：${result.error ?? "请检查配置"}` });
+    } catch (cause) {
+      setModelFeedback({ ok: false, text: cause instanceof Error ? cause.message : "连通性测试失败。" });
+    } finally {
+      setModelPingBusy(null);
+    }
+  }
 
   useEffect(() => {
     const session = loadAuthSession();
@@ -210,29 +357,6 @@ export default function SettingsPage() {
       setError(cause instanceof ApiError ? cause.message : "保存失败，请重试");
     } finally {
       setBusy(false);
-    }
-  }
-
-  async function testAiConnection() {
-    if (!token || pingBusy) return;
-    setPingBusy(true);
-    setPingResult(null);
-    try {
-      const result = await apiRequest<AiPingResult>("/settings/ai-ping", {
-        method: "POST",
-        accessToken: token,
-      });
-      setPingResult(result);
-    } catch (cause) {
-      setPingResult({
-        ok: false,
-        provider: aiStatus?.llm_provider || "unknown",
-        model: aiStatus?.llm_model_fast || "unknown",
-        latency_ms: 0,
-        error: cause instanceof Error ? cause.message : "连通性测试失败",
-      });
-    } finally {
-      setPingBusy(false);
     }
   }
 
@@ -333,7 +457,6 @@ export default function SettingsPage() {
           <section className="studio-card">
             <div className="studio-card-head">
               <div>
-                <p className="workspace-eyebrow">CAREER PROFILE</p>
                 <h2>求职画像与目标</h2>
               </div>
             </div>
@@ -379,71 +502,20 @@ export default function SettingsPage() {
             </form>
           </section>
 
-          <section className="studio-card">
-            <div className="studio-card-head">
-              <div>
-                <p className="workspace-eyebrow">AI ENGINE STATUS</p>
-                <h2>实时大模型连接状态</h2>
-              </div>
-              <span
-                className={
-                  aiStatus?.llm_provider === "openai_compatible"
-                    ? "studio-badge is-mastered"
-                    : "studio-badge is-warning"
-                }
-              >
-                <Cpu size={13} />
-                {aiStatus?.llm_provider === "openai_compatible" ? "实时模型已接入" : "本地 Mock 模式"}
-              </span>
-            </div>
-
-            {aiStatus && (
-              <dl className="settings-kv-grid">
-                <div>
-                  <dt>推理引擎服务商</dt>
-                  <dd>{aiStatus.llm_host || aiStatus.llm_provider}</dd>
-                </div>
-                <div>
-                  <dt>快速模型 (Fast)</dt>
-                  <dd className="mono">{aiStatus.llm_model_fast}</dd>
-                </div>
-                <div>
-                  <dt>深度模型 (Strong)</dt>
-                  <dd className="mono">{aiStatus.llm_model_strong}</dd>
-                </div>
-                <div>
-                  <dt>语音服务状态</dt>
-                  <dd>{aiStatus.speech_provider === "dashscope" ? "DashScope 实时语音" : "本地语音兼容模式"}</dd>
-                </div>
-              </dl>
-            )}
-
-            <div className="settings-ping-box">
-              <button
-                className="button button-primary"
-                type="button"
-                disabled={pingBusy}
-                onClick={() => void testAiConnection()}
-              >
-                <Activity size={15} />
-                {pingBusy ? "正在向模型发送探测…" : "一键测试 AI 模型连通性"}
-              </button>
-              {pingResult && (
-                <div
-                  className={pingResult.ok ? "studio-alert is-success" : "studio-alert is-danger"}
-                  role="status"
-                >
-                  {pingResult.ok ? (
-                    <span>
-                      连通成功 · 模型 <b className="mono">{pingResult.model}</b> · 耗时{" "}
-                      <b className="mono">{pingResult.latency_ms}ms</b> · 回复「
-                      {pingResult.reply_preview}」
-                    </span>
-                  ) : (
-                    <span>连通失败：{pingResult.error}</span>
-                  )}
-                </div>
-              )}
+          <section className="studio-card settings-model-center">
+            <div className="studio-card-head settings-model-heading"><div><h2>模型配置中心</h2><p className="studio-card-desc">管理默认引擎与兼容 OpenAI 接口的自定义模型。</p></div><button className="button button-primary" type="button" onClick={() => openModelForm()}><Plus size={15} />添加自定义模型</button></div>
+            {modelSettings && <div className="settings-active-summary"><span className="studio-badge is-brand">当前使用</span><strong>{modelSettings.profiles.find((item) => item.id === modelSettings.active_profile_id)?.name ?? modelSettings.default_profile.name ?? "系统默认模型"}</strong><span className="mono">{modelSettings.profiles.find((item) => item.id === modelSettings.active_profile_id)?.model_fast ?? modelSettings.default_profile.model_fast}</span></div>}
+            <div className="settings-model-list">
+              {modelSettings && [modelSettings.default_profile, ...modelSettings.profiles.filter((item) => item.id !== modelSettings.default_profile.id)].map((item, index) => {
+                const system = index === 0;
+                const active = modelSettings.active_profile_id === item.id || (!modelSettings.active_profile_id && system);
+                return <article className={`settings-model-card${active ? " is-active" : ""}`} key={item.id}>
+                  <div className="settings-model-card-top"><div><h3>{system ? "系统默认模型" : item.name}</h3><span>{system ? (aiStatus?.llm_host || item.provider || "系统配置") : item.base_url}</span></div>{active ? <span className="studio-badge is-mastered">当前使用中</span> : <button className="button button-quiet" type="button" onClick={() => void activateModel(item.id)}>设为默认</button>}</div>
+                  <dl><div><dt>快速模型</dt><dd className="mono">{item.model_fast || "—"}</dd></div><div><dt>深度模型</dt><dd className="mono">{item.model_strong || "未设置"}</dd></div><div><dt>API Key</dt><dd>{item.api_key_configured ? "已配置 · 已脱敏" : system ? (aiStatus?.llm_api_key_configured ? "已配置 · 已脱敏" : "未配置") : "未配置"}</dd></div></dl>
+                  <div className="settings-model-actions"><button className="button button-secondary" type="button" disabled={modelPingBusy === item.id} onClick={() => void testModel(item)}>{modelPingBusy === item.id ? "测试中…" : "测试连通"}</button>{!system && <><button className="button button-quiet" type="button" onClick={() => openModelForm(item)}><Pencil size={14} />编辑</button><button className="button button-quiet is-danger" type="button" onClick={() => void removeModel(item)}><Trash2 size={14} />删除</button></>}</div>
+                </article>;
+              })}
+              {!modelSettings && <div className="studio-empty">正在加载模型配置，稍后即可管理自定义模型。</div>}
             </div>
           </section>
         </div>
@@ -453,7 +525,6 @@ export default function SettingsPage() {
         <section className="studio-card">
           <div className="studio-card-head">
             <div>
-              <p className="workspace-eyebrow">EVIDENCE SOURCES</p>
               <h2>每条记忆皆可溯源与删除</h2>
               <p className="studio-card-desc">
                 删掉任意来源片段后，系统将自动从剩余真实来源重算你的能力图谱与问题清单，不留“幽灵结论”。
@@ -507,7 +578,7 @@ export default function SettingsPage() {
         <section className="studio-card">
           <div className="studio-card-head">
             <div>
-              <p className="workspace-eyebrow">TRACKED ISSUES</p>
+              
               <h2>长期记忆问题追踪</h2>
             </div>
           </div>
@@ -554,6 +625,21 @@ export default function SettingsPage() {
           </div>
         </section>
       )}
+      {modelDialogOpen && <div className="career-modal-backdrop" onMouseDown={() => setModelDialogOpen(false)}>
+        <section aria-label={editingModel ? "编辑模型配置" : "添加自定义模型"} aria-modal="true" className="settings-model-dialog" onMouseDown={(event) => event.stopPropagation()} role="dialog">
+          <header><div><h2>{editingModel ? "编辑模型配置" : "添加自定义模型"}</h2><p>连接任意兼容 OpenAI API 的服务。</p></div><button aria-label="关闭" onClick={() => setModelDialogOpen(false)} type="button"><X size={17} /></button></header>
+          <div className="settings-provider-presets">{MODEL_PRESETS.map((preset) => <button key={preset.name} type="button" onClick={() => setModelDraft((draft) => ({ ...draft, base_url: preset.base_url, model_fast: draft.model_fast || preset.model, name: draft.name || preset.name }))}>{preset.name}</button>)}</div>
+          <form className="settings-model-form" onSubmit={(event) => void saveModel(event)}>
+            <label className="studio-field"><span>配置名称</span><input required value={modelDraft.name} onChange={(event) => setModelDraft({ ...modelDraft, name: event.target.value })} /></label>
+            <label className="studio-field"><span>API Base URL</span><input required type="url" placeholder="https://api.openai.com/v1" value={modelDraft.base_url} onChange={(event) => setModelDraft({ ...modelDraft, base_url: event.target.value })} /></label>
+            <label className="studio-field"><span>API Key</span><span className="settings-model-key"><input type={showApiKey ? "text" : "password"} autoComplete="new-password" placeholder={editingModel ? "留空保留当前密钥" : "输入 API Key"} value={modelDraft.api_key} onChange={(event) => setModelDraft({ ...modelDraft, api_key: event.target.value })} /><button aria-label={showApiKey ? "隐藏 API Key" : "显示 API Key"} onClick={() => setShowApiKey((shown) => !shown)} type="button">{showApiKey ? <EyeOff size={15} /> : <Eye size={15} />}</button></span></label>
+            <div className="studio-field-row"><label className="studio-field"><span>默认/快速模型</span><input required placeholder="例如 gpt-4o-mini" value={modelDraft.model_fast} onChange={(event) => setModelDraft({ ...modelDraft, model_fast: event.target.value })} /></label><label className="studio-field"><span>深度模型（可选）</span><input placeholder="例如 gpt-4o" value={modelDraft.model_strong} onChange={(event) => setModelDraft({ ...modelDraft, model_strong: event.target.value })} /></label></div>
+            <label className="settings-model-active-check"><input type="checkbox" checked={modelDraft.set_active} onChange={(event) => setModelDraft({ ...modelDraft, set_active: event.target.checked })} />保存后立即设为当前使用模型</label>
+            {modelFeedback && <div className={`studio-alert ${modelFeedback.ok ? "is-success" : "is-danger"}`} role="status">{modelFeedback.text}</div>}
+            <footer><button className="button button-secondary" disabled={modelPingBusy === "draft" || !modelDraft.base_url || !modelDraft.model_fast} onClick={() => void testModel()} type="button">{modelPingBusy === "draft" ? "测试中…" : "先测连通性"}</button><button className="button button-primary" disabled={modelBusy} type="submit">{modelBusy ? "保存中…" : "保存模型"}</button></footer>
+          </form>
+        </section>
+      </div>}
     </div>
   );
 }

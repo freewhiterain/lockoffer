@@ -288,7 +288,7 @@ export default function SchedulePage() {
 
       {editorOpen && <div className="career-modal-backdrop" onClick={() => setEditorOpen(false)}>
         <section aria-label={editingEvent ? "编辑日程" : "新增日程表单"} aria-modal="true" className="schedule-editor-modal" onClick={(event) => event.stopPropagation()} role="dialog">
-          <header><div><p className="workspace-eyebrow">PLAN THE NEXT STEP</p><h2>{editingEvent ? "编辑日程" : "新增日程"}</h2></div><button aria-label="关闭日程表单" onClick={() => setEditorOpen(false)} type="button"><X size={16} /></button></header>
+          <header><div><p className="workspace-eyebrow">安排下一步</p><h2>{editingEvent ? "编辑日程" : "新增日程"}</h2></div><button aria-label="关闭日程表单" onClick={() => setEditorOpen(false)} type="button"><X size={16} /></button></header>
           <form onSubmit={handleSave}>
             <label>日程标题<input aria-label="日程标题" onChange={(event) => setForm({ ...form, title: event.target.value })} required value={form.title} /></label>
             <div className="schedule-form-grid"><label>日程类型<select aria-label="日程类型" onChange={(event) => setForm({ ...form, event_type: event.target.value as ScheduleEvent["event_type"] })} value={form.event_type}><option value="interview">面试</option><option value="written_test">笔试 / 测评</option><option value="result_notice">结果节点</option></select></label><label>状态<select aria-label="日程状态" onChange={(event) => setForm({ ...form, status: event.target.value as ScheduleEvent["status"] })} value={form.status}><option value="upcoming">待进行</option><option value="completed">已完成</option><option value="cancelled">已取消</option></select></label></div>
@@ -312,7 +312,7 @@ export default function SchedulePage() {
 
       {conflictEvent && <div className="career-modal-backdrop schedule-conflict-layer" onClick={() => setConflictEvent(null)}>
         <section aria-label="日程冲突" aria-modal="true" className="schedule-conflict-modal" onClick={(event) => event.stopPropagation()} role="dialog">
-          <span className="schedule-conflict-icon"><AlertTriangle size={20} /></span><p className="workspace-eyebrow">TIME CONFLICT</p><h2>这段时间已有安排</h2>
+          <span className="schedule-conflict-icon"><AlertTriangle size={20} /></span><p className="workspace-eyebrow">时间冲突</p><h2>这段时间已有安排</h2>
           <p className="schedule-conflict-message">与《{conflictEvent.title} {formatEventRange(conflictEvent)}》时间冲突</p>
           <div className="schedule-conflict-actions"><button className="button button-secondary" onClick={() => { setConflictEvent(null); setPendingSave(null); }} type="button"><ArrowLeft size={14} />修改时间</button><button className="button button-danger" disabled={busy || !pendingSave} onClick={() => pendingSave && void persist(pendingSave, true)} type="button">仍要强行添加</button></div>
         </section>

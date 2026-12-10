@@ -123,7 +123,7 @@ export const ResumeAiPanel = forwardRef<ResumeAiPanelHandle, ResumeAiPanelProps>
 
   return (
     <div className="resume-ai-panel">
-      <div className="resume-assistant-heading"><span><Sparkles size={15} /></span><div><p className="workspace-eyebrow">STUDIO ASSISTANT</p><h2>简历搭档</h2></div></div>
+      <div className="resume-assistant-heading"><span><Sparkles size={15} /></span><div><h2>简历搭档</h2></div></div>
       <div aria-label="简历 AI 工具" className="resume-ai-tabs" role="tablist">
         <button aria-selected={tab === "review"} onClick={() => setTab("review")} role="tab" type="button">AI 诊断改写</button>
         <button aria-selected={tab === "jd"} onClick={() => setTab("jd")} role="tab" type="button">按 JD 定制</button>

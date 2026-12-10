@@ -61,7 +61,7 @@ export default function SprintPackPage() {
     return (
       <div className="sprint-pack-empty">
         <span className="sprint-pack-empty-icon"><Sparkles size={20} /></span>
-        <span className="interview-eyebrow">48H SPRINT PACK</span>
+        <span className="interview-eyebrow">48 小时突击包</span>
         <h1>把临场准备，收束成一份清晰清单</h1>
         <p>结合岗位要求、薄弱考点与真实简历数据，一键生成冲刺清单。</p>
         {error && <p className="interview-inline-error" role="alert">{error}</p>}
@@ -94,7 +94,7 @@ export default function SprintPackPage() {
       <article className="sprint-pack-sheet">
         <section className="sprint-pack-hero">
           <div className="sprint-pack-hero-copy">
-            <span className="interview-eyebrow"><Sparkles size={13} /> 48 HOUR SPRINT</span>
+            <span className="interview-eyebrow"><Sparkles size={13} /> 48 小时冲刺</span>
             <h1>{content.company}<span> / </span>{content.job_title}</h1>
             <p>一份围绕当前考点与岗位要求整理的面试前行动清单。</p>
           </div>

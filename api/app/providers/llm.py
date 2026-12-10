@@ -5,12 +5,15 @@ import re
 from collections import deque
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any, Protocol, TypeVar
+from urllib.parse import urlparse
 
 import httpx
 from pydantic import BaseModel, ValidationError
 
 from app.core.config import Settings, get_settings
+from app.models import User
 
 ChatMessage = dict[str, str]
 ModelT = TypeVar("ModelT", bound=BaseModel)
@@ -196,6 +199,8 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
             yield client
 
     def _headers(self) -> dict[str, str]:
+        if not self._api_key.strip():
+            return {}
         return {"Authorization": f"Bearer {self._api_key}"}
 
     def _payload(
@@ -323,4 +328,109 @@ def create_llm_provider(
         api_key=api_key,
         default_model=settings.llm_model_fast,
         http_client=http_client,
+    )
+
+
+@dataclass(frozen=True)
+class ResolvedLLM:
+    provider: LLMProvider
+    model_fast: str
+    model_strong: str
+    profile_id: str
+    profile_name: str
+    provider_kind: str
+    base_url_host: str
+
+
+class ProfiledLLMProvider:
+    """Map legacy server model names onto a user's selected profile models."""
+
+    def __init__(self, resolved: ResolvedLLM, settings: Settings) -> None:
+        self._resolved = resolved
+        self._settings = settings
+
+    def _model(self, model: str | None) -> str | None:
+        if model == self._settings.llm_model_fast:
+            return self._resolved.model_fast
+        if model == self._settings.llm_model_strong:
+            return self._resolved.model_strong
+        return model
+
+    async def complete(self, messages, *, model=None, temperature=0.2) -> str:
+        return await self._resolved.provider.complete(
+            messages, model=self._model(model), temperature=temperature
+        )
+
+    async def complete_structured(
+        self, messages, *, response_model, model=None, temperature=0.2, max_retries=2
+    ):
+        return await self._resolved.provider.complete_structured(
+            messages,
+            response_model=response_model,
+            model=self._model(model),
+            temperature=temperature,
+            max_retries=max_retries,
+        )
+
+    async def stream(self, messages, *, model=None, temperature=0.2):
+        async for chunk in self._resolved.provider.stream(
+            messages, model=self._model(model), temperature=temperature
+        ):
+            yield chunk
+
+
+def resolve_user_llm(
+    user: User | None,
+    settings: Settings | None = None,
+    *,
+    profile_id: str | None = None,
+) -> ResolvedLLM:
+    """Resolve a user's selected profile without changing the legacy factory behavior."""
+    settings = settings or get_settings()
+    preferences = user.preferences if user and isinstance(user.preferences, dict) else {}
+    config = preferences.get("_llm_config", {})
+    config = config if isinstance(config, dict) else {}
+    profiles = config.get("profiles", [])
+    profiles = profiles if isinstance(profiles, list) else []
+    selected_id = profile_id or config.get("active_profile_id", "default")
+    if selected_id != "default":
+        profile = next(
+            (
+                item
+                for item in profiles
+                if isinstance(item, dict) and item.get("id") == selected_id
+            ),
+            None,
+        )
+        if profile is not None:
+            base_url = str(profile.get("base_url", "")).rstrip("/")
+            parsed = urlparse(base_url)
+            model_fast = str(profile.get("model_fast", "")).strip()
+            model_strong = str(profile.get("model_strong") or model_fast).strip()
+            provider = OpenAICompatibleProvider(
+                base_url=base_url,
+                api_key=str(profile.get("api_key", "") or ""),
+                default_model=model_fast,
+                reasoning_effort=profile.get("reasoning_effort"),
+            )
+            return ResolvedLLM(
+                provider=provider,
+                model_fast=model_fast,
+                model_strong=model_strong,
+                profile_id=str(profile.get("id")),
+                profile_name=str(profile.get("name", "自定义模型")),
+                provider_kind="openai_compatible",
+                base_url_host=parsed.hostname or "",
+            )
+
+    provider = create_llm_provider(settings)
+    parsed = urlparse(settings.llm_base_url)
+    return ResolvedLLM(
+        provider=provider,
+        model_fast=settings.llm_model_fast,
+        model_strong=settings.llm_model_strong,
+        profile_id="default",
+        profile_name="系统默认模型",
+        provider_kind=settings.llm_provider,
+        base_url_host=parsed.hostname or "",
     )

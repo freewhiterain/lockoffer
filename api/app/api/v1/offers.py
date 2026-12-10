@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.api.v1.auth import CurrentUser, Database
 from app.core.config import get_settings
 from app.core.responses import APIError, success_response
-from app.providers.llm import create_llm_provider
+from app.providers.llm import resolve_user_llm
 
 router = APIRouter()
 _OFFERS_KEY = "__lockoffer_offers"
@@ -200,7 +200,8 @@ async def compare_offers_with_ai(
     weights = body.weights.model_dump()
     enriched = _enrich_offers(items, weights)
     settings = get_settings()
-    if settings.llm_provider == "mock":
+    resolved = resolve_user_llm(user, settings)
+    if settings.llm_provider == "mock" and resolved.profile_id == "default":
         top = enriched[0]
         runner = enriched[1]
         return success_response(
@@ -230,7 +231,7 @@ async def compare_offers_with_ai(
             request_id=request.state.request_id,
         )
 
-    provider = create_llm_provider(settings)
+    provider = resolved.provider
     summary_lines = [
         (
             f"- {row['company']} / {row['role']} ({row['city']}): "
@@ -264,7 +265,7 @@ async def compare_offers_with_ai(
                 },
             ],
             response_model=OfferAiAdvice,
-            model=settings.llm_model_strong,
+            model=resolved.model_strong,
             temperature=0.25,
         )
         return success_response(

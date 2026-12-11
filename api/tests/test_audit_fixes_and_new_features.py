@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -8,7 +9,10 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.applications import ApplicationMoveBody
 from app.api.v1.resumes import _normalized_style_config
+from app.api.v1.settings import SpeechConfigBody, _normalize_base_url
+from app.core.responses import APIError
 from app.models import MemorySource
 from app.providers.llm import OpenAICompatibleProvider, _strip_json_fences
 from app.schemas.library import LibraryDocumentResponse
@@ -104,6 +108,68 @@ async def test_settings_ai_status_and_ping(client: AsyncClient) -> None:
     ping_resp = await client.post("/api/v1/settings/ai-ping", headers=headers)
     assert ping_resp.status_code == 200
     assert ping_resp.json()["data"]["ok"] is True
+
+
+def test_application_move_accepts_archived_stage() -> None:
+    body = ApplicationMoveBody(target_stage="archived", target_order=0)
+
+    assert body.target_stage == "archived"
+
+
+def test_custom_model_base_url_rejects_credentials_and_malformed_urls() -> None:
+    for url in ("https://user:password@example.com/v1", "http://[::1"):
+        with pytest.raises(APIError):
+            _normalize_base_url(url)
+
+
+def test_custom_model_and_speech_urls_allow_local_providers() -> None:
+    assert _normalize_base_url("http://localhost:11434/v1") == "http://localhost:11434/v1"
+    assert _normalize_base_url("http://127.0.0.1:8000/v1") == "http://127.0.0.1:8000/v1"
+    config = SpeechConfigBody(local_asr_url="http://host.docker.internal:8001/v1")
+
+    assert config.local_asr_url == "http://host.docker.internal:8001/v1"
+
+
+@pytest.mark.asyncio
+async def test_profile_patch_accepts_null_preferences(client: AsyncClient) -> None:
+    headers = await _register_headers(client)
+
+    response = await client.patch(
+        "/api/v1/auth/me",
+        headers=headers,
+        json={"preferences": None},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"]["preferences"] == {}
+
+
+@pytest.mark.asyncio
+async def test_ai_ping_does_not_return_upstream_exception_details(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    headers = await _register_headers(client)
+    sentinel = "sensitive-provider-api-key-123"
+
+    class FailingProvider:
+        async def complete(self, *args, **kwargs):
+            raise RuntimeError(f"authorization failed: {sentinel}")
+
+    monkeypatch.setattr(
+        "app.api.v1.settings.resolve_user_llm",
+        lambda *args, **kwargs: SimpleNamespace(
+            provider=FailingProvider(),
+            model_fast="test-model",
+            provider_kind="openai_compatible",
+        ),
+    )
+
+    response = await client.post("/api/v1/settings/ai-ping", headers=headers)
+
+    assert response.status_code == 200
+    result = response.json()["data"]
+    assert result["ok"] is False
+    assert sentinel not in response.text
 
 
 @pytest.mark.asyncio

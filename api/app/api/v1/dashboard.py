@@ -218,7 +218,9 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
     resume_summary = (
         f"{len(resumes)} 份版本 · 主简历 {resumes[0].title}" if resumes else "暂无简历 · 创建第一份"
     )
-    active_count = sum(app.stage not in {"offer", "rejected"} for app in applications)
+    active_count = sum(
+        app.stage not in {"offer", "rejected", "archived"} for app in applications
+    )
     interview_count = sum(app.stage.startswith("interview") for app in applications)
     library_summary = (
         f"已索引 {documents_count} 份资料" if documents_count else "暂无资料 · 添加复习材料"

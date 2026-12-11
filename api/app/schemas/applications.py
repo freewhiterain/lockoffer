@@ -17,6 +17,7 @@ ApplicationStage = Literal[
     "hr",
     "offer",
     "rejected",
+    "archived",
 ]
 
 

@@ -67,8 +67,18 @@ class SpeechConfigBody(BaseModel):
     def validate_speech_url(cls, value: str | None) -> str | None:
         if value is None:
             return value
-        parsed = urlparse(value.strip())
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        try:
+            parsed = urlparse(value.strip())
+            port = parsed.port
+        except ValueError as error:
+            raise ValueError("URL must be an absolute HTTP(S) URL") from error
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or (port is not None and not 1 <= port <= 65535)
+        ):
             raise ValueError("URL must be an absolute HTTP(S) URL")
         return value.strip().rstrip("/")
 
@@ -177,8 +187,19 @@ def _save_llm_config(user, config: dict[str, Any]) -> None:
 
 def _normalize_base_url(value: str) -> str:
     normalized = value.strip()
-    parsed = urlparse(normalized)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
+    try:
+        parsed = urlparse(normalized)
+        port = parsed.port
+    except ValueError as error:
+        raise APIError(400, 40001, "base_url must be a valid HTTP(S) URL") from error
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or (port is not None and not 1 <= port <= 65535)
+    ):
         raise APIError(400, 40001, "base_url 必须是有效的 http 或 https 地址")
     normalized = normalized.rstrip("/")
     if normalized.lower().endswith("/chat/completions"):
@@ -457,13 +478,13 @@ async def ping_ai_provider(
             "latency_ms": round((time.perf_counter() - started) * 1000),
             "reply_preview": reply.strip()[:120],
         }
-    except Exception as exc:
+    except Exception:
         result = {
             "ok": False,
             "provider": provider_kind,
             "model": model,
             "latency_ms": round((time.perf_counter() - started) * 1000),
-            "error": str(exc)[:200],
+            "error": "Provider request failed. Check the model profile and provider availability.",
         }
     return success_response(result, request_id=request.state.request_id)
 

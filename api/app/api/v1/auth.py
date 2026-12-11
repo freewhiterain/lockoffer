@@ -27,7 +27,13 @@ from app.models import User
 
 router = APIRouter()
 _AUTH_METADATA_KEY = "__lockoffer_auth"
-_INTERNAL_PREF_KEYS = {"__lockoffer_auth", "__lockoffer_offers", "_llm_config", "_speech_config"}
+_INTERNAL_PREF_KEYS = {
+    "__lockoffer_auth",
+    "__lockoffer_offers",
+    "_auth_metadata",
+    "_llm_config",
+    "_speech_config",
+}
 _bearer = HTTPBearer(auto_error=False)
 
 
@@ -295,6 +301,8 @@ async def patch_me(
     values = body.model_dump(exclude_unset=True)
     if "preferences" in values:
         incoming = values.pop("preferences")
+        if incoming is None:
+            incoming = {}
         if any(key in incoming for key in _INTERNAL_PREF_KEYS):
             raise APIError(400, 40001, "偏好设置包含不支持的字段")
         existing_prefs = dict(user.preferences) if isinstance(user.preferences, dict) else {}

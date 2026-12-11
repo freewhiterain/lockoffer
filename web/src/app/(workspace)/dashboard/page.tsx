@@ -1,194 +1,57 @@
 "use client";
 
-import { AlertCircle, ArrowUpRight, CalendarClock, ChevronRight, CircleHelp, GraduationCap, TrendingUp } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import React, { useEffect, useState } from "react";
+import { ArrowRight, BookOpen, CalendarDays, CheckCircle2, CircleAlert, FileText, Gauge, Layers3, Sparkles } from "lucide-react";
+import { apiRequest } from "@/lib/api";
+import { formatShortDate } from "@/lib/format";
+import type { DashboardOverview, KnowledgeGraph } from "@/lib/types";
+import KnowledgeCompass from "@/components/dashboard/KnowledgeCompass";
+import { Button, EmptyState, Spinner, StatusAlert } from "@/components/ui/Primitives";
 
-import { KnowledgeCompass } from "@/components/graph/KnowledgeCompass";
-import { NodeInspectorDrawer } from "@/components/graph/NodeInspectorDrawer";
-import { ApiError, apiRequest } from "@/lib/api";
-import { clearAuthSession, loadAuthSession } from "@/lib/auth";
-import type { DashboardOverview, KnowledgeGraph, KnowledgeNodeDetail } from "@/lib/dashboard";
-
-const quickCardOrder = ["schedule", "interviews", "resumes", "board", "library"];
-const quickCardIcons: Record<string, typeof CalendarClock> = {
-  schedule: CalendarClock,
-  interviews: TrendingUp,
-  resumes: GraduationCap,
-  board: ChevronRight,
-  library: CircleHelp,
-};
-
-function formatTimelineDate(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "最近";
-  return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(date);
-}
+const QUICK_LINKS = [
+  { key: "schedule", icon: CalendarDays, fallback: "面试日程", href: "/schedule" },
+  { key: "interviews", icon: Gauge, fallback: "模拟面试", href: "/interviews" },
+  { key: "resumes", icon: FileText, fallback: "我的简历", href: "/resumes" },
+  { key: "board", icon: Layers3, fallback: "投递看板", href: "/board" },
+  { key: "library", icon: BookOpen, fallback: "资料库", href: "/library" },
+];
 
 export default function DashboardPage() {
-  const router = useRouter();
   const [overview, setOverview] = useState<DashboardOverview | null>(null);
   const [graph, setGraph] = useState<KnowledgeGraph | null>(null);
-  const [detail, setDetail] = useState<KnowledgeNodeDetail | null>(null);
-  const [busyNode, setBusyNode] = useState(false);
   const [error, setError] = useState("");
-
+  const [loading, setLoading] = useState(true);
   useEffect(() => {
-    let cancelled = false;
-    const session = loadAuthSession();
-    if (!session?.access_token) return;
-    Promise.all([
-      apiRequest<DashboardOverview>("/dashboard/overview", { accessToken: session.access_token }),
-      apiRequest<KnowledgeGraph>("/dashboard/graph", { accessToken: session.access_token }),
-    ])
-      .then(([overviewData, graphData]) => {
-        if (cancelled) return;
-        setOverview(overviewData);
-        setGraph(graphData);
-      })
-      .catch((cause: unknown) => {
-        if (cause instanceof ApiError && cause.status === 401) {
-          clearAuthSession();
-          router.replace("/login");
-          return;
-        }
-        if (!cancelled) setError(cause instanceof Error ? cause.message : "首页数据加载失败");
-      });
-    return () => { cancelled = true; };
-  }, [router]);
-
-  async function openNode(topicKey: string) {
-    const token = loadAuthSession()?.access_token;
-    if (!token) {
-      router.replace("/login");
-      return;
-    }
-    setBusyNode(true);
-    setError("");
-    try {
-      const result = await apiRequest<KnowledgeNodeDetail>(
-        `/dashboard/graph/node/${encodeURIComponent(topicKey)}`,
-        { accessToken: token },
-      );
-      setDetail(result);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "能力详情暂时不可用");
-    } finally {
-      setBusyNode(false);
-    }
-  }
-
-  if (!overview || !graph) {
-    return (
-      <div className="dashboard-loading" role={error ? "alert" : "status"}>
-        {error ? <><AlertCircle size={17} />{error}</> : "正在整理你的准备记录…"}
-      </div>
-    );
-  }
-
-  const latestScore = overview.quick_cards.interviews?.summary.match(/(\d+)\s*分/)?.[1] ?? "—";
-  const openGapCount = graph.summary.at_risk + graph.summary.gap;
-
-  return (
-    <div className="deck-page">
-      {error && <div className="dashboard-inline-error" role="alert"><AlertCircle size={15} />{error}</div>}
-
-      <div className="deck-split-grid">
-        {/* Left Primary Stage (68%): Focus Action Strip + Wide 3-Column Knowledge Compass */}
-        <div className="deck-primary-stage">
-          <section aria-labelledby="dashboard-title" className="deck-focus-banner">
-            <div className="deck-focus-copy">
-              <h1 id="dashboard-title">{overview.headline.title}</h1>
-              <p className="deck-focus-sub">{overview.headline.subtitle}</p>
-              <div className="deck-focus-actions">
-                <Link className="button button-primary" href={overview.headline.primary_cta.href}>
-                  {overview.headline.primary_cta.label}<ArrowUpRight size={15} />
-                </Link>
-                <Link className="deck-secondary-link" href={overview.headline.secondary_cta.href}>
-                  {overview.headline.secondary_cta.label}<ChevronRight size={14} />
-                </Link>
-              </div>
-            </div>
-            <div aria-label="近期准备指标" className="deck-metrics-strip">
-              <div className="deck-metric-cell">
-                <span>已熟练</span>
-                <strong className="is-mastered">{graph.summary.mastered}</strong>
-              </div>
-              <div className="deck-metric-cell">
-                <span>待补强</span>
-                <strong className="is-warning">{openGapCount}</strong>
-              </div>
-              <div className="deck-metric-cell">
-                <span>最近得分</span>
-                <strong>{latestScore}</strong>
-              </div>
-            </div>
-          </section>
-
-          <section className="deck-compass-stage">
-            <KnowledgeCompass graph={graph} onNodeSelect={openNode} />
-            {busyNode && <span className="graph-detail-loading" role="status">正在载入证据…</span>}
-          </section>
-        </div>
-
-        {/* Right Inspector Rail (32%): Recent Activity Feed + Compact Quick-Launch Dock */}
-        <aside className="deck-right-rail">
-          <section aria-labelledby="timeline-title" className="deck-rail-card deck-timeline-card">
-            <div className="deck-rail-head">
-              <h2 id="timeline-title">最近进展</h2>
-              <Link aria-label="查看全部进展" href="/interviews">全部记录 <ArrowUpRight size={13} /></Link>
-            </div>
-            {overview.timeline.length ? (
-              <ol className="activity-timeline">
-                {overview.timeline.map((item) => (
-                  <li className={`timeline-item kind-${item.kind}`} key={item.id}>
-                    <span aria-hidden="true" className="timeline-marker" />
-                    <time>{formatTimelineDate(item.occurred_at)}</time>
-                    <Link href={item.href}><strong>{item.title}</strong><span>{item.detail}</span></Link>
-                  </li>
-                ))}
-              </ol>
-            ) : (
-              <div className="timeline-empty">
-                <strong>你的第一条进展还在路上</strong>
-                <p>完成一次练习后，这里会留下复盘记录。</p>
-                <Link href="/interviews">开始模拟面试 <ArrowUpRight size={13} /></Link>
-              </div>
-            )}
-            <div className="timeline-open-issues">
-              <span className="issue-count-icon"><CircleHelp size={14} /></span>
-              <span>仍有 <strong>{overview.open_issues_count}</strong> 条待处理提示</span>
-              <Link href="/settings">去处理</Link>
-            </div>
-          </section>
-
-          <section aria-label="快捷工作台入口" className="deck-rail-card deck-dock-card">
-            <div className="deck-rail-head">
-              <h2>快捷入口</h2>
-            </div>
-            <div className="deck-dock-list">
-              {quickCardOrder.map((key) => {
-                const card = overview.quick_cards[key];
-                if (!card) return null;
-                const Icon = quickCardIcons[key] ?? CircleHelp;
-                return (
-                  <Link className="deck-dock-row" href={card.href} key={key}>
-                    <span className="deck-dock-icon"><Icon size={15} strokeWidth={1.85} /></span>
-                    <span className="deck-dock-copy">
-                      <strong>{card.label}</strong>
-                      <small>{card.summary}</small>
-                    </span>
-                    <ArrowUpRight aria-hidden="true" className="deck-dock-arrow" size={14} />
-                  </Link>
-                );
-              })}
-            </div>
-          </section>
-        </aside>
-      </div>
-
-      <NodeInspectorDrawer detail={detail} onClose={() => setDetail(null)} />
+    let active = true;
+    Promise.all([apiRequest<DashboardOverview>("/dashboard/overview"), apiRequest<KnowledgeGraph>("/dashboard/graph")])
+      .then(([overviewData, graphData]) => { if (active) { setOverview(overviewData); setGraph(graphData); } })
+      .catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : "工作台暂时无法载入"); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+  const score = useMemo(() => {
+    if (overview?.latest_score != null && overview.latest_score > 0) return overview.latest_score <= 1 ? overview.latest_score * 100 : overview.latest_score;
+    const scores = (overview?.timeline ?? []).map((item) => item.title.match(/(\d+(?:\.\d+)?)\s*分/)?.[1]).filter(Boolean).map(Number).filter((value) => value > 0);
+    return scores[0] ?? null;
+  }, [overview]);
+  if (loading) return <div className="flex min-h-[55vh] items-center justify-center"><Spinner label="正在整理你的工作台" /></div>;
+  if (error || !overview || !graph) return <div className="mx-auto max-w-2xl pt-12">{error ? <StatusAlert>{error}</StatusAlert> : <EmptyState title="工作台暂时不可用" description="请稍后再试。" />}</div>;
+  const mastered = graph.summary.mastered + (graph.nodes.filter((node) => node.data.status === "proficient").length ?? 0);
+  const reinforce = graph.summary.at_risk + graph.summary.gap;
+  const heroLink = overview.headline.primary_cta.href || "/interviews";
+  return <div className="mx-auto max-w-[1440px] space-y-5 pb-8">
+    <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
+      <main className="min-w-0 space-y-5">
+        <section className="relative overflow-hidden rounded-3xl bg-[#0F3D3E] p-6 text-white shadow-sm sm:p-8"><div className="absolute -right-10 -top-20 h-64 w-64 rounded-full border border-white/10" /><div className="absolute -right-1 top-4 h-40 w-40 rounded-full border border-white/10" /><div className="relative max-w-3xl"><div className="mb-4 inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/10 px-3 py-1.5 text-xs text-emerald-50"><Sparkles size={13} />今天的成长路线</div><h1 className="max-w-2xl text-2xl font-semibold leading-tight tracking-tight sm:text-[32px]">{overview.headline.title}</h1><p className="mt-3 max-w-xl text-sm leading-6 text-white/70">{overview.headline.subtitle}</p><div className="mt-6 flex flex-wrap items-center gap-3"><Link href={heroLink}><Button variant="secondary" className="border-white bg-white text-[#0F3D3E] hover:bg-emerald-50">{overview.headline.primary_cta.label}<ArrowRight size={15} /></Button></Link><Link href={overview.headline.secondary_cta.href || "/interviews"} className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm text-white/80 hover:bg-white/10 hover:text-white">{overview.headline.secondary_cta.label}<ArrowRight size={14} /></Link></div></div></section>
+        <section className="grid gap-3 sm:grid-cols-3">{[{ label: "已熟练", value: mastered, suffix: "项", icon: CheckCircle2, tone: "text-emerald-700 bg-emerald-50" }, { label: "待补强", value: reinforce, suffix: "项", icon: CircleAlert, tone: "text-amber-700 bg-amber-50" }, { label: "最近得分", value: score == null ? "—" : Math.round(score), suffix: score == null ? "" : "分", icon: Gauge, tone: "text-teal-800 bg-teal-50" }].map((stat) => <div key={stat.label} className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-4 shadow-sm shadow-slate-900/[.02]"><span className={`flex h-10 w-10 items-center justify-center rounded-xl ${stat.tone}`}><stat.icon size={18} /></span><div><p className="text-xs text-slate-500">{stat.label}</p><p className="mt-0.5 text-xl font-semibold tabular-nums text-slate-900">{stat.value}<span className="ml-1 text-xs font-normal text-slate-400">{stat.suffix}</span></p></div></div>)}</section>
+        <KnowledgeCompass graph={graph} />
+      </main>
+      <aside className="space-y-5">
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm shadow-slate-900/[.02]"><div className="flex items-center justify-between"><h2 className="text-base font-semibold text-slate-900">最近进展</h2><span className="text-xs text-slate-400">持续积累中</span></div>{overview.timeline.length ? <div className="mt-4 space-y-4">{overview.timeline.slice(0, 6).map((item, index) => <Link href={item.href || "#"} key={item.id} className="group relative flex gap-3"><span className="relative mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-teal-50 text-teal-700"><span className="h-2 w-2 rounded-full bg-teal-600" />{index < overview.timeline.length - 1 && <span className="absolute left-1/2 top-7 h-9 w-px -translate-x-1/2 bg-slate-200" />}</span><span className="min-w-0 flex-1"><span className="flex items-center justify-between gap-2"><span className="truncate text-sm font-medium text-slate-800 group-hover:text-teal-800">{item.title}</span><span className="shrink-0 text-[10px] text-slate-400">{formatShortDate(item.occurred_at)}</span></span><span className="mt-1 block text-xs leading-5 text-slate-500">{item.detail}</span></span></Link>)}</div> : <p className="mt-4 text-sm text-slate-500">完成一次练习后，进展会出现在这里。</p>}<Link href="/settings?tab=issues" className="mt-4 flex items-center justify-between rounded-xl bg-[#f4f8f6] px-3.5 py-3 text-sm text-[#0F3D3E] hover:bg-teal-50"><span>仍有 {overview.open_issues_count} 条待处理提示</span><ArrowRight size={15} /></Link></section>
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm shadow-slate-900/[.02]"><h2 className="text-base font-semibold text-slate-900">快捷入口</h2><div className="mt-3 space-y-2">{QUICK_LINKS.map(({ key, icon: Icon, fallback }) => { const card = overview.quick_cards[key]; return <Link href={card?.href ?? "/"} key={key} className="flex items-center gap-3 rounded-xl px-2.5 py-2.5 transition hover:bg-slate-50"><span className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-slate-600"><Icon size={16} /></span><span className="min-w-0 flex-1"><span className="block text-sm font-medium text-slate-800">{card?.label ?? fallback}</span><span className="mt-0.5 block truncate text-xs text-slate-500">{card?.summary ?? "继续推进你的求职计划"}</span></span><ArrowRight size={14} className="text-slate-400" /></Link>; })}</div></section>
+        {overview.urgent_interview && <Link href={overview.urgent_interview.sprint_href} className="block rounded-2xl border border-amber-200 bg-amber-50 p-5"><div className="flex items-center gap-2 text-xs font-medium text-amber-800"><CalendarDays size={14} />即将开始的面试</div><p className="mt-2 text-base font-semibold text-slate-900">{overview.urgent_interview.company ?? "目标公司"}</p><p className="mt-1 text-sm text-slate-700">{overview.urgent_interview.title}</p><p className="mt-3 text-xs text-amber-800">还有 {overview.urgent_interview.hours_left} 小时 <ArrowRight className="ml-1 inline" size={13} /></p></Link>}
+      </aside>
     </div>
-  );
+  </div>;
 }

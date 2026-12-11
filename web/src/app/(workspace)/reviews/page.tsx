@@ -1,5 +1,5 @@
-import AudioReviewUploadPage from "@/components/review/AudioReviewUploadPage";
+import AudioReviewHub from "@/components/interviews/AudioReviewHub";
 
 export default function ReviewsPage() {
-  return <AudioReviewUploadPage />;
+  return <AudioReviewHub/>;
 }

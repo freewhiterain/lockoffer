@@ -1,5 +1,39 @@
-import SprintPackPage from "@/components/interview/SprintPackPage";
+"use client";
 
-export default function ApplicationSprintPackPage() {
-  return <SprintPackPage />;
+import { useCallback, useEffect, useState } from "react";
+import { useParams } from "next/navigation";
+import { ArrowLeft, ArrowRight, CheckSquare2, FileDown, LoaderCircle, RefreshCw, Sparkles } from "lucide-react";
+import Link from "next/link";
+import CircleBadge from "@/components/ui/CircleBadge";
+import { apiRequest, ApiError } from "@/lib/api";
+import type { SprintPackPayload } from "@/lib/types";
+import { topicLabel } from "@/lib/format";
+
+export default function SprintPackPage() {
+  const { applicationId } = useParams<{ applicationId: string }>();
+  const [pack, setPack] = useState<SprintPackPayload | null>(null);
+  const [missing, setMissing] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [generating, setGenerating] = useState(false);
+  const [error, setError] = useState("");
+  const [checked, setChecked] = useState<string[]>([]);
+  const load = useCallback(async () => {
+    setLoading(true); setError(""); setMissing(false);
+    try { setPack(await apiRequest<SprintPackPayload>(`/sprint/${applicationId}`)); }
+    catch (e) { if (e instanceof ApiError && e.status === 404) setMissing(true); else setError(e instanceof Error ? e.message : "突击包暂时无法载入"); }
+    finally { setLoading(false); }
+  }, [applicationId]);
+  useEffect(() => { void load(); }, [load]);
+  const generate = async () => { setGenerating(true); setError(""); try { await apiRequest(`/sprint/${applicationId}/generate`, { method: "POST" }); await load(); } catch (e) { setError(e instanceof Error ? e.message : "生成突击包失败"); } finally { setGenerating(false); } };
+  const content = pack?.content_json;
+  const toggleCheck = (value: string) => setChecked((current) => current.includes(value) ? current.filter((item) => item !== value) : [...current, value]);
+  if (loading) return <main className="grid min-h-[50vh] place-items-center text-sm text-slate-400">正在整理突击计划…</main>;
+  if (missing || !pack) return <main className="mx-auto max-w-2xl rounded-2xl border border-slate-200 bg-white p-7 text-center shadow-sm lg:mt-12 lg:p-10"><span className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-amber-50 text-amber-700"><Sparkles size={25}/></span><p className="mt-4 text-sm font-medium text-teal-800">面试前的重点准备</p><h1 className="mt-2 text-2xl font-semibold tracking-tight text-[#0f3d3e]">生成我的 48h 突击包</h1><p className="mx-auto mt-3 max-w-md text-sm leading-6 text-slate-500">结合岗位要求、简历内容和你的练习记录，整理高概率问题、项目追问与面试前检查清单。</p>{error && <p className="mt-3 text-sm text-rose-700">{error}</p>}<button disabled={generating} onClick={() => void generate()} className="mt-6 inline-flex items-center gap-2 rounded-xl bg-[#0f3d3e] px-5 py-3 text-sm font-semibold text-white hover:bg-[#164f4f] disabled:opacity-60">{generating ? <LoaderCircle className="animate-spin" size={17}/> : <Sparkles size={17}/>}生成我的 48h 突击包</button></main>;
+  return <main className="space-y-5 pb-8 text-slate-800"><header className="flex flex-wrap items-end justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:p-6"><div><Link href="/interviews" className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-teal-800"><ArrowLeft size={14}/>回到面试练习</Link><p className="mt-4 text-sm font-medium text-teal-700">{content?.company || "面试准备"}{content?.title ? ` · ${content.title}` : ""}</p><h1 className="mt-1 text-2xl font-semibold tracking-tight text-[#0f3d3e]">48h 突击包</h1><p className="mt-1 text-sm text-slate-500">{content?.summary || "围绕最值得准备的题目与项目证据，完成最后一轮收敛。"}</p></div><div className="flex gap-2"><button onClick={() => window.print()} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50"><FileDown size={16}/>打印 / 导出 PDF</button><button disabled={generating} onClick={() => void generate()} className="inline-flex items-center gap-2 rounded-xl bg-[#0f3d3e] px-3.5 py-2.5 text-sm font-semibold text-white hover:bg-[#164f4f] disabled:opacity-60">{generating ? <LoaderCircle className="animate-spin" size={15}/> : <RefreshCw size={15}/>}重新生成</button></div></header>
+    {error && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div>}
+    <div className="grid gap-4 xl:grid-cols-2"><section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex items-center gap-3"><CircleBadge value={1} size="md" tone="teal"/><div><h2 className="font-semibold text-slate-900">高概率问题</h2><p className="text-xs text-slate-500">优先准备结构清晰、证据充分的回答</p></div></div><div className="mt-4 space-y-3">{content?.high_prob_questions?.map((item, index) => <article key={`${item.topic_key}-${index}`} className="rounded-xl border border-slate-100 bg-slate-50/70 p-4"><div className="flex items-center justify-between gap-3"><span className="text-xs font-medium text-teal-800">{topicLabel(item.topic_key ?? "", item.topic_label)}</span><span className="text-[11px] text-slate-400">{index + 1}</span></div><p className="mt-2 text-sm font-medium leading-6 text-slate-800">{item.question}</p>{item.why_asked && <p className="mt-2 text-xs leading-5 text-slate-500">考察方向：{item.why_asked}</p>}{item.key_points?.length ? <div className="mt-2 flex flex-wrap gap-1.5">{item.key_points.map((point) => <span key={point} className="rounded-full bg-white px-2.5 py-1 text-[11px] text-slate-600 ring-1 ring-slate-200">{point}</span>)}</div> : null}</article>)}</div></section>
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex items-center gap-3"><CircleBadge value={2} size="md" tone="amber"/><div><h2 className="font-semibold text-slate-900">简历项目答辩</h2><p className="text-xs text-slate-500">用事实说明个人贡献、取舍与结果</p></div></div><div className="mt-4 space-y-3">{content?.resume_defenses?.map((item, index) => <article key={`${item.claim}-${index}`} className="rounded-xl border border-slate-100 p-4"><p className="text-sm font-semibold text-slate-800">{item.claim}</p><p className="mt-2 text-xs leading-5 text-slate-500"><span className="font-medium text-slate-700">可能追问：</span>{item.likely_probe}</p><p className="mt-2 rounded-lg bg-teal-50/70 px-3 py-2 text-xs leading-5 text-teal-900"><span className="font-semibold">答辩思路：</span>{item.suggested_defense}</p></article>)}</div></section>
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex items-center gap-3"><CircleBadge value={3} size="md" tone="teal"/><div><h2 className="font-semibold text-slate-900">反向提问</h2><p className="text-xs text-slate-500">选择能帮助判断团队与岗位的问题</p></div></div><div className="mt-4 space-y-2">{content?.reverse_questions?.map((question, index) => <div key={question} className="flex gap-3 rounded-xl bg-slate-50 p-3"><span className="mt-0.5 text-xs font-semibold text-teal-700">{index + 1}</span><p className="text-sm leading-6 text-slate-700">{question}</p></div>)}</div></section>
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex items-center gap-3"><CheckSquare2 className="text-teal-700" size={19}/><div><h2 className="font-semibold text-slate-900">面试前检查清单</h2><p className="text-xs text-slate-500">勾选完成项，安心进入面试</p></div></div><div className="mt-4 space-y-2">{content?.checklist?.map((item) => <label key={item} className={`flex cursor-pointer items-start gap-3 rounded-xl border px-3 py-3 text-sm ${checked.includes(item) ? "border-teal-200 bg-teal-50/60 text-teal-900" : "border-slate-100 text-slate-700"}`}><input type="checkbox" checked={checked.includes(item)} onChange={() => toggleCheck(item)} className="mt-0.5 accent-teal-700"/><span className={checked.includes(item) ? "line-through decoration-teal-500/60" : ""}>{item}</span></label>)}</div>{!content?.checklist?.length && <p className="mt-4 text-sm text-slate-400">暂无检查事项。</p>}<div className="mt-4 flex items-center justify-between text-xs text-slate-400"><span>{checked.length}/{content?.checklist?.length ?? 0} 项完成</span><span className="inline-flex items-center gap-1 text-teal-800">逐项确认<ArrowRight size={13}/></span></div></section></div>
+  </main>;
 }

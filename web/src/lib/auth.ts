@@ -16,32 +16,32 @@ export interface AuthSession {
 
 const AUTH_SESSION_KEY = "lockoffer.auth.v1";
 
-function browserSessionStorage(): Storage | null {
+function getStorage(): Storage | null {
   return typeof window === "undefined" ? null : window.sessionStorage;
 }
 
 export function saveAuthSession(session: AuthSession): void {
-  browserSessionStorage()?.setItem(AUTH_SESSION_KEY, JSON.stringify(session));
+  getStorage()?.setItem(AUTH_SESSION_KEY, JSON.stringify(session));
 }
 
 export function loadAuthSession(): AuthSession | null {
-  const stored = browserSessionStorage()?.getItem(AUTH_SESSION_KEY);
-  if (!stored) return null;
+  const raw = getStorage()?.getItem(AUTH_SESSION_KEY);
+  if (!raw) return null;
   try {
-    const value = JSON.parse(stored) as Partial<AuthSession>;
+    const parsed = JSON.parse(raw) as Partial<AuthSession>;
     if (
-      typeof value.access_token === "string" &&
-      typeof value.refresh_token === "string" &&
-      value.user &&
-      typeof value.user.id === "string" &&
-      typeof value.user.email === "string"
+      typeof parsed.access_token === "string" &&
+      typeof parsed.refresh_token === "string" &&
+      parsed.user &&
+      typeof parsed.user.id === "string" &&
+      typeof parsed.user.email === "string"
     ) {
-      return value as AuthSession;
+      return parsed as AuthSession;
     }
   } catch {
-    // Invalid local state should not keep the user from signing in again.
+    // Corrupted session payload; clear below.
   }
-  browserSessionStorage()?.removeItem(AUTH_SESSION_KEY);
+  getStorage()?.removeItem(AUTH_SESSION_KEY);
   return null;
 }
 
@@ -50,5 +50,5 @@ export function getAccessToken(): string | null {
 }
 
 export function clearAuthSession(): void {
-  browserSessionStorage()?.removeItem(AUTH_SESSION_KEY);
+  getStorage()?.removeItem(AUTH_SESSION_KEY);
 }

@@ -1,20 +1,21 @@
-import type { Metadata } from "next";
 import "@fontsource-variable/inter";
 import "@fontsource-variable/jetbrains-mono";
-import "@xyflow/react/dist/style.css";
+import type { Metadata } from "next";
+import React, { type ReactNode } from "react";
+
 import "./globals.css";
-import "./studio-redesign.css";
-import "./horizon-theme.css";
 
 export const metadata: Metadata = {
-  title: process.env.NEXT_PUBLIC_APP_NAME?.trim() || "LockOffer",
-  description: "一个以可验证长期记忆为核心的求职准备工作台。",
+  title: "LockOffer · 可验证的求职长期记忆工作台",
+  description: "集简历工坊、精修题库、语音模拟面试、录音复盘、投递看板、Offer 对比与知识库 AI 搭档于一体的求职准备平台。",
 };
 
-export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
   return (
     <html lang="zh-CN">
-      <body>{children}</body>
+      <body className="min-h-screen bg-[#f6f7f9] text-slate-900 antialiased selection:bg-teal-100 selection:text-teal-900">
+        {children}
+      </body>
     </html>
   );
 }

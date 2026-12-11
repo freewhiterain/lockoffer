@@ -1,79 +1,25 @@
 "use client";
 
-import { AlertCircle, Copy, FilePlus2, FileText, Trash2 } from "lucide-react";
 import Link from "next/link";
-import React, { useCallback, useEffect, useState } from "react";
+import { Copy, FilePlus2, FileText, Layers3, Plus, Trash2, Upload } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Button, EmptyState, Spinner, StatusAlert } from "@/components/ui/Primitives";
+import { apiRequest } from "@/lib/api";
+import type { ResumeItem } from "@/lib/types";
+import { RESUME_TEMPLATES } from "@/components/resumes/templates";
 
-import { ApiError, apiRequest } from "@/lib/api";
-import { clearAuthSession, loadAuthSession } from "@/lib/auth";
-import { RESUME_TEMPLATES } from "@/components/resume/templates";
-import type { ResumeRecord } from "@/lib/resume-schema";
-import { useRouter } from "next/navigation";
-
-export default function ResumeListPage() {
-  const router = useRouter();
-  const [resumes, setResumes] = useState<ResumeRecord[]>([]);
-  const [busy, setBusy] = useState(true);
-  const [busyId, setBusyId] = useState("");
+export default function ResumesPage() {
+  const [items, setItems] = useState<ResumeItem[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-
-  const load = useCallback(async () => {
-    const token = loadAuthSession()?.access_token;
-    if (!token) { router.replace("/login"); return; }
-    setBusy(true);
-    try {
-      setResumes(await apiRequest<ResumeRecord[]>("/resumes", { accessToken: token }));
-      setError("");
-    } catch (cause) {
-      if (cause instanceof ApiError && cause.status === 401) { clearAuthSession(); router.replace("/login"); return; }
-      setError(cause instanceof Error ? cause.message : "简历列表暂时不可用");
-    } finally { setBusy(false); }
-  }, [router]);
-
-  useEffect(() => { void load(); }, [load]);
-
-  async function duplicate(id: string) {
-    const token = loadAuthSession()?.access_token;
-    if (!token) { router.replace("/login"); return; }
-    setBusyId(id); setError("");
-    try {
-      const copy = await apiRequest<ResumeRecord>(`/resumes/${id}/duplicate`, { method: "POST", accessToken: token });
-      router.push(`/resumes/${copy.id}`);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "复制简历失败"); }
-    finally { setBusyId(""); }
-  }
-
-  async function remove(id: string) {
-    const token = loadAuthSession()?.access_token;
-    if (!token) { router.replace("/login"); return; }
-    setBusyId(id); setError("");
-    try {
-      await apiRequest<{ deleted: boolean }>(`/resumes/${id}`, { method: "DELETE", accessToken: token });
-      setResumes((current) => current.filter((resume) => resume.id !== id));
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "删除简历失败"); }
-    finally { setBusyId(""); }
-  }
-
-  return (
-    <div className="workspace-page resume-list-page">
-      <div className="workspace-compact-bar">
-        <div className="workspace-compact-heading">
-          <h1>简历版本库</h1>
-          <span>共 {resumes.length} 份版本 · 支持按岗位定制与 A4 PDF 导出</span>
-        </div>
-        <div className="workspace-compact-actions">
-          <Link className="button button-quiet" href="/templates">浏览模板</Link>
-          <Link className="button button-primary" href="/resumes/new"><FilePlus2 size={15} />新建简历</Link>
-        </div>
-      </div>
-      {error && <div className="resume-error-banner" role="alert"><AlertCircle size={15} />{error}</div>}
-      {busy ? <div className="resume-list-state" role="status">正在载入你的简历…</div> : resumes.length ? (
-        <div className="resume-list-grid">{resumes.map((resume) => <article className="resume-list-card" key={resume.id}>
-          <div className="resume-list-card-icon"><FileText size={19} /></div>
-          <div className="resume-list-card-main"><div><Link href={`/resumes/${resume.id}`}><h2>{resume.title}</h2></Link>{resume.is_primary && <span className="resume-primary-badge">主简历</span>}</div><p>{RESUME_TEMPLATES[resume.template_id]?.name ?? resume.template_id} · v{resume.version}{resume.target_job ? ` · ${resume.target_job.company} ${resume.target_job.title}` : " · 尚未绑定目标岗位"}</p><span>待审阅建议 {resume.pending_suggestions_count ?? 0} 条</span></div>
-          <div className="resume-list-card-actions"><Link className="button button-quiet" href={`/resumes/${resume.id}`}>继续编辑</Link><button aria-label={`复制${resume.title}`} disabled={busyId === resume.id} onClick={() => void duplicate(resume.id)} type="button"><Copy size={14} /></button><button aria-label={`删除${resume.title}`} disabled={busyId === resume.id} onClick={() => void remove(resume.id)} type="button"><Trash2 size={14} /></button></div>
-        </article>)}</div>
-      ) : <section className="resume-list-empty"><span><FileText size={24} /></span><h2>先建一份你的简历</h2><p>选择一套版式，补全经历后即可预览并导出 PDF。</p><Link className="button button-primary" href="/resumes/new">创建第一份简历<FilePlus2 size={15} /></Link></section>}
-    </div>
-  );
+  const [busy, setBusy] = useState("");
+  const load = () => apiRequest<ResumeItem[]>("/resumes").then(setItems).catch((e) => setError(e.message)).finally(() => setLoading(false));
+  useEffect(() => { void load(); }, []);
+  async function importFile(file?: File) { if (!file) return; const form = new FormData(); form.append("file", file); setBusy("import"); setError(""); try { const result = await apiRequest<ResumeItem>("/resumes/import", { method: "POST", body: form }); window.location.href = `/resumes/${result.id}`; } catch (e) { setError(e instanceof Error ? e.message : "导入失败"); setBusy(""); } }
+  async function duplicate(id: string) { setBusy(id); try { const result = await apiRequest<ResumeItem>(`/resumes/${id}/duplicate`, { method: "POST" }); window.location.href = `/resumes/${result.id}`; } catch (e) { setError(e instanceof Error ? e.message : "复制失败"); setBusy(""); } }
+  async function remove(item: ResumeItem) { if (!window.confirm(`确定删除「${item.title}」吗？`)) return; setBusy(item.id); try { await apiRequest(`/resumes/${item.id}`, { method: "DELETE" }); setItems((rows) => rows.filter((row) => row.id !== item.id)); } catch (e) { setError(e instanceof Error ? e.message : "删除失败"); } finally { setBusy(""); } }
+  return <main className="mx-auto flex h-full max-w-[1440px] flex-col gap-6 overflow-y-auto px-5 py-7 xl:px-8">
+    <header className="flex flex-wrap items-end justify-between gap-4"><div><p className="text-sm font-medium text-[#0f766e]">简历工作室</p><h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">我的简历</h1><p className="mt-1 text-sm text-slate-500">整理经历，针对每个机会准备合适版本。</p></div><div className="flex flex-wrap gap-2"><Link href="/templates"><Button variant="secondary"><Layers3 size={15}/>浏览模板</Button></Link><label className="inline-flex h-9.5 cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 hover:bg-slate-50"><Upload size={15}/>{busy === "import" ? "正在导入" : "导入简历"}<input accept=".pdf,.doc,.docx,.md,.txt" className="sr-only" type="file" onChange={(e) => { void importFile(e.target.files?.[0]); e.currentTarget.value = ""; }}/></label><Link href="/resumes/new"><Button variant="brand"><Plus size={16}/>新建简历</Button></Link></div></header>
+    {error && <StatusAlert>{error}</StatusAlert>}{loading ? <Spinner label="正在整理简历"/> : items.length === 0 ? <EmptyState icon={<FileText size={20}/>} title="还没有简历" description="从空白简历开始，或先挑选一套适合你的模板。" action={<Link href="/resumes/new"><Button variant="brand"><Plus size={15}/>创建第一份简历</Button></Link>}/> : <section className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">{items.map((item) => <article key={item.id} className="group rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm shadow-slate-900/[0.025] transition hover:-translate-y-0.5 hover:border-emerald-200 hover:shadow-md"><div className="flex items-start justify-between gap-3"><div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#edf5f1] text-[#0f5b52]"><FileText size={19}/></div>{item.is_primary && <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">主简历</span>}</div><h2 className="mt-4 truncate text-base font-semibold text-slate-900">{item.title}</h2><div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-500"><span>{RESUME_TEMPLATES.find((t) => t.id === item.template_id)?.name ?? item.template_id}</span><span>·</span><span>v{item.version}</span></div><p className="mt-2 min-h-5 truncate text-xs text-slate-500">{item.target_job ? `目标岗位 · ${item.target_job.company} ${item.target_job.title}` : "尚未绑定目标岗位"}</p><div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3"><span className="text-xs text-slate-500">{item.pending_suggestions_count ? `${item.pending_suggestions_count} 条待审建议` : "暂无待审建议"}</span><div className="flex gap-1"><button aria-label="复制简历" disabled={busy === item.id} onClick={() => void duplicate(item.id)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800"><Copy size={15}/></button><button aria-label="删除简历" disabled={busy === item.id} onClick={() => void remove(item)} className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-700"><Trash2 size={15}/></button><Link href={`/resumes/${item.id}`}><Button size="sm" variant="secondary">继续编辑</Button></Link></div></div></article>)}</section>}
+  </main>;
 }

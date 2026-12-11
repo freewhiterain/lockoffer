@@ -1,99 +1,109 @@
-import { API_BASE_URL } from "@/lib/api";
+import { apiBlobRequest, apiRequest } from "./api";
 
-export function apiBaseUrl(): string {
-  return API_BASE_URL;
-}
-
-export interface TtsOptions {
-  voice?: string;
-  rate?: string;
-}
-
-export interface TranscriptionResult {
+export interface TranscribeResult {
   text: string;
   provider: string;
   model: string;
   latency_ms: number;
 }
 
-export async function fetchTtsAudioBlob(text: string, token: string, options: TtsOptions = {}): Promise<Blob> {
-  const response = await fetch(`${apiBaseUrl()}/speech/tts`, {
+export async function fetchTtsAudioBlob(
+  text: string,
+  options: { accessToken?: string; voice?: string; rate?: string } = {},
+): Promise<Blob> {
+  return apiBlobRequest("/speech/tts", {
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ text, voice: options.voice, rate: options.rate }),
+    accessToken: options.accessToken,
+    body: JSON.stringify({
+      text,
+      voice: options.voice,
+      rate: options.rate,
+    }),
   });
-  if (!response.ok) throw new Error("语音合成暂不可用");
-  const blob = await response.clone().blob();
-  if (!blob.size) throw new Error("语音合成未返回音频");
-  return blob;
 }
 
-export async function transcribeAudioBlob(blob: Blob, token: string, filename = "answer.webm"): Promise<TranscriptionResult> {
+export async function transcribeAudioBlob(
+  blob: Blob,
+  options: { accessToken?: string; filename?: string; provider?: string } = {},
+): Promise<TranscribeResult> {
   const form = new FormData();
-  form.append("file", blob, filename);
-  const response = await fetch(`${apiBaseUrl()}/speech/transcribe`, {
+  form.append("file", blob, options.filename ?? "voice-answer.webm");
+  if (options.provider) {
+    form.append("provider", options.provider);
+  }
+  return apiRequest<TranscribeResult>("/speech/transcribe", {
     method: "POST",
-    headers: { Authorization: `Bearer ${token}` },
+    accessToken: options.accessToken,
     body: form,
   });
-  if (!response.ok) throw new Error("语音转写失败，请检查语音引擎配置");
-  const body = await response.json() as Record<string, unknown>;
-  const data = body.data && typeof body.data === "object" ? body.data as Record<string, unknown> : body;
-  return {
-    text: String(data.text ?? data.transcript ?? ""),
-    provider: String(data.provider ?? ""),
-    model: String(data.model ?? ""),
-    latency_ms: Number(data.latency_ms ?? 0),
-  };
+}
+
+export interface MicMonitorHandle {
+  setEnabled: (enabled: boolean) => void;
+  stop: () => void;
 }
 
 export interface MicMonitorOptions {
+  enabled?: boolean;
+  silenceMs?: number;
   onLevel?: (level: number) => void;
   onSilence?: () => void;
-  silenceMs?: number;
-  enabled?: boolean;
 }
 
-export interface MicMonitor {
-  stop: () => void;
-  setEnabled: (enabled: boolean) => void;
-}
+/**
+ * Pure-browser Web Audio API RMS energy monitor (0 KB model deployment).
+ * Emits normalized mic volume levels and triggers `onSilence` after the user
+ * speaks and pauses for `silenceMs`.
+ */
+export function createMicMonitor(
+  stream: MediaStream,
+  options: MicMonitorOptions = {},
+): MicMonitorHandle {
+  const AudioCtx =
+    typeof window !== "undefined"
+      ? window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+      : undefined;
 
-export function createMicMonitor(stream: MediaStream, options: MicMonitorOptions = {}): MicMonitor {
-  const AudioContextConstructor = window.AudioContext
-    ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!AudioContextConstructor) return { stop: () => stream.getTracks().forEach((track) => track.stop()), setEnabled: () => undefined };
+  if (!AudioCtx) {
+    return {
+      setEnabled() {},
+      stop() {
+        stream.getTracks().forEach((track) => track.stop());
+      },
+    };
+  }
 
-  const context = new AudioContextConstructor();
+  const context = new AudioCtx();
+  const source = context.createMediaStreamSource(stream);
   const analyser = context.createAnalyser();
-  analyser.fftSize = 2048;
-  context.createMediaStreamSource(stream).connect(analyser);
+  analyser.fftSize = 1024;
+  source.connect(analyser);
+
   const samples = new Float32Array(analyser.fftSize);
   let frame = 0;
-  let quietSince: number | null = null;
-  let hasSpoken = false;
-  let silenceTriggered = false;
   let stopped = false;
-  let enabled = options.enabled ?? false;
-  const thresholdStart = 0.025;
-  const thresholdQuiet = 0.014;
+  let hasSpoken = false;
+  let quietSince: number | null = null;
+  let silenceTriggered = false;
+  let enabled = options.enabled ?? true;
+  const startThreshold = 0.024;
+  const quietThreshold = 0.013;
 
-  const measure = () => {
+  const tick = () => {
     if (stopped) return;
     analyser.getFloatTimeDomainData(samples);
     let sum = 0;
-    for (const sample of samples) sum += sample * sample;
+    for (let i = 0; i < samples.length; i += 1) {
+      sum += samples[i] * samples[i];
+    }
     const rms = Math.sqrt(sum / samples.length);
     options.onLevel?.(Math.min(1, Math.max(0, rms * 8)));
 
     if (enabled && !silenceTriggered) {
-      if (rms > thresholdStart) {
+      if (rms > startThreshold) {
         hasSpoken = true;
         quietSince = null;
-      } else if (hasSpoken && rms < thresholdQuiet) {
+      } else if (hasSpoken && rms < quietThreshold) {
         quietSince ??= performance.now();
         if (performance.now() - quietSince >= (options.silenceMs ?? 2000)) {
           silenceTriggered = true;
@@ -103,13 +113,14 @@ export function createMicMonitor(stream: MediaStream, options: MicMonitorOptions
         quietSince = null;
       }
     }
-    frame = window.requestAnimationFrame(measure);
+    frame = window.requestAnimationFrame(tick);
   };
-  frame = window.requestAnimationFrame(measure);
+
+  frame = window.requestAnimationFrame(tick);
 
   return {
-    setEnabled(value) {
-      enabled = value;
+    setEnabled(next: boolean) {
+      enabled = next;
       quietSince = null;
     },
     stop() {

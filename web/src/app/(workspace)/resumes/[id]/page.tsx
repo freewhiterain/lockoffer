@@ -1,119 +1,62 @@
 "use client";
 
-import { AlertCircle } from "lucide-react";
+import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import React, { useEffect, useState } from "react";
+import { ArrowDown, ArrowUp, Check, Download, FileUp, History, Plus, Sparkles, Trash2 } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import ResumePaper from "@/components/resumes/ResumePaper";
+import { RESUME_TEMPLATES } from "@/components/resumes/templates";
+import AppSelect from "@/components/ui/AppSelect";
+import Modal from "@/components/ui/Modal";
+import { Button, Spinner, StatusAlert } from "@/components/ui/Primitives";
+import { apiBlobRequest, apiRequest } from "@/lib/api";
+import type { JobItem, ResumeItem, ResumeRevision } from "@/lib/types";
 
-import { ResumeStudio } from "@/components/resume/ResumeStudio";
-import { ApiError, apiDownload, apiRequest } from "@/lib/api";
-import { clearAuthSession, loadAuthSession } from "@/lib/auth";
-import type { JdMatchResult, JdRealGapItem, ResumeAiReviewRequest, ResumeAiReviewResult } from "@/lib/resume-ai";
-import type { ResumeRecord, ResumeRevisionRecord, ResumeSavePayload } from "@/lib/resume-schema";
+type AnyRecord = Record<string, any>;
+const SECTION_NAMES: Record<string, string> = { education: "教育经历", internships: "实习经历", projects: "项目经历", skills: "专业技能", awards: "荣誉奖项" };
+const SECTION_FIELDS: Record<string, string[]> = { education: ["school", "degree", "start_date", "end_date", "gpa"], internships: ["company", "role", "city", "start_date", "end_date"], projects: ["name", "role", "start_date", "end_date"], skills: ["category", "items"], awards: ["title", "date", "detail"] };
+const FIELD_NAMES: Record<string, string> = { school: "学校与专业", degree: "学历", start_date: "开始时间", end_date: "结束时间", gpa: "绩点", company: "公司", role: "担任角色", city: "城市", name: "项目名称", category: "技能分类", items: "技能内容", title: "奖项名称", date: "获得时间", detail: "补充说明" };
+const defaults = { font_family: "noto-sans", font_size_pt: 10, line_height: 1.42, page_margin_mm: 14, accent_color: "#0F3D3E", smart_one_page: true };
+function newEntry(section: string): AnyRecord { const id = crypto.randomUUID(); if (section === "education") return { id, school: "", degree: "", start_date: "", end_date: "", gpa: "", highlights: [] }; if (section === "internships") return { id, company: "", role: "", city: "", start_date: "", end_date: "", bullets: [] }; if (section === "projects") return { id, name: "", role: "", start_date: "", end_date: "", tech_stack: [], bullets: [] }; if (section === "skills") return { id, category: "", items: "" }; return { id, title: "", date: "", detail: "" }; }
 
-export default function ResumeEditorPage() {
-  const { id } = useParams<{ id: string }>();
-  const router = useRouter();
-  const [resume, setResume] = useState<ResumeRecord | null>(null);
-  const [revisions, setRevisions] = useState<ResumeRevisionRecord[]>([]);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    let cancelled = false;
-    const token = loadAuthSession()?.access_token;
-    if (!token) { router.replace("/login"); return () => { cancelled = true; }; }
-    Promise.all([
-      apiRequest<ResumeRecord>(`/resumes/${id}`, { accessToken: token }),
-      apiRequest<ResumeRevisionRecord[]>(`/resumes/${id}/revisions`, { accessToken: token }),
-    ]).then(([record, history]) => {
-      if (!cancelled) { setResume(record); setRevisions(history); }
-    }).catch((cause: unknown) => {
-      if (cause instanceof ApiError && cause.status === 401) { clearAuthSession(); router.replace("/login"); return; }
-      if (!cancelled) setError(cause instanceof Error ? cause.message : "简历加载失败");
-    });
-    return () => { cancelled = true; };
-  }, [id, router]);
-
-  async function save(payload: ResumeSavePayload): Promise<ResumeRecord> {
-    const token = loadAuthSession()?.access_token;
-    if (!token) throw new Error("登录状态已失效，请重新登录");
-    const updated = await apiRequest<ResumeRecord>(`/resumes/${id}`, { method: "PATCH", accessToken: token, body: JSON.stringify(payload) });
-    setResume(updated);
-    const history = await apiRequest<ResumeRevisionRecord[]>(`/resumes/${id}/revisions`, { accessToken: token });
-    setRevisions(history);
-    return updated;
-  }
-
-  async function restore(revisionId: string): Promise<ResumeRecord> {
-    const token = loadAuthSession()?.access_token;
-    if (!token) throw new Error("登录状态已失效，请重新登录");
-    const updated = await apiRequest<ResumeRecord>(`/resumes/${id}/revisions/${revisionId}/restore`, { method: "POST", accessToken: token });
-    setResume(updated);
-    setRevisions(await apiRequest<ResumeRevisionRecord[]>(`/resumes/${id}/revisions`, { accessToken: token }));
-    return updated;
-  }
-
-  async function exportPdf() {
-    const token = loadAuthSession()?.access_token;
-    if (!token) throw new Error("登录状态已失效，请重新登录");
-    await apiDownload(`/resumes/${id}/export-pdf`, token, `${resume?.title ?? "LockOffer 简历"}.pdf`);
-  }
-
-  async function review(request: ResumeAiReviewRequest): Promise<ResumeAiReviewResult> {
-    const token = loadAuthSession()?.access_token;
-    if (!token) throw new Error("登录状态已失效，请重新登录");
-    return apiRequest<ResumeAiReviewResult>(`/resumes/${id}/ai-review`, {
-      method: "POST", accessToken: token, body: JSON.stringify(request),
-    });
-  }
-
-  async function decide(suggestionId: string, action: "accept" | "reject", editedText?: string): Promise<ResumeRecord | null> {
-    const token = loadAuthSession()?.access_token;
-    if (!token) throw new Error("登录状态已失效，请重新登录");
-    const result = await apiRequest<{ suggestion: unknown; resume: ResumeRecord | null }>(
-      `/resumes/${id}/suggestions/${suggestionId}/decide`,
-      { method: "POST", accessToken: token, body: JSON.stringify({ action, edited_text: editedText }) },
-    );
-    if (result.resume) {
-      setResume(result.resume);
-      setRevisions(await apiRequest<ResumeRevisionRecord[]>(`/resumes/${id}/revisions`, { accessToken: token }));
-    }
-    return result.resume;
-  }
-
-  async function matchJd(rawJdText: string): Promise<JdMatchResult> {
-    const token = loadAuthSession()?.access_token;
-    if (!token) throw new Error("登录状态已失效，请重新登录");
-    return apiRequest<JdMatchResult>(`/resumes/${id}/jd-match`, {
-      method: "POST", accessToken: token, body: JSON.stringify({ raw_jd_text: rawJdText }),
-    });
-  }
-
-  async function prepareGap(gap: JdRealGapItem) {
-    const token = loadAuthSession()?.access_token;
-    if (!token) throw new Error("登录状态已失效，请重新登录");
-    await apiRequest<{ topic_key: string; reliability: number; created: boolean }>(
-      `/resumes/${id}/jd-match/prepare`,
-      {
-        method: "POST",
-        accessToken: token,
-        body: JSON.stringify({ topic_key: gap.topic_key, jd_requirement: gap.jd_requirement }),
-      },
-    );
-  }
-
-  async function importResume(file: File): Promise<ResumeRecord> {
-    const token = loadAuthSession()?.access_token;
-    if (!token) throw new Error("登录状态已失效，请重新登录");
-    const form = new FormData();
-    form.append("file", file);
-    const imported = await apiRequest<ResumeRecord>("/resumes/import", {
-      method: "POST", accessToken: token, body: form,
-    });
-    router.push(`/resumes/${imported.id}`);
-    return imported;
-  }
-
-  if (error) return <div className="resume-route-state is-error" role="alert"><AlertCircle size={17} />{error}</div>;
-  if (!resume) return <div className="resume-route-state" role="status">正在载入简历与版本记录…</div>;
-  return <ResumeStudio onDecide={decide} onExport={exportPdf} onImport={importResume} onJdMatch={matchJd} onPrepareGap={prepareGap} onRestore={restore} onReview={review} onSave={save} resume={resume} revisions={revisions} />;
+export default function ResumeStudioPage() {
+  const { id } = useParams<{ id: string }>(); const router = useRouter();
+  const [resume, setResume] = useState<ResumeItem | null>(null); const [content, setContent] = useState<AnyRecord | null>(null); const [style, setStyle] = useState<AnyRecord>(defaults); const [title, setTitle] = useState(""); const [template, setTemplate] = useState("atelier-clean"); const [jobs, setJobs] = useState<JobItem[]>([]); const [saveState, setSaveState] = useState("已保存"); const [error, setError] = useState(""); const [tab, setTab] = useState("ai"); const [historyOpen, setHistoryOpen] = useState(false); const [revisions, setRevisions] = useState<ResumeRevision[]>([]); const [activeBullet, setActiveBullet] = useState(""); const [jdText, setJdText] = useState(""); const [jdResult, setJdResult] = useState<AnyRecord | null>(null); const [pitch, setPitch] = useState<AnyRecord | null>(null); const [busy, setBusy] = useState(""); const [previewWidth, setPreviewWidth] = useState(460); const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const previewRef = useRef<HTMLDivElement>(null); const initialized = useRef(false); const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSavedSnapshot = useRef("");
+  const load = useCallback(async () => { try { const data = await apiRequest<ResumeItem>(`/resumes/${id}`); const nextStyle = { ...defaults, ...data.style_config }; setResume(data); setContent(data.content_json as AnyRecord); setStyle(nextStyle); setTitle(data.title); setTemplate(data.template_id); lastSavedSnapshot.current = JSON.stringify({ title: data.title, template_id: data.template_id, target_job_id: data.target_job_id ?? null, content_json: data.content_json, style_config: nextStyle }); initialized.current = true; } catch (e) { setError(e instanceof Error ? e.message : "简历加载失败"); } }, [id]);
+  useEffect(() => { void load(); apiRequest<JobItem[] | { items: JobItem[] }>("/jobs").then((data) => setJobs(Array.isArray(data) ? data : data.items)).catch(() => undefined); }, [load]);
+  useEffect(() => { const element = previewRef.current; if (!element) return; const observer = new ResizeObserver((entries) => setPreviewWidth(entries[0]?.contentRect.width ?? 460)); observer.observe(element); return () => observer.disconnect(); }, [resume]);
+  const patchLocal = (path: (string | number)[], value: unknown) => setContent((current) => { if (!current) return current; const next = structuredClone(current); let node: any = next; for (const key of path.slice(0, -1)) node = node[key]; node[path[path.length - 1]] = value; return next; });
+  const payload = useMemo(() => ({ title, template_id: template, target_job_id: resume?.target_job_id ?? null, content_json: content, style_config: { ...style, font_family: style.font_family === "inter" ? "noto-sans" : style.font_family } }), [title, template, resume?.target_job_id, content, style]);
+  useEffect(() => { if (!initialized.current || !content) return; const snapshot = JSON.stringify(payload); if (snapshot === lastSavedSnapshot.current) return; setSaveState("待保存"); if (saveTimer.current) clearTimeout(saveTimer.current); saveTimer.current = setTimeout(async () => { setSaveState("保存中…"); try { const updated = await apiRequest<ResumeItem>(`/resumes/${id}`, { method: "PATCH", body: JSON.stringify(payload) }); setResume(updated); lastSavedSnapshot.current = snapshot; setSaveState(`已保存 · v${updated.version}`); } catch (e) { setSaveState("保存失败"); setError(e instanceof Error ? e.message : "保存失败"); } }, 1200); return () => { if (saveTimer.current) clearTimeout(saveTimer.current); }; }, [payload, content, id]);
+  const scale = Math.min(0.61, Math.max(0.27, (previewWidth - 20) / 794));
+  async function openHistory() { setBusy("history"); try { setRevisions(await apiRequest<ResumeRevision[]>(`/resumes/${id}/revisions`)); setHistoryOpen(true); } catch (e) { setError(e instanceof Error ? e.message : "版本历史加载失败"); } finally { setBusy(""); } }
+  async function restore(revisionId: string) { setBusy(revisionId); try { const restored = await apiRequest<ResumeItem>(`/resumes/${id}/revisions/${revisionId}/restore`, { method: "POST" }); const nextStyle = { ...defaults, ...restored.style_config }; setResume(restored); setContent(restored.content_json as AnyRecord); setTitle(restored.title); setStyle(nextStyle); setTemplate(restored.template_id); lastSavedSnapshot.current = JSON.stringify({ title: restored.title, template_id: restored.template_id, target_job_id: restored.target_job_id ?? null, content_json: restored.content_json, style_config: nextStyle }); setHistoryOpen(false); setSaveState(`已恢复 · v${restored.version}`); } catch (e) { setError(e instanceof Error ? e.message : "版本恢复失败"); } finally { setBusy(""); } }
+  async function exportPdf() { setBusy("pdf"); try { const blob = await apiBlobRequest(`/resumes/${id}/export-pdf`, { method: "POST" }); const url = URL.createObjectURL(blob); const anchor = document.createElement("a"); anchor.href = url; anchor.download = `${title || "简历"}.pdf`; anchor.click(); URL.revokeObjectURL(url); } catch (e) { setError(e instanceof Error ? e.message : "PDF 导出失败"); } finally { setBusy(""); } }
+  async function review() { setBusy("review"); setError(""); try { await apiRequest(`/resumes/${id}/ai-review`, { method: "POST", body: JSON.stringify({ mode: activeBullet ? "rewrite_bullet" : "full_review", section_path: activeBullet || undefined, style: "polish" }) }); await load(); } catch (e) { setError(e instanceof Error ? e.message : "诊断失败"); } finally { setBusy(""); } }
+  async function decide(suggestionId: string, action: "accept" | "reject") { setBusy(suggestionId); try { await apiRequest(`/resumes/${id}/suggestions/${suggestionId}/decide`, { method: "POST", body: JSON.stringify({ action }) }); await load(); } catch (e) { setError(e instanceof Error ? e.message : "处理建议失败"); } finally { setBusy(""); } }
+  async function matchJd() { setBusy("jd"); setError(""); try { const data = await apiRequest<AnyRecord>(`/resumes/${id}/jd-match`, { method: "POST", body: JSON.stringify(resume?.target_job_id ? { job_id: resume.target_job_id } : { raw_jd_text: jdText }) }); setJdResult(data); } catch (e) { setError(e instanceof Error ? e.message : "岗位对照失败"); } finally { setBusy(""); } }
+  async function prepareGap(gap: AnyRecord) { try { await apiRequest(`/resumes/${id}/jd-match/prepare`, { method: "POST", body: JSON.stringify({ job_id: resume?.target_job_id ?? undefined, jd_requirement: gap.jd_requirement, topic_key: gap.topic_key }) }); setError("已加入准备清单"); } catch (e) { setError(e instanceof Error ? e.message : "加入准备失败"); } }
+  async function makePitch() { setBusy("pitch"); try { setPitch(await apiRequest<AnyRecord>(`/resumes/${id}/pitch`, { method: "POST", body: JSON.stringify({ job_id: resume?.target_job_id ?? undefined, raw_jd_text: resume?.target_job_id ? undefined : jdText || undefined, style: "technical" }) })); } catch (e) { setError(e instanceof Error ? e.message : "生成失败"); } finally { setBusy(""); } }
+  async function importOverwrite(file?: File) { if (!file) return; const form = new FormData(); form.append("file", file); setBusy("import"); try { const result = await apiRequest<AnyRecord>("/resumes/import", { method: "POST", body: form }); if (result.id) router.push(`/resumes/${result.id}`); else if (result.content_json) { setContent(result.content_json); } else await load(); } catch (e) { setError(e instanceof Error ? e.message : "导入失败"); } finally { setBusy(""); } }
+  if (!resume || !content) return <main className="px-8"><Spinner label="正在打开简历工作室"/>{error && <StatusAlert>{error}</StatusAlert>}</main>;
+  const suggestions = resume.pending_suggestions ?? [];
+  const fields = (section: string, entry: AnyRecord, index: number) => <div className="grid grid-cols-2 gap-2">{SECTION_FIELDS[section].map((key) => <label key={key} className={key === "detail" || key === "items" ? "col-span-2" : ""}><span className="mb-1 block text-[11px] text-slate-500">{FIELD_NAMES[key]}</span><input value={entry[key] ?? ""} onChange={(e) => patchLocal([section, index, key], e.target.value)} className="h-8 w-full min-w-0 rounded-lg border border-slate-200 px-2.5 text-xs outline-none focus:border-emerald-600"/></label>)}</div>;
+  const listEditor = (section: string) => { const entries: AnyRecord[] = content[section] ?? []; return <section key={section} className="rounded-xl border border-slate-200 bg-white"><div className="flex items-center justify-between px-3.5 py-3"><button onClick={() => setExpanded((prev) => ({ ...prev, [section]: !prev[section] }))} className="flex-1 text-left text-sm font-semibold text-slate-800">{SECTION_NAMES[section]} <span className="ml-1 text-xs font-normal text-slate-400">{entries.length}</span></button><div className="flex gap-1">{<button aria-label={`上移${SECTION_NAMES[section]}`} onClick={() => patchLocal(["section_order"], move(content.section_order, section, -1))} className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100"><ArrowUp size={14}/></button>}<button aria-label={`下移${SECTION_NAMES[section]}`} onClick={() => patchLocal(["section_order"], move(content.section_order, section, 1))} className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100"><ArrowDown size={14}/></button><button aria-label={`添加${SECTION_NAMES[section]}`} onClick={() => patchLocal([section], [...entries, newEntry(section)])} className="rounded-md p-1.5 text-[#0f766e] hover:bg-emerald-50"><Plus size={15}/></button></div></div>{expanded[section] !== false && <div className="space-y-3 border-t border-slate-100 p-3">{entries.map((entry, index) => <div key={entry.id ?? index} className="rounded-lg bg-slate-50 p-3"><div className="mb-2 flex items-center justify-between"><span className="text-xs font-medium text-slate-600">经历 {index + 1}</span><button aria-label="移除此经历" onClick={() => patchLocal([section], entries.filter((_, i) => i !== index))} className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 size={13}/></button></div>{fields(section, entry, index)}{["internships", "projects"].includes(section) && <div className="mt-2"><span className="mb-1 block text-[11px] text-slate-500">经历要点</span>{(entry.bullets ?? []).map((bullet: AnyRecord, bi: number) => <div key={bullet.id ?? bi} className="mb-1 flex gap-1"><textarea value={typeof bullet === "string" ? bullet : bullet.text ?? ""} onChange={(e) => { const next = [...entry.bullets]; next[bi] = typeof bullet === "string" ? e.target.value : { ...bullet, text: e.target.value }; patchLocal([section, index, "bullets"], next); }} rows={2} className="min-w-0 flex-1 resize-y rounded-md border border-slate-200 p-2 text-xs leading-5 outline-none focus:border-emerald-600"/><button aria-label="删除要点" onClick={() => patchLocal([section, index, "bullets"], entry.bullets.filter((_: unknown, i: number) => i !== bi))} className="self-start p-1.5 text-slate-400 hover:text-rose-600"><Trash2 size={13}/></button></div>)}<button onClick={() => patchLocal([section, index, "bullets"], [...(entry.bullets ?? []), { id: crypto.randomUUID(), text: "" }])} className="mt-1 text-xs font-medium text-[#0f766e]">＋ 添加要点</button></div>}{section === "education" && <div className="mt-2"><span className="mb-1 block text-[11px] text-slate-500">补充亮点</span>{(entry.highlights ?? []).map((text: string, hi: number) => <input key={hi} value={text} onChange={(e) => { const next = [...entry.highlights]; next[hi] = e.target.value; patchLocal([section, index, "highlights"], next); }} className="mb-1 h-8 w-full rounded-md border border-slate-200 px-2 text-xs"/>)}<button onClick={() => patchLocal([section, index, "highlights"], [...(entry.highlights ?? []), ""])} className="text-xs text-[#0f766e]">＋ 添加亮点</button></div>}{section === "projects" && <label className="mt-2 block"><span className="mb-1 block text-[11px] text-slate-500">技术栈（用逗号分隔）</span><input value={(entry.tech_stack ?? []).join(", ")} onChange={(e) => patchLocal([section, index, "tech_stack"], e.target.value.split(",").map((x: string) => x.trim()).filter(Boolean))} className="h-8 w-full rounded-md border border-slate-200 px-2 text-xs"/></label>}</div>)}</div>}</section>; };
+  return <main className="flex h-[calc(100vh-96px)] min-h-0 flex-col gap-3 overflow-hidden px-4 py-3 xl:px-5"><header className="flex shrink-0 flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2"><Link href="/resumes" className="mr-1 text-xs text-slate-500 hover:text-slate-800">简历列表</Link><input aria-label="简历标题" value={title} onChange={(e) => setTitle(e.target.value)} className="h-9 min-w-[150px] flex-1 rounded-lg border border-transparent px-2 text-sm font-semibold outline-none hover:border-slate-200 focus:border-emerald-500"/><span className="min-w-[86px] text-xs text-slate-500"><Check className="mr-1 inline text-emerald-600" size={13}/>{saveState}</span><div className="w-40"><AppSelect size="sm" value={template} options={RESUME_TEMPLATES.map((item) => ({ value: item.id, label: item.name }))} onChange={setTemplate} ariaLabel="选择简历模板"/></div><label className="flex items-center gap-1.5 whitespace-nowrap px-1 text-xs text-slate-600"><input type="checkbox" checked={style.smart_one_page} onChange={(e) => setStyle({ ...style, smart_one_page: e.target.checked })} className="accent-[#0f766e]"/>智能一页</label><Button size="sm" variant="secondary" onClick={() => void openHistory()}><History size={14}/>版本历史</Button><Button size="sm" variant="brand" onClick={() => void exportPdf()} disabled={busy === "pdf"}><Download size={14}/>{busy === "pdf" ? "正在导出" : "导出 PDF"}</Button></header>
+    {error && <StatusAlert className="shrink-0 py-1.5">{error}</StatusAlert>}
+    <div className="grid min-h-0 flex-1 grid-cols-1 gap-3.5 overflow-hidden xl:grid-cols-[minmax(300px,0.95fr)_minmax(440px,1.2fr)_minmax(300px,0.9fr)]"><section className="min-h-0 overflow-y-auto rounded-xl border border-slate-200 bg-[#f8faf9] p-3"><div className="mb-3 px-1"><h2 className="text-sm font-semibold">基本信息</h2><p className="mt-0.5 text-xs text-slate-500">保持联系方式准确，突出目标方向。</p></div><div className="mb-3 grid grid-cols-2 gap-2">{([["name", "姓名"], ["headline", "求职方向"], ["phone", "电话"], ["email", "邮箱"], ["city", "所在城市"]] as const).map(([key, label]) => <label key={key} className={key === "headline" ? "col-span-2" : ""}><span className="mb-1 block text-[11px] text-slate-500">{label}</span><input value={content.basics?.[key] ?? ""} onChange={(e) => patchLocal(["basics", key], e.target.value)} className="h-8 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs outline-none focus:border-emerald-600"/></label>)}</div><div className="space-y-2">{(content.section_order ?? Object.keys(SECTION_NAMES)).map((section: string) => listEditor(section))}</div></section>
+      <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-100"><div ref={previewRef} className="min-h-0 flex-1 overflow-auto p-3"><div className="mx-auto" style={{ width: 794 * scale, height: 1122 * scale }}><div style={{ transform: `scale(${scale})`, transformOrigin: "top left" }}><ResumePaper content={content} styleConfig={style} templateId={template} onSelectBullet={(path) => { setActiveBullet(path); setTab("ai"); }} selectedBulletPath={activeBullet}/></div></div></div><footer className="flex shrink-0 items-center justify-center gap-2 border-t border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-500"><span>{style.font_family === "noto-serif" ? "宋体风格" : "无衬线"}</span><span>·</span><span>{style.font_size_pt} pt</span><span>·</span><span>行距 {style.line_height}</span><span>·</span><span>210 × 297 mm</span></footer></section>
+      <aside className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white"><div className="grid shrink-0 grid-cols-3 border-b border-slate-100 p-1">{[["ai", "AI 诊断改写"], ["jd", "按 JD 定制"], ["import", "导入覆盖"]].map(([value, label]) => <button key={value} onClick={() => setTab(value)} className={`rounded-lg px-1 py-2 text-xs ${tab === value ? "bg-[#edf5f1] font-semibold text-[#0f5b52]" : "text-slate-500 hover:bg-slate-50"}`}>{label}</button>)}</div><div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3">{tab === "ai" && <><div className="rounded-xl bg-[#f3f8f5] p-3"><div className="flex items-center gap-2 text-sm font-semibold text-[#0f3d3e]"><Sparkles size={15}/>让经历更清楚有力</div><p className="mt-1 text-xs leading-5 text-slate-500">诊断会保留事实边界，只给出可核对的修改建议。</p><Button className="mt-3 w-full" size="sm" variant="brand" disabled={busy === "review"} onClick={() => void review()}>{busy === "review" ? "正在分析…" : "开始简历诊断"}</Button></div>{suggestions.length ? suggestions.map((item: AnyRecord) => <article key={item.id} className="rounded-xl border border-slate-200 p-3"><div className="mb-2 flex justify-between gap-2"><span className="rounded-full bg-amber-50 px-2 py-1 text-[11px] text-amber-800">{item.suggestion_type === "metric_missing" ? "待补充事实" : "表达建议"}</span><button onClick={() => setActiveBullet(item.section_path)} className="text-[11px] text-[#0f766e]">定位内容</button></div><p className="text-[11px] text-slate-500">原有表述</p><blockquote className="mt-1 border-l-2 border-slate-200 pl-2 text-xs leading-5 text-slate-600">{item.original_text}</blockquote><p className="mt-3 text-[11px] text-slate-500">建议表达</p><p className="mt-1 rounded-lg bg-emerald-50/70 p-2 text-xs leading-5 text-slate-800">{item.suggested_text}</p><p className="mt-2 text-[11px] leading-5 text-slate-500">{item.reason}</p><div className="mt-3 flex justify-end gap-2"><Button size="sm" variant="secondary" disabled={busy === item.id} onClick={() => void decide(item.id, "reject")}>忽略</Button><Button size="sm" variant="brand" disabled={busy === item.id} onClick={() => void decide(item.id, "accept")}>采纳</Button></div></article>) : <p className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs leading-5 text-slate-500">点击预览中的任一经历要点，可将它设为改写目标。</p>}</>}
+        {tab === "jd" && <><div className="rounded-xl bg-[#f3f8f5] p-3"><h3 className="text-sm font-semibold text-[#0f3d3e]">岗位要求对照</h3><p className="mt-1 text-xs leading-5 text-slate-500">{resume.target_job ? `当前目标：${resume.target_job.company} · ${resume.target_job.title}` : "粘贴岗位描述，区分已有证据与真实差距。"}</p>{!resume.target_job && <textarea value={jdText} onChange={(e) => setJdText(e.target.value)} rows={5} placeholder="粘贴完整岗位描述（至少 30 字）" className="mt-3 w-full resize-y rounded-lg border border-slate-200 bg-white p-2.5 text-xs leading-5 outline-none focus:border-emerald-600"/>}<Button className="mt-3 w-full" size="sm" variant="brand" disabled={busy === "jd" || (!resume.target_job && jdText.length < 30)} onClick={() => void matchJd()}>{busy === "jd" ? "正在对照…" : "开始对照岗位"}</Button></div>{jdResult && <><p className="text-xs leading-5 text-slate-600">{jdResult.summary_note}</p><JdGroup title="已有证据" items={jdResult.matched} render={(item) => <p className="text-xs leading-5 text-slate-600">{item.jd_requirement}<br/><span className="text-emerald-800">简历依据：{item.resume_evidence}</span></p>}/><JdGroup title="需要核实" items={jdResult.needs_clarification} render={(item) => <div><p className="text-xs font-medium text-slate-700">{item.jd_requirement}</p><p className="mt-1 text-xs leading-5 text-slate-500">当前表述：{item.current_resume_text}</p><p className="mt-1 text-xs leading-5 text-emerald-800">建议：{item.suggested_rewrite}</p></div>}/><JdGroup title="真实能力差距" items={jdResult.real_gaps} render={(item) => <div className="flex items-start justify-between gap-2"><p className="text-xs leading-5 text-slate-700">{item.jd_requirement}<span className="mt-1 block text-slate-500">{item.advice}</span></p><Button size="sm" variant="secondary" onClick={() => void prepareGap(item)}>加入准备</Button></div>}/></>}</>}
+        {tab === "import" && <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-5 text-center"><FileUp className="mx-auto text-[#0f766e]" size={22}/><h3 className="mt-2 text-sm font-semibold">用文件覆盖简历内容</h3><p className="mt-1 text-xs leading-5 text-slate-500">导入后会解析为一份新的简历，当前版本会保留。</p><label className="mt-4 inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"><FileUp size={14}/>{busy === "import" ? "正在解析" : "选择文件"}<input type="file" accept=".pdf,.doc,.docx,.md,.txt" className="sr-only" onChange={(e) => { void importOverwrite(e.target.files?.[0]); e.currentTarget.value = ""; }}/></label></div>}
+        <section className="rounded-xl border border-slate-200 p-3"><h3 className="text-sm font-semibold">字体与版式</h3><div className="mt-3 grid grid-cols-2 gap-3"><label><span className="mb-1 block text-[11px] text-slate-500">字号 · pt</span><input type="number" min="8.8" max="14" step="0.2" value={style.font_size_pt} onChange={(e) => setStyle({ ...style, font_size_pt: Number(e.target.value) })} className="h-8 w-full rounded-lg border border-slate-200 px-2 text-xs"/></label><label><span className="mb-1 block text-[11px] text-slate-500">行距</span><input type="number" min="1.15" max="1.8" step="0.05" value={style.line_height} onChange={(e) => setStyle({ ...style, line_height: Number(e.target.value) })} className="h-8 w-full rounded-lg border border-slate-200 px-2 text-xs"/></label><label><span className="mb-1 block text-[11px] text-slate-500">页边距 · mm</span><input type="number" min="8" max="24" value={style.page_margin_mm} onChange={(e) => setStyle({ ...style, page_margin_mm: Number(e.target.value) })} className="h-8 w-full rounded-lg border border-slate-200 px-2 text-xs"/></label><label><span className="mb-1 block text-[11px] text-slate-500">强调色</span><input type="color" value={style.accent_color} onChange={(e) => setStyle({ ...style, accent_color: e.target.value })} className="h-8 w-full rounded-lg border border-slate-200 p-1"/></label><div className="col-span-2"><span className="mb-1 block text-[11px] text-slate-500">字体风格</span><AppSelect size="sm" value={style.font_family} options={[{ value: "noto-sans", label: "清爽无衬线" }, { value: "noto-serif", label: "沉静衬线" }, { value: "inter", label: "Inter 西文字体" }]} onChange={(value) => setStyle({ ...style, font_family: value })}/></div></div></section>
+        <section className="rounded-xl border border-slate-200 p-3"><div className="flex items-center justify-between"><div><h3 className="text-sm font-semibold">自我介绍与求职信</h3><p className="mt-0.5 text-[11px] text-slate-500">根据简历经历整理表达草稿。</p></div><Button size="sm" variant="secondary" disabled={busy === "pitch"} onClick={() => void makePitch()}>{busy === "pitch" ? "生成中" : "一键生成"}</Button></div>{pitch && <div className="mt-3 space-y-3 text-xs leading-5 text-slate-600">{[["30 秒自我介绍", pitch.elevator_pitch_30s], ["2 分钟自我介绍", pitch.interview_intro_2m], ["求职信", pitch.cover_letter]].map(([label, text]) => <div key={label as string}><strong className="text-slate-800">{label}</strong><p className="mt-1 whitespace-pre-wrap">{text}</p></div>)}</div>}</section></div></aside>
+    </div>
+    <Modal open={historyOpen} onClose={() => setHistoryOpen(false)} title="版本历史" subtitle="每次保存都会留下一份可恢复的版本。">{revisions.length ? <div className="space-y-2">{revisions.map((revision) => <article key={revision.id} className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-3"><div><p className="text-sm font-semibold text-slate-800">版本 v{revision.version}</p><p className="mt-1 text-xs text-slate-500">{revision.change_summary} · {new Date(revision.created_at).toLocaleString("zh-CN")}</p></div><Button size="sm" variant="secondary" disabled={busy === revision.id} onClick={() => void restore(revision.id)}>恢复此版本</Button></article>)}</div> : <p className="py-8 text-center text-sm text-slate-500">暂无历史版本</p>}</Modal>
+  </main>;
 }
+
+function move(order: string[], key: string, delta: number) { const next = [...order]; const index = next.indexOf(key); const target = Math.min(next.length - 1, Math.max(0, index + delta)); if (index >= 0 && target !== index) [next[index], next[target]] = [next[target], next[index]]; return next; }
+function JdGroup({ title, items, render }: { title: string; items?: AnyRecord[]; render: (item: AnyRecord) => React.ReactNode }) { return <section><h3 className="mb-2 text-xs font-semibold text-slate-700">{title} <span className="font-normal text-slate-400">{items?.length ?? 0}</span></h3>{items?.length ? <div className="space-y-2">{items.map((item, index) => <article key={`${title}-${index}`} className="rounded-lg border border-slate-200 p-2.5">{render(item)}</article>)}</div> : <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-400">暂无项目</p>}</section>; }

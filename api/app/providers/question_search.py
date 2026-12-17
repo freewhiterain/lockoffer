@@ -23,6 +23,7 @@ _START = re.compile(r"^(?:[0-9]{1,3}\s*(?:[、)）]|[.．:：](?!\d))|[①-⑳]|
 _META = re.compile(
     r"面试题|面试(官)?(会问|考|的?建议|什么|技巧)|你们面试|这些.*刷过吗|有没有人|求职成长"
 )
+_QUESTION_PREFIX = re.compile(r'^(?:.{0,50}面试(?:题|[^:：]{1,16}的题)|问题)[:：]\s*[“「"]?')
 
 
 class SearchUnavailable(Exception):
@@ -85,7 +86,7 @@ def question_lines(text: str) -> list[str]:
     """Keep complete questions only, without inventing missing words in a truncated snippet."""
     lines = []
     for segment in re.split(r"(?<=[?？])|[\n。；;·…！]|\.\.\.", text):
-        segment = re.sub(r"^.{0,50}面试题[:：]\s*", "", segment.strip())
+        segment = _QUESTION_PREFIX.sub("", segment.strip())
         line = _START.sub("", segment)
         if (
             line.endswith(("?", "？"))

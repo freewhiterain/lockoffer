@@ -89,6 +89,16 @@ def test_strip_social_titles_without_changing_numbers_or_accepting_advice_reques
     ]
 
 
+def test_quoted_interview_prompt_drops_the_editorial_prefix_and_trailing_quote():
+    row = {
+        "title": "游戏策划面经",
+        "content": "游戏策划面试中几乎必考的题：“你觉得一款游戏为什么好玩？”",
+        "url": "https://example.org/games",
+    }
+    [question] = extract_questions([row], keyword="游戏策划")
+    assert question.question_text == "你觉得一款游戏为什么好玩？"
+
+
 def test_technical_numbers_survive_and_do_not_collide_with_other_voltages():
     rows = [
         {

@@ -88,7 +88,8 @@ def parse_resume_document(filename: str, content: bytes) -> str:
         text = content.decode("utf-8-sig")
     except UnicodeDecodeError as error:
         raise ResumeDocumentError("文本文件必须使用 UTF-8 编码") from error
-    text = _normalize_text(text)
-    if not text:
+    # Keep line numbers stable for structured text imports, including blank lines.
+    text = text.replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n")
+    if not text.strip():
         raise ResumeDocumentError("没有从文件中提取到可用文字")
     return text

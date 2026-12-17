@@ -9,6 +9,7 @@ from app.api.v1.resume_ai import get_resume_ai_llm
 from app.main import app
 from app.models import MemorySource, Resume, ResumeAiSuggestion
 from app.schemas.resume import ResumeContent
+from app.services.resume_ai.extractor import extract_resume_content, structure_resume_text
 from app.services.resume_ai.guards import build_resume_review_messages
 from app.services.resume_ai.parser import ResumeDocumentError, parse_resume_document
 from app.services.resume_ai.review import generate_resume_review
@@ -119,6 +120,101 @@ async def test_import_empty_scanned_pdf_returns_422(client) -> None:
 
     assert response.status_code == 422
     assert response.json()["code"] == 42201
+
+
+_MULTIPLE_ENTRIES = """# 林澈
+所在城市：杭州
+
+
+## 实习经历
+### 星屿科技 | 后端工程师 | 2024.01 - 2024.06
+- 订单服务优化 35%
+### 栖云科技 | 开发工程师 | 2024.07 - 2024.12
+- 新建数据管道处理 120 万条数据
+## 项目经历
+### 风铃搜索
+- 实现文档查询
+### 海湾看板
+- 负责日程统计"""
+
+
+@pytest.mark.asyncio
+async def test_import_groups_markdown_by_heading_and_original_line(client) -> None:
+    headers = await _resume_auth_headers(client)
+    response = await client.post(
+        "/api/v1/resumes/import",
+        headers=headers,
+        files={"file": ("cv.md", _MULTIPLE_ENTRIES.encode(), "text/markdown")},
+    )
+    assert response.status_code == 201
+    resume_id = response.json()["data"]["id"]
+    saved = await client.get(f"/api/v1/resumes/{resume_id}", headers=headers)
+    content = ResumeContent.model_validate(saved.json()["data"]["content_json"])
+    assert content.basics.city == "杭州"
+    first, second = content.internships
+    assert first.company == "星屿科技" and first.role == "后端工程师"
+    assert first.id.endswith("-L6")
+    assert [b.text for b in first.bullets] == ["订单服务优化 35%"]
+    assert second.company == "栖云科技" and second.end_date == "2024.12"
+    assert [b.text for b in second.bullets] == ["新建数据管道处理 120 万条数据"]
+    assert [p.name for p in content.projects] == ["风铃搜索", "海湾看板"]
+    assert [b.text for b in content.projects[0].bullets] == ["实现文档查询"]
+    assert [b.text for b in content.projects[1].bullets] == ["负责日程统计"]
+    assert content.projects[1].bullets[0].id.endswith("-L14")
+
+
+def test_repeated_sections_and_pipe_rows_keep_bullets_in_their_own_records() -> None:
+    content = structure_resume_text(
+        "姓名：林澈 ｜ 现居地: 宁波\n教育背景\n甲大学 | 本科\n乙大学 | 硕士\n"
+        "工作经历\n甲公司 | 研发\n- 整理项目经历 | 资料\n乙公司｜测试｜2025年10月-至今\n"
+        "工作经历\n丙公司\n- 编写用例\n项目经历\n- 未注明名称的项目成果"
+    )
+    assert content.basics.name == "林澈" and content.basics.city == "宁波"
+    assert [item.school for item in content.education] == ["甲大学", "乙大学"]
+    a, b, c = content.internships
+    assert a.bullets[0].text == "整理项目经历 | 资料"
+    assert (b.start_date, b.end_date) == ("2025年10月", "至今")
+    assert c.bullets[0].text == "编写用例"
+    assert "待确认" in content.projects[0].name
+    assert content.projects[0].bullets[0].text == "未注明名称的项目成果"
+
+
+@pytest.mark.asyncio
+async def test_markdown_entry_boundaries_survive_provider_merged_output() -> None:
+    provider = _FixedReviewProvider(
+        {
+            "projects": [
+                {
+                    "id": "p1",
+                    "name": "风铃搜索",
+                    "tech_stack": ["Redis"],
+                    "bullets": [
+                        {"id": "b1", "text": "实现文档查询"},
+                        {"id": "b2", "text": "负责日程统计"},
+                    ],
+                }
+            ]
+        }
+    )
+    content = await extract_resume_content(_MULTIPLE_ENTRIES, provider=provider)
+    assert content.basics.city == "杭州"
+    assert len(content.internships) == 2
+    assert [p.name for p in content.projects] == ["风铃搜索", "海湾看板"]
+    assert [b.text for b in content.projects[0].bullets] == ["实现文档查询"]
+    assert content.projects[0].tech_stack == []
+
+
+@pytest.mark.asyncio
+async def test_import_too_many_entries_reports_input_error(client) -> None:
+    headers = await _resume_auth_headers(client)
+    text = "## 项目经历\n" + "\n".join(f"### 项目{i}" for i in range(31))
+    response = await client.post(
+        "/api/v1/resumes/import",
+        headers=headers,
+        files={"file": ("cv.md", text.encode(), "text/markdown")},
+    )
+    assert response.status_code == 422
+    assert "超出限制" in response.json()["message"]
 
 
 def _review_content(line: str = "负责优化接口性能") -> ResumeContent:

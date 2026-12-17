@@ -86,6 +86,8 @@ async def import_resume(
         raise APIError(error.status_code, error.code, str(error)) from error
     try:
         content = await extract_resume_content(extracted_text)
+    except ResumeDocumentError as error:
+        raise APIError(error.status_code, error.code, str(error)) from error
     except Exception as error:
         raise APIError(502, 50201, "简历结构化暂时失败，请稍后重试") from error
 

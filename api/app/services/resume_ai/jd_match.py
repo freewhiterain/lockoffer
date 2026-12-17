@@ -84,25 +84,25 @@ class ValidatedJdMatch:
     clarification_items: list[tuple[JdClarificationItem, str, str]]
 
 
-def topic_key_for_requirement(requirement: str) -> str:
+def topic_key_for_requirement(requirement: str) -> str | None:
     normalized = requirement.casefold()
     for topic_key, aliases in TOPIC_ALIASES.items():
         if any(alias.casefold() in normalized for alias in aliases):
             return topic_key
-    return "beh.project_ownership"
+    return None
 
 
 def _split_requirements(raw_text: str) -> list[str]:
     values: list[str] = []
     for line in raw_text.splitlines():
         clean = re.sub(r"^\s*(?:[-*•]|\d+[.)、])\s*", "", line).strip()
-        if not clean or clean.startswith(("#", "岗位职责", "职位描述", "任职要求")):
+        clean = re.sub(r"^(?:#{1,6}\s*)?(?:岗位职责|职位描述|任职要求)\s*[:：]?\s*", "", clean)
+        if not clean or clean.startswith("#"):
             continue
-        values.extend(
-            part.strip()
-            for part in re.split(r"[；;。\n]", clean)
-            if len(part.strip()) >= 6
-        )
+        for part in re.split(r"[；;。]", clean):
+            part = part.strip()
+            if part:
+                values.extend(part[start : start + 600] for start in range(0, len(part), 600))
     return list(dict.fromkeys(values))[:40]
 
 
@@ -113,7 +113,9 @@ def _mock_match(content: ResumeContent, raw_jd_text: str) -> JdMatchOutput:
     gaps: list[JdRealGapItem] = []
     for requirement in _split_requirements(raw_jd_text):
         topic_key = topic_key_for_requirement(requirement)
-        aliases = TOPIC_ALIASES.get(topic_key, ())
+        if topic_key is None:
+            continue
+        aliases = TOPIC_ALIASES[topic_key]
         relevant = [
             (path, text)
             for path, text in resume_sources.items()
@@ -137,7 +139,7 @@ def _mock_match(content: ResumeContent, raw_jd_text: str) -> JdMatchOutput:
                 )
             )
     return JdMatchOutput(
-        summary_note="演示模式按简历原句与岗位要求做确定性对照。",
+        summary_note="演示模式仅对照能识别的岗位关键词，未识别的要求请手动核对。",
         matched=matched,
         needs_clarification=clarification,
         real_gaps=gaps,

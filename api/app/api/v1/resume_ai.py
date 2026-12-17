@@ -28,7 +28,7 @@ from app.models import (
     Resume,
     ResumeAiSuggestion,
 )
-from app.providers.llm import LLMProvider, ProfiledLLMProvider, resolve_user_llm
+from app.providers.llm import LLMProvider, MockLLMProvider, ProfiledLLMProvider, resolve_user_llm
 from app.schemas.resume import ResumeContent, ResumeStyleConfig
 from app.schemas.resume_ai import (
     CreateTailoredCopyBody,
@@ -61,6 +61,10 @@ router = APIRouter()
 def get_resume_ai_llm(user: CurrentUser) -> LLMProvider:
     settings = get_settings()
     resolved = resolve_user_llm(user, settings)
+    # Only custom profiles need model-name translation. Local services check
+    # the concrete provider to select their deterministic offline behavior.
+    if resolved.profile_id == "default":
+        return resolved.provider
     return ProfiledLLMProvider(resolved, settings)
 
 
@@ -186,9 +190,10 @@ async def review_resume(
         section_path = normalize_bullet_path(body.section_path) if body.section_path else None
         if body.mode == "rewrite_bullet" and section_path:
             get_bullet_text(content.model_dump(mode="python"), section_path)
-        source_texts = await _reference_source_texts(
-            db, user_id=user.id, document_ids=body.ref_doc_ids
-        )
+    except ValueError as error:
+        raise APIError(400, 40001, str(error)) from error
+    source_texts = await _reference_source_texts(db, user_id=user.id, document_ids=body.ref_doc_ids)
+    try:
         output, validated = await generate_resume_review(
             content,
             mode=body.mode,
@@ -198,10 +203,6 @@ async def review_resume(
             source_texts=source_texts,
             provider=llm,
         )
-    except APIError:
-        raise
-    except ValueError as error:
-        raise APIError(400, 40001, str(error)) from error
     except Exception as error:
         raise APIError(502, 50201, "AI 简历诊断暂时不可用，请稍后重试") from error
 
@@ -389,9 +390,9 @@ async def add_jd_gap_to_preparation(
         if body.jd_requirement.casefold() not in raw_jd_text.casefold():
             raise APIError(400, 40001, "岗位要求与目标 JD 不匹配")
     reference_id = job.id if job else resume.id
-    digest = sha256(
-        f"{reference_id}:{body.topic_key}:{body.jd_requirement}".encode()
-    ).hexdigest()[:16]
+    digest = sha256(f"{reference_id}:{body.topic_key}:{body.jd_requirement}".encode()).hexdigest()[
+        :16
+    ]
     source_key = f"jd_target:{user.id}:{body.topic_key[:45]}:{digest}"
     source = await db.scalar(select(MemorySource).where(MemorySource.source_key == source_key))
     created = source is None
@@ -516,7 +517,7 @@ async def generate_resume_pitch(
 
     settings = get_settings()
     name = content.basics.name or user.name or "候选人"
-    if settings.llm_provider == "mock":
+    if isinstance(llm, MockLLMProvider):
         top_proj = (
             content.projects[0].name
             if content.projects

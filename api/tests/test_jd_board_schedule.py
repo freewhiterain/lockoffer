@@ -419,6 +419,21 @@ async def test_schedule_conflict_detection_boundaries(client, db_session) -> Non
     assert adjacent.status_code == 201
     assert cancelled.status_code == 201
     assert after_cancelled.status_code == 201
+    overlapping = await client.post(
+        "/api/v1/schedules",
+        json=_schedule_payload(start + timedelta(minutes=30), end + timedelta(minutes=30)),
+        headers=headers,
+    )
+    assert overlapping.status_code == 409
+    details = overlapping.json()["data"]
+    assert details["conflicting_event"] == details["conflicting_events"][0]
+    assert [item["id"] for item in details["conflicting_events"]] == [
+        base.json()["data"]["id"], adjacent.json()["data"]["id"],
+    ]
+    assert details["next_available"] == {
+        "start_at": cancelled_end.isoformat(),
+        "end_at": (cancelled_end + timedelta(hours=1)).isoformat(),
+    }
 
 
 @pytest.mark.asyncio
@@ -492,6 +507,10 @@ async def test_schedule_update_excludes_self_and_checks_owner(client, db_session
     assert self_patch.status_code == 200
     assert conflict_patch.status_code == 409
     assert conflict_patch.json()["code"] == 40901
+    assert len(conflict_patch.json()["data"]["conflicting_events"]) == 1
+    slot = conflict_patch.json()["data"]["next_available"]
+    assert datetime.fromisoformat(slot["start_at"]) == second_start + timedelta(hours=1)
+    assert datetime.fromisoformat(slot["end_at"]) == second_start + timedelta(minutes=90)
     assert owner_detail.json()["data"][0]["company"] == "面试科技"
     assert owner_detail.json()["data"][0]["has_sprint_pack"] is False
     assert other_detail.json()["data"] == []

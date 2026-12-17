@@ -73,79 +73,90 @@ async def _lock_user_schedule_window(db, user_id: UUID) -> None:
     )
 
 
-async def _find_conflict(
+async def _ensure_available(
     db,
     *,
     user_id: UUID,
     start_at: datetime,
     end_at: datetime,
     exclude_id: UUID | None = None,
-) -> InterviewSchedule | None:
-    statement = select(InterviewSchedule).where(
-        InterviewSchedule.user_id == user_id,
-        InterviewSchedule.status == "upcoming",
-        InterviewSchedule.start_at < end_at,
-        InterviewSchedule.end_at > start_at,
+) -> None:
+    event = InterviewSchedule
+    statement = select(event.id, event.title, event.start_at, event.end_at).where(
+        event.user_id == user_id,
+        event.status == "upcoming",
+        event.end_at > start_at,
     )
     if exclude_id is not None:
-        statement = statement.where(InterviewSchedule.id != exclude_id)
-    return await db.scalar(statement.order_by(InterviewSchedule.start_at).limit(1))
+        statement = statement.where(event.id != exclude_id)
+
+    # Scan half-open intervals in order. Later events can block a suggested slot
+    # without conflicting with the original one.
+    duration = end_at - start_at
+    candidate = start_at
+    conflicts = []
+    rows = await db.stream(statement.order_by(event.start_at, event.id))
+    try:
+        async for row in rows:
+            if row.start_at >= candidate + duration:
+                break
+            if row.start_at < end_at:
+                conflicts.append(
+                    {
+                        "id": str(row.id),
+                        "title": row.title,
+                        "start_at": row.start_at.isoformat(),
+                        "end_at": row.end_at.isoformat(),
+                    }
+                )
+            candidate = max(candidate, row.end_at)
+    finally:
+        await rows.close()
+    if conflicts:
+        raise APIError(
+            409,
+            40901,
+            "面试日程时间冲突",
+            data={
+                "conflicting_event": conflicts[0],
+                "conflicting_events": conflicts,
+                "next_available": {
+                    "start_at": candidate.isoformat(),
+                    "end_at": (candidate + duration).isoformat(),
+                },
+            },
+        )
 
 
-def _raise_conflict(schedule: InterviewSchedule) -> None:
-    raise APIError(
-        409,
-        40901,
-        "面试日程时间冲突",
-        data={
-            "conflicting_event": {
-                "id": str(schedule.id),
-                "title": schedule.title,
-                "start_at": schedule.start_at.isoformat(),
-                "end_at": schedule.end_at.isoformat(),
-            }
-        },
+def _schedule_query(user_id: UUID):
+    has_pack = (
+        select(SprintPack.id)
+        .where(
+            SprintPack.user_id == user_id,
+            SprintPack.application_id == InterviewSchedule.application_id,
+        )
+        .exists()
+    )
+    return (
+        select(InterviewSchedule, Application, JobDescription, has_pack)
+        .outerjoin(
+            Application,
+            and_(
+                Application.id == InterviewSchedule.application_id, Application.user_id == user_id
+            ),
+        )
+        .outerjoin(
+            JobDescription,
+            and_(JobDescription.id == Application.job_id, JobDescription.user_id == user_id),
+        )
+        .where(InterviewSchedule.user_id == user_id)
     )
 
 
 async def _schedule_with_relations(db, schedule: InterviewSchedule) -> dict[str, Any]:
-    row = (
-        await db.execute(
-            select(Application, JobDescription)
-            .select_from(InterviewSchedule)
-            .outerjoin(
-                Application,
-                and_(
-                    Application.id == schedule.application_id,
-                    Application.user_id == schedule.user_id,
-                ),
-            )
-            .outerjoin(
-                JobDescription,
-                and_(
-                    JobDescription.id == Application.job_id,
-                    JobDescription.user_id == schedule.user_id,
-                ),
-            )
-            .where(
-                InterviewSchedule.id == schedule.id, InterviewSchedule.user_id == schedule.user_id
-            )
-        )
-    ).first()
-    application, job = row if row is not None else (None, None)
-    has_sprint_pack = False
-    if application is not None:
-        has_sprint_pack = bool(
-            await db.scalar(
-                select(SprintPack.id)
-                .where(
-                    SprintPack.user_id == schedule.user_id,
-                    SprintPack.application_id == application.id,
-                )
-                .limit(1)
-            )
-        )
-    return _schedule_data(schedule, application, job, has_sprint_pack=has_sprint_pack)
+    query = _schedule_query(schedule.user_id).where(InterviewSchedule.id == schedule.id)
+    event, application, job, has_pack = (await db.execute(query)).one()
+    return _schedule_data(event, application, job, has_sprint_pack=has_pack)
 
 
 @router.get("")
@@ -164,22 +175,17 @@ async def list_schedules(
         or from_ >= to
     ):
         raise APIError(400, 40001, "日程查询范围必须是有效的带时区时间区间")
-    rows = list(
-        (
-            await db.scalars(
-                select(InterviewSchedule)
-                .where(
-                    InterviewSchedule.user_id == user.id,
-                    InterviewSchedule.start_at < to,
-                    InterviewSchedule.end_at > from_,
-                )
-                .order_by(InterviewSchedule.start_at)
-            )
-        ).all()
+    query = (
+        _schedule_query(user.id)
+        .where(InterviewSchedule.start_at < to, InterviewSchedule.end_at > from_)
+        .order_by(InterviewSchedule.start_at, InterviewSchedule.id)
     )
     return _success(
         request,
-        [await _schedule_with_relations(db, schedule) for schedule in rows],
+        [
+            _schedule_data(event, application, job, has_sprint_pack=has_pack)
+            for event, application, job, has_pack in await db.execute(query)
+        ],
     )
 
 
@@ -193,14 +199,12 @@ async def create_schedule(
     await _check_application(db, user_id=user.id, application_id=body.application_id)
     await _lock_user_schedule_window(db, user.id)
     if body.status == "upcoming" and not body.force_overlap:
-        conflict = await _find_conflict(
+        await _ensure_available(
             db,
             user_id=user.id,
             start_at=body.start_at,
             end_at=body.end_at,
         )
-        if conflict is not None:
-            _raise_conflict(conflict)
     schedule = InterviewSchedule(
         user_id=user.id,
         application_id=body.application_id,
@@ -238,15 +242,13 @@ async def patch_schedule(
     if next_end <= next_start:
         raise APIError(400, 40001, "日程结束时间必须晚于开始时间")
     if next_status == "upcoming" and not body.force_overlap:
-        conflict = await _find_conflict(
+        await _ensure_available(
             db,
             user_id=user.id,
             start_at=next_start,
             end_at=next_end,
             exclude_id=schedule.id,
         )
-        if conflict is not None:
-            _raise_conflict(conflict)
     for field in body.model_fields_set - {"force_overlap"}:
         setattr(schedule, field, getattr(body, field))
     await db.commit()

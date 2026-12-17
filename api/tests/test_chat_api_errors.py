@@ -9,7 +9,7 @@ import pytest
 from app.api.v1.chat import get_chat_embedding, get_chat_llm
 from app.main import app
 from app.models import ChatMessage
-from app.providers.llm import MockLLMProvider
+from app.providers.llm import MockLLMProvider, OpenAICompatibleProvider
 
 
 @pytest.fixture
@@ -84,6 +84,50 @@ async def test_stream_failure_never_completes_or_saves_a_partial_reply(
     if fault == "midway":
         assert events[0] == ("delta", {"content": "只有前半段"})
     assert await _history(client, thread) == [("user", "介绍索引")]
+
+
+@pytest.mark.parametrize(
+    ("ending", "complete"),
+    [
+        ("", False),
+        ('data: {"error":{"message":"internal detail"}}\n\ndata: [DONE]', False),
+        ('data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]', False),
+        ('data: {"choices":[{"finish_reason":"content_filter"}]}', False),
+        ('data: {"choices":[{"delta":{"content":123}}]}\n\ndata: [DONE]', False),
+        ('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}', True),
+        ('data: {"choices":[],"usage":{"total_tokens":42}}\n\ndata: [DONE]', True),
+    ],
+    ids=["eof", "upstream-error", "length", "filtered", "invalid-delta", "stop", "usage"],
+)
+async def test_only_complete_upstream_streams_are_saved(
+    client, thread, monkeypatch, ending, complete
+):
+    wire = (
+        ': keep-alive\n\ndata: {"choices":[{"delta":{"role":"assistant"}}]}\n\n'
+        'data: {"choices":[{"delta":{"content":"一段内容"}}]}\n\n'
+        f"{ending}\n\n"
+    )
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=wire))
+    async with httpx.AsyncClient(transport=transport) as upstream:
+        provider = OpenAICompatibleProvider(
+            base_url="https://example.test/v1",
+            api_key="",
+            default_model="test",
+            http_client=upstream,
+        )
+        monkeypatch.setitem(app.dependency_overrides, get_chat_llm, lambda: provider)
+        response = await client.post(thread, json={"content": "讲讲缓存"})
+
+    delta, terminal = _events(response)
+    assert delta == ("delta", {"content": "一段内容"})
+    assert "internal detail" not in response.text
+    history = [("user", "讲讲缓存")]
+    if complete:
+        assert terminal[0] == "done"
+        history.append(("assistant", "一段内容"))
+    else:
+        assert terminal[0] == "error" and terminal[1]["code"] == 50001
+    assert await _history(client, thread) == history
 
 
 async def test_committed_response_needs_no_post_commit_read(

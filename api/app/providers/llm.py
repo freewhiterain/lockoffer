@@ -6,7 +6,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, Protocol, TypeVar
+from typing import Any, Literal, Protocol, TypeVar
 from urllib.parse import urlparse
 
 import httpx
@@ -170,6 +170,43 @@ class MockLLMProvider(_StructuredOutputMixin):
             yield response[start : start + 8]
 
 
+class _StreamDelta(BaseModel):
+    content: str | None = None
+
+
+class _StreamChoice(BaseModel):
+    delta: _StreamDelta | None = None
+    # This client only requests text. A length cutoff or refusal is incomplete.
+    finish_reason: Literal["stop"] | None = None
+
+
+class _StreamChunk(BaseModel):
+    choices: list[_StreamChoice]
+    error: None = None
+
+
+async def _stream_text(lines: AsyncIterator[str]) -> AsyncIterator[str]:
+    stopped = False
+    async for line in lines:
+        if not line.startswith("data:"):
+            continue
+        data = line.removeprefix("data:").strip()
+        if data == "[DONE]":
+            return
+        chunk = _StreamChunk.model_validate_json(data)
+        if not chunk.choices:  # Usage-only frame
+            continue
+        choice = chunk.choices[0]
+        if choice.delta and choice.delta.content:
+            if stopped:
+                raise ValueError("Unexpected text after end of completion")
+            yield choice.delta.content
+        stopped |= choice.finish_reason == "stop"
+    # Some gateways close immediately after a final stop frame.
+    if not stopped:
+        raise ValueError("Incomplete chat completion stream")
+
+
 class OpenAICompatibleProvider(_StructuredOutputMixin):
     """Async chat-completions client for OpenAI-compatible provider endpoints."""
 
@@ -292,20 +329,8 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
                 json=payload,
             ) as response:
                 response.raise_for_status()
-                async for line in response.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    data = line.removeprefix("data:").strip()
-                    if data == "[DONE]":
-                        break
-                    event = json.loads(data)
-                    choices = event.get("choices") or []
-                    if not choices:
-                        continue
-                    delta = choices[0].get("delta") or {}
-                    content = delta.get("content")
-                    if isinstance(content, str) and content:
-                        yield content
+                async for text in _stream_text(response.aiter_lines()):
+                    yield text
 
 
 def create_llm_provider(

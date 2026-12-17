@@ -7,19 +7,13 @@ import httpx
 import pytest
 
 from app.api.v1.chat import get_chat_embedding, get_chat_llm
-from app.core.security import create_token
 from app.main import app
-from app.models import ChatMessage, User
+from app.models import ChatMessage
 from app.providers.llm import MockLLMProvider
 
 
 @pytest.fixture
-async def thread(client, db_session):
-    owner = User(name="小雨", email="messages@example.org", password_hash="unused")
-    db_session.add(owner)
-    await db_session.flush()
-    token = create_token(str(owner.id), token_type="access")
-    client.headers["Authorization"] = f"Bearer {token}"
+async def thread(client, api_user):
     response = await client.post("/api/v1/chat/threads", json={})
     assert response.status_code == 201
     return f"/api/v1/chat/threads/{response.json()['data']['thread']['id']}/messages"

@@ -9,9 +9,8 @@ from httpx import ReadTimeout
 
 from app.api.v1 import interviews
 from app.core.responses import APIError
-from app.core.security import create_token
 from app.main import app
-from app.models import InterviewTurn, User
+from app.models import InterviewTurn
 from app.providers.speech import TranscriptSegment
 
 ANSWER = (
@@ -22,19 +21,14 @@ FINISH = '{"type":"finish"}'
 
 
 @pytest.fixture
-async def practice(client, db_session):
-    user = User(email="voice@example.org", password_hash="unused", name="小林")
-    db_session.add(user)
-    await db_session.flush()
-    token = create_token(str(user.id), token_type="access")
-    client.headers["Authorization"] = f"Bearer {token}"
+async def practice(client, api_user):
     response = await client.post(
         "/api/v1/interviews/sessions", json={"mode": "voice", "total_questions": 2}
     )
     assert response.status_code == 201
     snapshot = response.json()["data"]
     path = "/api/v1/interviews/sessions/" + snapshot["session"]["id"]
-    return path, token, snapshot
+    return path, client.headers["Authorization"].removeprefix("Bearer "), snapshot
 
 
 async def _exchange(practice, *frames):

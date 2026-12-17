@@ -19,7 +19,7 @@ _UNSAFE = re.compile(
     re.I,
 )
 _INTERVIEW = re.compile(r"面试|面经|笔试|interview", re.I)
-_START = re.compile(r"^(?:[0-9]{1,3}\s*[、.．)）:：]|[①-⑳]|Q\d*[:：])\s*", re.I)
+_START = re.compile(r"^(?:[0-9]{1,3}\s*(?:[、)）]|[.．:：](?!\d))|[①-⑳]|Q\d*[:：])\s*", re.I)
 _META = re.compile(
     r"面试题|面试(官)?(会问|考|的?建议|什么|技巧)|你们面试|这些.*刷过吗|有没有人|求职成长"
 )
@@ -35,9 +35,16 @@ def role_keyword(label: str) -> str:
     return short if len(short) >= 2 else label
 
 
+def keyword_pattern(keyword: str) -> str:
+    """Shared Python/PostgreSQL literal match. Java开发 is valid, JavaScript is distinct."""
+    prefix = r"(^|[^a-zA-Z0-9])" if keyword[0].isascii() else ""
+    suffix = r"($|[^a-zA-Z0-9])" if keyword[-1].isascii() else ""
+    return prefix + r"\s+".join(re.escape(word) for word in keyword.split()) + suffix
+
+
 def fingerprint(text: str) -> str:
     normalized = unicodedata.normalize("NFKC", text).casefold()
-    return hashlib.sha256(re.sub(r"[\s?。,.，!！]+", "", normalized).encode()).hexdigest()
+    return hashlib.sha256(re.sub(r"[\s?。,!]+", "", normalized).encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -92,7 +99,7 @@ def question_lines(text: str) -> list[str]:
 
 def extract_questions(results: list, *, keyword: str) -> list[WebQuestion]:
     seen: dict[str, WebQuestion] = {}
-    term = keyword.casefold().replace(" ", "")
+    term = re.compile(keyword_pattern(keyword), re.I)
     for item in results[:50]:
         if not isinstance(item, dict):
             continue
@@ -109,7 +116,7 @@ def extract_questions(results: list, *, keyword: str) -> list[WebQuestion]:
             not title
             or _UNSAFE.search(title)
             or not _INTERVIEW.search(text)
-            or term not in text.replace(" ", "").casefold()
+            or not term.search(text)
         ):
             continue
         for line in question_lines(text)[:2]:

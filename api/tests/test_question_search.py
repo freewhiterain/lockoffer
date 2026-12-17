@@ -89,6 +89,34 @@ def test_strip_social_titles_without_changing_numbers_or_accepting_advice_reques
     ]
 
 
+def test_technical_numbers_survive_and_do_not_collide_with_other_voltages():
+    rows = [
+        {
+            "title": "电源面试题",
+            "url": "https://example.org/test",
+            "content": "3.3V电源如何进行负载测试？33V电源如何进行负载测试？",
+        }
+    ]
+    qs = extract_questions(rows, keyword="电源")
+    assert [q.question_text for q in qs] == [
+        "3.3V电源如何进行负载测试？",
+        "33V电源如何进行负载测试？",
+    ]
+
+
+@pytest.mark.parametrize(("term", "other"), [("Java", "JavaScript"), ("AI", "EXPLAIN")])
+def test_ascii_technology_names_have_word_boundaries(term, other):
+    row = {"url": "https://example.org/test", "content": "如何分析这个系统的延迟？"}
+    assert not extract_questions([{**row, "title": other + "面试题"}], keyword=term)
+    assert extract_questions([{**row, "title": "关于" + term + "面试题"}], keyword=term)
+
+
+def test_named_frameworks_are_valid_job_keywords_but_domains_remain_blocked():
+    assert QuestionDiscovery(role_title="Node.js 工程师").role_title == "Node.js 工程师"
+    with pytest.raises(ValidationError):
+        QuestionDiscovery(role_title="Node.js.example.org")
+
+
 async def test_search_uses_bounded_fixed_endpoint_and_never_opens_result_pages():
     calls = []
 

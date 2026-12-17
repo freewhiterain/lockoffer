@@ -159,6 +159,47 @@ async def test_generic_role_balances_topics_and_ignores_mentions_from_other_role
     }
 
 
+async def test_ascii_role_is_not_covered_by_a_longer_word_in_bank_or_library(
+    client, db_session, search_log
+):
+    auth = await account(client)
+    await upsert_question_bank_items(
+        db_session,
+        [
+            {"question_text": "JavaScript 箭头函数如何处理 this？", "topic_key": "js.event_loop"},
+        ],
+        embedding_provider=MockEmbeddingProvider(),
+    )
+    user_id = await db_session.scalar(select(User.id))
+    doc = LibraryDocument(
+        user_id=user_id,
+        folder="notes",
+        title="JavaScript 专题",
+        file_type="md",
+        file_url="test",
+        file_size_bytes=100,
+        parse_status="indexed",
+    )
+    db_session.add(doc)
+    await db_session.flush()
+    db_session.add(
+        LibraryChunk(
+            document_id=doc.id,
+            user_id=user_id,
+            chunk_index=0,
+            content="事件循环有几种队列？",
+            embedding=[0.0] * 1024,
+            tsv=func.to_tsvector("simple", "test"),
+        )
+    )
+    await db_session.commit()
+    for role in ("Java 工程师", "C++ 工程师", "Node.js 工程师"):
+        response = await client.post(DISCOVER, headers=auth, json={"role_title": role})
+        assert response.json()["data"]["items"] == []
+    response = await client.post(DISCOVER, headers=auth, json={"role_title": "javascript"})
+    assert len(response.json()["data"]["items"]) == 2
+
+
 async def test_only_owned_indexed_library_questions_count_as_coverage(
     client, db_session, search_log
 ):

@@ -12,6 +12,7 @@ from app.providers.question_search import (
     QuestionSearch,
     SearchUnavailable,
     fingerprint,
+    keyword_pattern,
     question_lines,
     role_keyword,
 )
@@ -41,6 +42,8 @@ _GENERAL_ROLES = ROLES | {
     "设计师",
     "行为面",
     "人力资源",
+    "hr",
+    "ai",
     "product manager",
     "front end",
     "back end",
@@ -52,13 +55,14 @@ async def _local_questions(
     db: AsyncSession, user_id: UUID, keyword: str, limit: int
 ) -> dict[str, DiscoveredItem]:
     bank = QuestionBankItem
+    pattern = keyword_pattern(keyword)
     category = match_role(keyword) if keyword.casefold() in _GENERAL_ROLES else None
     match = (
         bank.role_category == category
         if category
         else or_(
             *(
-                field.icontains(keyword, autoescape=True)
+                field.regexp_match(pattern, flags="i")
                 for field in (bank.question_text, bank.topic_label, bank.domain_group)
             )
         )
@@ -98,7 +102,7 @@ async def _local_questions(
             doc.parse_status.in_(("indexed", "completed")),
             or_(
                 *(
-                    field.icontains(keyword, autoescape=True)
+                    field.regexp_match(pattern, flags="i")
                     for field in (doc.title, chunk.heading_path, chunk.content)
                 )
             ),

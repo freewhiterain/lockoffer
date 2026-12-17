@@ -195,6 +195,18 @@ async def test_editorial_rejection_and_practice_do_not_write_scored_bank(db_sess
         ),
     )
     assert rejected.decision == "reject" and not rejected.bank_question_id
+    protected = [
+        {"topic_key": "redis.persistence", "question_text": PROMPT},
+        {
+            "topic_key": "redis.persistence",
+            "question_text": "如何配置持久化才能满足故障恢复需求？",
+            "source_type": "community_review",
+        },
+    ]
+    assert (
+        await upsert_question_bank_items(db, protected, embedding_provider=MockEmbeddingProvider())
+        == 0
+    )
     raw = "如何验证异步复位行为？"
     for _ in range(3):
         await vote(db, question=raw)

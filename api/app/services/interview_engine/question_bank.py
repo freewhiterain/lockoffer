@@ -80,6 +80,9 @@ async def upsert_question_bank_items(
     normalized: list[dict[str, Any]] = []
     seen_fps: set[str] = set()
     for raw in items:
+        if raw.get("source_type") == "community_review":
+            # Reserved for the reviewer transaction that also inserts the audit row.
+            continue
         topic_raw = str(raw.get("topic_key", "")).strip()
         topic = normalize_topic(topic_raw)
         if topic is None:
@@ -142,14 +145,20 @@ async def upsert_question_bank_items(
 
     provider = embedding_provider or create_embedding_provider()
     total_upserted = 0
+    # Serialize imports against editorial writes, leaving all discovery reads available.
+    await session.execute(text("LOCK TABLE question_reviews IN ROW EXCLUSIVE MODE"))
     for start in range(0, len(normalized), batch_size):
         chunk = normalized[start : start + batch_size]
         # Imported rows may carry different legacy fingerprints even for identical text.
         keys = [text_fingerprint(item["question_text"]) for item in chunk]
         protected = set(
             await session.scalars(
-                select(QuestionReview.published_fingerprint).where(
-                    QuestionReview.published_fingerprint.in_(keys)
+                select(QuestionReview.fingerprint)
+                .where(QuestionReview.fingerprint.in_(keys))
+                .union_all(
+                    select(QuestionReview.published_fingerprint).where(
+                        QuestionReview.published_fingerprint.in_(keys)
+                    )
                 )
             )
         )

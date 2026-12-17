@@ -9,6 +9,9 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.responses import APIError
+from app.providers.embedding import EmbeddingProvider
+
 EMBEDDING_DIMENSIONS = 1024
 
 _HYBRID_SEARCH = text(
@@ -80,6 +83,24 @@ _HYBRID_SEARCH = text(
 ).bindparams(bindparam("document_ids", type_=ARRAY(PGUUID(as_uuid=True))))
 
 
+def _validated_vector(query_embedding: Sequence[float]) -> list[float]:
+    if len(query_embedding) != EMBEDDING_DIMENSIONS:
+        raise ValueError(f"query embedding must contain {EMBEDDING_DIMENSIONS} dimensions")
+    vector = [float(value) for value in query_embedding]
+    if any(not math.isfinite(value) for value in vector):
+        raise ValueError("query embedding values must be finite numbers")
+    return vector
+
+
+async def embed_query(provider: EmbeddingProvider, query: str) -> list[float]:
+    """Translate single-query provider failures before issuing a pgvector search."""
+    try:
+        (vector,) = await provider.embed([query])
+        return _validated_vector(vector)
+    except Exception as exc:
+        raise APIError(503, 50301, "检索服务暂时不可用，请稍后重试") from exc
+
+
 async def hybrid_search_chunks(
     session: AsyncSession,
     *,
@@ -96,11 +117,7 @@ async def hybrid_search_chunks(
     query = query_text.strip()
     if not query:
         return []
-    if len(query_embedding) != EMBEDDING_DIMENSIONS:
-        raise ValueError(f"query embedding must contain {EMBEDDING_DIMENSIONS} dimensions")
-    vector = [float(value) for value in query_embedding]
-    if any(not math.isfinite(value) for value in vector):
-        raise ValueError("query embedding values must be finite numbers")
+    vector = _validated_vector(query_embedding)
     if not 1 <= limit <= 20 or rrf_k < 1 or not 1 <= over_fetch <= 100:
         raise ValueError("invalid RRF retrieval limits")
 

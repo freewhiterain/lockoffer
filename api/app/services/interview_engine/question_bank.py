@@ -18,8 +18,8 @@ from app.providers.question_search import fingerprint as text_fingerprint
 from app.services.interview_engine.blueprint import BlueprintSlot
 from app.services.interview_engine.rubric import parse_rubric
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
+from app.services.rag.retriever import EMBEDDING_DIMENSIONS, embed_query
 
-EMBEDDING_DIMENSIONS = 1024
 _ACTIVE_FLAG = TypeAdapter(bool)
 
 
@@ -260,8 +260,7 @@ async def search_question_bank(
     cleaned_query = (query_text or "").strip()
     if cleaned_query:
         provider = embedding_provider or create_embedding_provider()
-        vectors = await provider.embed([cleaned_query])
-        vector = [float(v) for v in vectors[0]]
+        vector = await embed_query(provider, cleaned_query)
         embedding_literal = "[" + ",".join(f"{v:.8f}" for v in vector) + "]"
         escaped = cleaned_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         await session.execute(text("SET LOCAL hnsw.ef_search = 80"))

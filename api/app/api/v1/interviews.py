@@ -555,7 +555,7 @@ async def list_question_bank(
     page: int = 1,
     page_size: int = 20,
 ) -> dict[str, Any]:
-    if page < 1 or not 1 <= page_size <= 100:
+    if not 1 <= page <= 1_000_000 or not 1 <= page_size <= 100:
         raise APIError(400, 40001, "分页参数无效")
     if difficulty_level is not None and difficulty_level not in {1, 2, 3}:
         raise APIError(400, 40001, "难度等级必须为 1、2 或 3")

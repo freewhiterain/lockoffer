@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 from uuid import uuid4
 
 import pytest
@@ -87,6 +88,22 @@ async def test_chat_shares_candidates_and_replays_origins_without_trusting_web_t
         "如何定位芯片时序错误？" in m["content"] and "<untrusted_assistant_message>" in m["content"]
         for m in messages
     )
+
+
+async def test_direct_replies_keep_their_order_on_a_coarse_clock(client, conversation, monkeypatch):
+    headers, url, *_ = conversation
+
+    class FixedTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 17, 8, tzinfo=tz)
+
+    monkeypatch.setattr("app.api.v1.chat.datetime", FixedTime)
+    for role in ("岗位甲", "岗位乙"):
+        events(await client.post(url, headers=headers, json={"content": "/找题 " + role}))
+    history = (await client.get(url, headers=headers)).json()["data"]["items"]
+    assert [row["role"] for row in history] == ["user", "assistant", "user", "assistant"]
+    assert len({row["created_at"] for row in history}) == 4
 
 
 async def test_unavailable_search_cannot_invent_a_citation(client, conversation):

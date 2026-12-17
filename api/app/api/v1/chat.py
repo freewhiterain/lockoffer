@@ -3,7 +3,7 @@ from __future__ import annotations
 import html
 import json
 from collections.abc import AsyncIterator, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from math import ceil
 from typing import Annotated, Any
 from uuid import UUID
@@ -480,7 +480,9 @@ async def send_chat_message(
         if body.question_search
         else None
     )
-    now = datetime.now(UTC)
+    # Direct replies can share a system clock tick with the request. Keep history
+    # ordered by time instead of falling through to a random UUID tie-break.
+    now = max(datetime.now(UTC), thread.updated_at + timedelta(microseconds=1))
     user_message = ChatMessage(
         thread_id=thread.id,
         role="user",
@@ -495,13 +497,14 @@ async def send_chat_message(
     db.add(user_message)
     if result is not None:
         content, citations = _question_reply(result)
+        thread.updated_at = now + timedelta(microseconds=1)
         assistant = ChatMessage(
             thread_id=thread.id,
             role="assistant",
             content=content,
             referenced_doc_ids=[],
             citations_json=citations,
-            created_at=datetime.now(UTC),
+            created_at=thread.updated_at,
         )
         db.add(assistant)
         await db.commit()
@@ -571,7 +574,7 @@ async def send_chat_message(
                 parts.append(delta)
                 yield _sse("delta", {"content": delta})
 
-            assistant_created_at = datetime.now(UTC)
+            assistant_created_at = max(datetime.now(UTC), now + timedelta(microseconds=1))
             assistant = ChatMessage(
                 thread_id=thread.id,
                 role="assistant",

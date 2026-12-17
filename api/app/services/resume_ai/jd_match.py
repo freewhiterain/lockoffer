@@ -15,7 +15,6 @@ from app.schemas.resume_ai import (
 from app.services.resume_ai.guards import (
     build_jd_match_messages,
     detect_fabricated_metrics,
-    get_bullet_text,
     normalize_bullet_path,
     sanitize_fabricated_metrics,
 )
@@ -146,6 +145,70 @@ def _mock_match(content: ResumeContent, raw_jd_text: str) -> JdMatchOutput:
     )
 
 
+def _verified_bullet(
+    item: JdMatchedItem | JdClarificationItem,
+    folded_jd: str,
+    resume_sources: dict[str, str],
+) -> tuple[str, str] | None:
+    if item.jd_requirement.casefold() not in folded_jd:
+        return None
+    try:
+        path = normalize_bullet_path(item.section_path)
+    except ValueError:
+        return None
+    text = resume_sources.get(path)
+    if text is None:
+        return None
+    if isinstance(item, JdClarificationItem):
+        if item.current_resume_text != text or item.evidence_quote not in text:
+            return None
+    elif item.resume_evidence not in text:
+        return None
+    return path, text
+
+
+def _validate_match(
+    output: JdMatchOutput, content: ResumeContent, raw_jd_text: str
+) -> ValidatedJdMatch:
+    resume_sources = collect_resume_evidence(content)
+    folded_jd = raw_jd_text.casefold()
+    validated_matched: list[JdMatchedItem] = []
+    for match in output.matched:
+        bullet = _verified_bullet(match, folded_jd, resume_sources)
+        if bullet is not None:
+            path, _ = bullet
+            validated_matched.append(match.model_copy(update={"section_path": path}))
+
+    clarification_rows: list[tuple[JdClarificationItem, str, str]] = []
+    for item in output.needs_clarification:
+        bullet = _verified_bullet(item, folded_jd, resume_sources)
+        if bullet is None:
+            continue
+        path, current_text = bullet
+        suggested = item.suggested_rewrite
+        if detect_fabricated_metrics(current_text, suggested):
+            suggested = sanitize_fabricated_metrics(current_text, suggested)
+        validated = item.model_copy(update={"section_path": path, "suggested_rewrite": suggested})
+        clarification_rows.append((validated, path, item.evidence_quote))
+
+    validated_gaps = [
+        item
+        for item in output.real_gaps
+        if item.jd_requirement.casefold() in folded_jd and item.topic_key in TOPIC_ALIASES
+    ]
+    boundary = (
+        "本分析基于你的简历文本与 JD 要求对照，仅用于发现表达遗漏与能力缺口，"
+        "不代表或预测真实筛选/录用概率。"
+    )
+    safe_output = JdMatchOutput(
+        summary_note=f"{output.summary_note} {boundary}".strip(),
+        matched=validated_matched,
+        needs_clarification=[item for item, _, _ in clarification_rows],
+        real_gaps=validated_gaps,
+    )
+    return ValidatedJdMatch(output=safe_output, clarification_items=clarification_rows)
+
+
 async def analyze_jd_match(
     content: ResumeContent,
     raw_jd_text: str,
@@ -166,52 +229,4 @@ async def analyze_jd_match(
             temperature=0.1,
         )
 
-    validated_matched: list[JdMatchedItem] = []
-    for item in output.matched:
-        if item.jd_requirement.casefold() not in raw_jd_text.casefold():
-            continue
-        try:
-            path = normalize_bullet_path(item.section_path)
-            evidence = get_bullet_text(content.model_dump(mode="python"), path)
-        except ValueError:
-            continue
-        if item.resume_evidence not in evidence:
-            continue
-        validated_matched.append(item.model_copy(update={"section_path": path}))
-
-    validated_clarification: list[JdClarificationItem] = []
-    clarification_rows: list[tuple[JdClarificationItem, str, str]] = []
-    for item in output.needs_clarification:
-        if item.jd_requirement.casefold() not in raw_jd_text.casefold():
-            continue
-        try:
-            path = normalize_bullet_path(item.section_path)
-            current_text = get_bullet_text(content.model_dump(mode="python"), path)
-        except ValueError:
-            continue
-        if current_text != item.current_resume_text or item.evidence_quote not in current_text:
-            continue
-        suggested = item.suggested_rewrite
-        if detect_fabricated_metrics(current_text, suggested):
-            suggested = sanitize_fabricated_metrics(current_text, suggested)
-        validated = item.model_copy(update={"section_path": path, "suggested_rewrite": suggested})
-        validated_clarification.append(validated)
-        clarification_rows.append((validated, path, item.evidence_quote))
-
-    validated_gaps = [
-        item
-        for item in output.real_gaps
-        if item.jd_requirement.casefold() in raw_jd_text.casefold()
-        and item.topic_key in TOPIC_ALIASES
-    ]
-    boundary = (
-        "本分析基于你的简历文本与 JD 要求对照，仅用于发现表达遗漏与能力缺口，"
-        "不代表或预测真实筛选/录用概率。"
-    )
-    safe_output = JdMatchOutput(
-        summary_note=f"{output.summary_note} {boundary}".strip(),
-        matched=validated_matched,
-        needs_clarification=validated_clarification,
-        real_gaps=validated_gaps,
-    )
-    return ValidatedJdMatch(output=safe_output, clarification_items=clarification_rows)
+    return _validate_match(output, content, raw_jd_text)

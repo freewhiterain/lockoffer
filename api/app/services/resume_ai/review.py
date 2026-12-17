@@ -13,7 +13,6 @@ from app.services.resume_ai.guards import (
     build_resume_review_messages,
     detect_fabricated_metrics,
     find_evidence_quote,
-    get_bullet_text,
     normalize_bullet_path,
     sanitize_fabricated_metrics,
 )
@@ -83,6 +82,64 @@ def _mock_review(
     )
 
 
+def _suggestion_target(
+    draft: ResumeAiSuggestionDraft,
+    resume_evidence: dict[str, str],
+) -> tuple[str, str] | None:
+    """Prefer the cited bullet, then fall back to the first matching resume excerpt."""
+    original = draft.original_text.strip()
+    try:
+        path = normalize_bullet_path(draft.section_path)
+    except ValueError:
+        pass
+    else:
+        text = resume_evidence.get(path)
+        if text is not None and text.strip() == original:
+            return path, text
+    for path, text in resume_evidence.items():
+        if original and original in text:
+            return path, text
+    return None
+
+
+def _validated_suggestion(
+    draft: ResumeAiSuggestionDraft,
+    *,
+    path: str,
+    original: str,
+    source_id: str,
+    reference_texts: list[str],
+    fabricated: bool,
+) -> ValidatedResumeSuggestion:
+    suggestion_type = draft.suggestion_type
+    suggested_text = draft.suggested_text
+    reason = draft.reason
+    if fabricated:
+        suggested_text = sanitize_fabricated_metrics(original, suggested_text, reference_texts)
+        suggestion_type = "metric_missing"
+        reason = f"{reason} 已将缺少来源依据的量化指标替换为待补充占位符。"
+    elif suggestion_type == "metric_missing" and "[请核实补充：具体指标]" not in suggested_text:
+        suggested_text = f"{suggested_text.rstrip('。')}（[请核实补充：具体指标]）"
+    if source_id.startswith("/"):
+        source = {"type": "resume", "section_path": source_id}
+    else:
+        source = {"type": "library", **_library_source_metadata(source_id)}
+    validated = draft.model_copy(
+        update={
+            "section_path": path,
+            "original_text": original,
+            "suggested_text": suggested_text,
+            "suggestion_type": suggestion_type,
+            "reason": reason,
+        }
+    )
+    return ValidatedResumeSuggestion(
+        draft=validated,
+        section_path=path,
+        evidence_source={**source, "quote": draft.evidence_quote},
+    )
+
+
 def _validate_candidates(
     output: ResumeAiReviewOutput,
     *,
@@ -96,61 +153,27 @@ def _validate_candidates(
     accepted: list[ValidatedResumeSuggestion] = []
     needs_retry: list[ResumeAiSuggestionDraft] = []
     for draft in output.suggestions:
-        path: str | None = None
-        original: str | None = None
-        try:
-            candidate_path = normalize_bullet_path(draft.section_path)
-            candidate_orig = get_bullet_text(content.model_dump(mode="python"), candidate_path)
-            if candidate_orig.strip() == draft.original_text.strip():
-                path, original = candidate_path, candidate_orig
-        except (KeyError, TypeError, ValueError):
-            pass
-        if path is None:
-            for ev_path, ev_text in resume_evidence.items():
-                if ev_text.strip() == draft.original_text.strip() or (
-                    draft.original_text.strip() and draft.original_text.strip() in ev_text
-                ):
-                    path, original = ev_path, ev_text
-                    break
-        if path is None or original is None:
+        target = _suggestion_target(draft, resume_evidence)
+        if target is None:
             continue
-        quote_source = find_evidence_quote(draft.evidence_quote, source_map)
-        if not quote_source:
+        source_id = find_evidence_quote(draft.evidence_quote, source_map)
+        if not source_id:
             continue
-        fabricated = detect_fabricated_metrics(original, draft.suggested_text, reference_texts)
+        path, original = target
+        fabricated = bool(
+            detect_fabricated_metrics(original, draft.suggested_text, reference_texts)
+        )
         if fabricated and not fallback:
             needs_retry.append(draft)
             continue
-        suggestion_type = draft.suggestion_type
-        suggested_text = draft.suggested_text
-        reason = draft.reason
-        if fabricated:
-            suggested_text = sanitize_fabricated_metrics(original, suggested_text, reference_texts)
-            suggestion_type = "metric_missing"
-            reason = f"{reason} 已将缺少来源依据的量化指标替换为待补充占位符。"
-        elif suggestion_type == "metric_missing" and "[请核实补充：具体指标]" not in suggested_text:
-            suggested_text = f"{suggested_text.rstrip('。')}（[请核实补充：具体指标]）"
-        source_id = find_evidence_quote(draft.evidence_quote, source_map)
-        if source_id is None:
-            continue
-        if source_id.startswith("/"):
-            source = {"type": "resume", "section_path": source_id}
-        else:
-            source = {"type": "library", **_library_source_metadata(source_id)}
-        validated = draft.model_copy(
-            update={
-                "section_path": path,
-                "original_text": original,
-                "suggested_text": suggested_text,
-                "suggestion_type": suggestion_type,
-                "reason": reason,
-            }
-        )
         accepted.append(
-            ValidatedResumeSuggestion(
-                draft=validated,
-                section_path=path,
-                evidence_source={**source, "quote": draft.evidence_quote},
+            _validated_suggestion(
+                draft,
+                path=path,
+                original=original,
+                source_id=source_id,
+                reference_texts=reference_texts,
+                fabricated=fabricated,
             )
         )
     return accepted, needs_retry

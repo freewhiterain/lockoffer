@@ -7,7 +7,7 @@ from fastapi import BackgroundTasks
 from sqlalchemy import select
 
 from app.models import InterviewSession, InterviewTurn, KnowledgeState, MemorySource, User
-from app.services.interview_engine.sessions import persist_mock_interview_memory
+from app.services.interview_engine.mock_evidence import persist_mock_interview_memory
 from app.services.memory_engine.observer import observe_source
 from app.services.memory_engine.recompute import recompute_user_memory
 from app.services.memory_engine.source import upsert_source
@@ -153,6 +153,26 @@ async def _states(db, user_id):
     await recompute_user_memory(db, user_id=user_id)
     rows = await db.scalars(select(KnowledgeState).where(KnowledgeState.user_id == user_id))
     return {row.topic_key: row for row in rows if row.direct_question_count_180d}
+
+
+@pytest.mark.parametrize("short_answer", ["不会", "。。。！"])
+async def test_short_retry_does_not_halve_evidence_when_another_turn_is_retried(
+    client, db_session, review, short_answer
+):
+    headers, session, turns = review
+    first, second = turns
+    await _save_mock(db_session, session, turns)
+    initial = await _states(db_session, session.user_id)
+    weight = initial[first.topic_key].direct_question_count_180d
+    assert weight == pytest.approx(0.4)
+
+    short = await _practice(client, headers, first, short_answer)
+    assert short["memory_job_id"] is None
+    await _practice(client, headers, second, "通过覆盖索引避免回表。")
+    updated = await _states(db_session, session.user_id)
+    assert updated[first.topic_key].direct_question_count_180d == pytest.approx(weight)
+    assert updated[first.topic_key].last_assessed_at == session.completed_at
+    assert updated[second.topic_key].direct_question_count_180d == pytest.approx(weight)
 
 
 async def test_delayed_mock_retries_retain_their_own_dates_and_original_weight(

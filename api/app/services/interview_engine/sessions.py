@@ -22,7 +22,6 @@ from app.models import (
     JobDescription,
     KnowledgeState,
     MemoryIssue,
-    MemorySource,
     Resume,
     User,
 )
@@ -39,11 +38,10 @@ from app.services.interview_engine.blueprint import (
     plan_blueprint,
 )
 from app.services.interview_engine.directions import resolve_direction
+from app.services.interview_engine.mock_evidence import persist_mock_interview_memory
 from app.services.interview_engine.practice_report import build_practice_report
 from app.services.interview_engine.question_bank import pick_bank_questions_for_slots
-from app.services.memory_engine.source import upsert_source
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_term, normalize_topic
-from app.services.memory_recalculation import request_memory_recalculation
 
 
 class TurnEvalLLMResult(BaseModel):
@@ -622,103 +620,6 @@ def score_answer(
     if reference_outline and reference_outline.strip():
         evaluation["reference_answer"] = reference_outline.strip()
     return score, evaluation
-
-
-def _memory_quote(answer: str) -> str | None:
-    candidates = [
-        part.strip() for part in re.split(r'["\\\r\n\t]+', answer) if len(part.strip()) >= 4
-    ]
-    return max(candidates, key=len)[:1200] if candidates else None
-
-
-async def persist_mock_interview_memory(
-    db,
-    *,
-    session: InterviewSession,
-    turns: list[InterviewTurn],
-    user_id: UUID,
-    background_tasks: BackgroundTasks,
-    original_at: datetime | None = None,
-) -> UUID | None:
-    if (session.report_json or {}).get("is_demo"):
-        return None
-    answered_count = sum(
-        bool(turn.answer_text) and not (turn.evaluation_json or {}).get("skipped") for turn in turns
-    )
-    observations: list[dict[str, Any]] = []
-    retry_scores: list[dict[str, Any]] = []
-    for turn in turns:
-        if turn.answer_text and not (turn.evaluation_json or {}).get("skipped"):
-            quote = _memory_quote(turn.answer_text)
-            if quote is not None:
-                has_retry = bool(turn.retry_answer_text and turn.retry_score is not None)
-                weight = (0.5 if has_retry else 1.0) / max(1, answered_count)
-                observations.append(
-                    {
-                        "topic_key": turn.topic_key,
-                        "observation_type": "answer_eval",
-                        "score_normalized": (turn.score or 0) / 100,
-                        "difficulty_level": turn.difficulty_level,
-                        "weight_fraction": weight,
-                        "quote": quote,
-                    }
-                )
-        if turn.retry_answer_text and turn.retry_score is not None:
-            retry_quote = _memory_quote(turn.retry_answer_text)
-            if retry_quote is not None:
-                observations.append(
-                    {
-                        "topic_key": turn.topic_key,
-                        "observation_type": "answer_eval",
-                        "score_normalized": turn.retry_score / 100,
-                        "difficulty_level": turn.difficulty_level,
-                        "weight_fraction": 0.5 / max(1, answered_count),
-                        "quote": retry_quote,
-                    }
-                )
-                # Rebuilding a session after another retry must keep each attempt's date.
-                if submitted_at := (turn.evaluation_json or {}).get("retry_submitted_at"):
-                    observations[-1]["retry_submitted_at"] = submitted_at
-            retry_scores.append(
-                {
-                    "turn_id": str(turn.id),
-                    "initial_score": turn.score,
-                    "retry_score": turn.retry_score,
-                }
-            )
-    if not observations:
-        return None
-    prior_versions = list(
-        (
-            await db.scalars(
-                select(MemorySource.version).where(
-                    MemorySource.user_id == user_id,
-                    MemorySource.source_type == "mock_interview",
-                    MemorySource.ref_id == session.id,
-                )
-            )
-        ).all()
-    )
-    version = max(prior_versions, default=0) + 1
-    content_text = json.dumps(
-        {
-            "observations": observations,
-            "session_id": str(session.id),
-            "retry_scores": retry_scores,
-        },
-        ensure_ascii=False,
-    )
-    await upsert_source(
-        db,
-        user_id=user_id,
-        source_type="mock_interview",
-        ref_id=session.id,
-        version=version,
-        occurred_at=original_at or session.completed_at or datetime.now(UTC),
-        content_text=content_text,
-    )
-    job = await request_memory_recalculation(db, user_id, background_tasks=background_tasks)
-    return job.id
 
 
 async def answer_turn(

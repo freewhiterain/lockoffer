@@ -1,0 +1,109 @@
+"""One evidence policy for the initial interview and subsequent retries."""
+
+import json
+import re
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+from fastapi import BackgroundTasks
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import InterviewSession, InterviewTurn, MemorySource
+from app.services.memory_engine.quotes import verify_quote
+from app.services.memory_engine.source import upsert_source
+from app.services.memory_recalculation import request_memory_recalculation
+
+
+def memory_quote(answer: str) -> str | None:
+    candidates = [
+        part.strip() for part in re.split(r'["\\\r\n\t]+', answer) if len(part.strip()) >= 4
+    ]
+    quote = max(candidates, key=len)[:1200] if candidates else None
+    return quote if quote and verify_quote(quote, answer) else None
+
+
+def _answered(turn: InterviewTurn) -> bool:
+    return bool(turn.answer_text) and not (turn.evaluation_json or {}).get("skipped")
+
+
+def _turn_observations(turn: InterviewTurn, weight: float) -> list[dict[str, Any]]:
+    initial = memory_quote(turn.answer_text or "") if _answered(turn) else None
+    retry = memory_quote(turn.retry_answer_text or "") if turn.retry_score is not None else None
+    common = {
+        "topic_key": turn.topic_key,
+        "observation_type": "answer_eval",
+        "difficulty_level": turn.difficulty_level,
+    }
+    observations = []
+    if initial:
+        observations.append(
+            {
+                **common,
+                "score_normalized": (turn.score or 0) / 100,
+                # Only split evidence with a retry that can itself be verified.
+                "weight_fraction": weight / 2 if retry else weight,
+                "quote": initial,
+            }
+        )
+    if retry and turn.retry_score is not None:
+        evidence = {
+            **common,
+            "score_normalized": turn.retry_score / 100,
+            "weight_fraction": weight / 2,
+            "quote": retry,
+        }
+        if submitted_at := (turn.evaluation_json or {}).get("retry_submitted_at"):
+            evidence["retry_submitted_at"] = submitted_at
+        observations.append(evidence)
+    return observations
+
+
+async def persist_mock_interview_memory(
+    db: AsyncSession,
+    *,
+    session: InterviewSession,
+    turns: list[InterviewTurn],
+    user_id: UUID,
+    background_tasks: BackgroundTasks,
+    original_at: datetime | None = None,
+) -> UUID | None:
+    if (session.report_json or {}).get("is_demo"):
+        return None
+    weight = 1 / max(1, sum(_answered(turn) for turn in turns))
+    observations = [item for turn in turns for item in _turn_observations(turn, weight)]
+    if not observations:
+        return None
+    retry_scores = [
+        {"turn_id": str(turn.id), "initial_score": turn.score, "retry_score": turn.retry_score}
+        for turn in turns
+        if turn.retry_answer_text and turn.retry_score is not None
+    ]
+    previous = await db.scalar(
+        select(func.max(MemorySource.version)).where(
+            MemorySource.user_id == user_id,
+            MemorySource.source_type == "mock_interview",
+            MemorySource.ref_id == session.id,
+        )
+    )
+    version = (previous or 0) + 1
+    content_text = json.dumps(
+        {
+            "observations": observations,
+            "session_id": str(session.id),
+            "retry_scores": retry_scores,
+        },
+        ensure_ascii=False,
+    )
+    await upsert_source(
+        db,
+        user_id=user_id,
+        source_type="mock_interview",
+        ref_id=session.id,
+        version=version,
+        occurred_at=original_at or session.completed_at or datetime.now(UTC),
+        content_text=content_text,
+    )
+    job = await request_memory_recalculation(db, user_id, background_tasks=background_tasks)
+    return job.id

@@ -1,0 +1,277 @@
+.frame {
+  display: grid;
+  grid-template-columns: 222px minmax(0, 1fr);
+  min-height: 100dvh;
+}
+.rail {
+  height: 100dvh;
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  background: white;
+  border-right: 1px solid var(--line);
+  padding: 0 16px 18px;
+  scrollbar-width: thin;
+}
+.rail > :global(.brand) {
+  font-size: 22px;
+  min-height: 78px;
+  padding: 0 10px;
+  letter-spacing: -0.9px;
+}
+.rail > :global(.brand) svg {
+  width: 32px;
+}
+.nav {
+  display: flex;
+  flex-direction: column;
+  gap: 21px;
+  flex: 1;
+  padding-top: 12px;
+}
+.nav section {
+  display: grid;
+  gap: 3px;
+}
+.nav h2 {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--muted);
+  padding: 0 14px 5px;
+  letter-spacing: 0.08em;
+}
+.nav > a {
+  margin-top: auto;
+  border-top: 1px solid var(--line);
+}
+.nav a,
+.pop a,
+.pop button,
+.results button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 14px;
+  border-radius: 9px;
+  color: #40504f;
+  font-weight: 500;
+  width: 100%;
+  text-align: left;
+}
+.nav svg {
+  stroke-width: 1.7;
+}
+.nav a:hover,
+.pop a:hover,
+.pop button:hover,
+.results button:hover,
+.results button[data-current="true"] {
+  background: var(--bg-subtle);
+  color: var(--pine);
+}
+.nav a[aria-current] {
+  color: #0c514a;
+  background: #e1f2ed;
+  font-weight: 650;
+}
+.nav a[aria-current] svg {
+  color: #008779;
+  stroke-width: 2;
+}
+.bar {
+  position: sticky;
+  top: 0;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  min-height: 66px;
+  padding: 10px clamp(24px, 3.2vw, 54px);
+  background: #ffffffee;
+  backdrop-filter: blur(16px);
+  border-bottom: 1px solid var(--line);
+}
+.crumb,
+.person,
+.search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+}
+.crumb strong,
+.person {
+  color: var(--ink);
+  font-weight: 600;
+}
+.person span {
+  max-width: 125px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.person b {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: #d6efe7;
+  color: var(--pine);
+}
+.account {
+  position: relative;
+}
+.search {
+  margin-left: auto;
+  min-width: 192px;
+  font-size: 13px;
+  padding: 6px 9px 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg-canvas);
+}
+.search kbd {
+  margin-left: auto;
+  border: 1px solid var(--line);
+  padding: 0 5px;
+  font-size: 11px;
+  border-radius: 5px;
+  background: white;
+}
+.pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 12px);
+  width: min(262px, 90vw);
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  box-shadow: var(--shadow-float);
+  padding: 8px;
+}
+.pop > div {
+  padding: 8px 14px 14px;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 6px;
+}
+.pop button {
+  color: #a63b33;
+}
+.results {
+  max-height: 52dvh;
+  overflow: auto;
+  margin-top: 14px;
+}
+.results button > :last-child {
+  margin-left: auto;
+}
+.main {
+  padding: 32px clamp(24px, 3.2vw, 54px) 58px;
+  outline: none;
+}
+.burger {
+  display: none;
+}
+.skip {
+  position: fixed;
+  z-index: 20;
+  top: -100px;
+  left: 10px;
+  background: white;
+  padding: 10px;
+}
+.skip:focus {
+  top: 10px;
+}
+@media (max-height: 820px) {
+  .nav {
+    gap: 12px;
+  }
+  .nav a {
+    padding-block: 7px;
+  }
+  .rail > :global(.brand) {
+    min-height: 66px;
+  }
+}
+@media (max-width: 1000px) {
+  .frame {
+    display: block;
+  }
+  .rail {
+    display: none;
+  }
+  .burger {
+    display: grid;
+    place-items: center;
+    min-height: 36px;
+    width: 30px;
+  }
+  .bar {
+    gap: 14px;
+  }
+  .nav {
+    padding: 0;
+    gap: 12px;
+  }
+  .nav section {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .nav h2 {
+    grid-column: 1/-1;
+  }
+  .nav a {
+    padding: 9px 6px;
+    gap: 8px;
+  }
+}
+@media (max-width: 640px) {
+  .bar {
+    min-height: 58px;
+    padding: 9px 15px;
+    gap: 12px;
+  }
+  .crumb a,
+  .crumb svg,
+  .person span,
+  .person > svg,
+  .search span,
+  .search kbd {
+    display: none;
+  }
+  .search {
+    min-width: 36px;
+    justify-content: center;
+    padding: 8px;
+    background: none;
+    border: 0;
+  }
+  .search svg {
+    width: 20px;
+    height: 20px;
+  }
+  .main {
+    padding: 22px 15px 40px;
+  }
+  .person b {
+    width: 32px;
+    height: 32px;
+  }
+}
+@media print {
+  .rail,
+  .bar,
+  .skip {
+    display: none;
+  }
+  .frame {
+    display: block;
+  }
+  .main {
+    padding: 0;
+  }
+}

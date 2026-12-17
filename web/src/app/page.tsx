@@ -1,184 +1,183 @@
 "use client";
-
-import {
-  ArrowRight,
-  BookOpen,
-  BookOpenCheck,
-  Columns3,
-  FileText,
-  Mic2,
-  ShieldCheck,
-  Sparkles,
-} from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import React, { useState } from "react";
+import { useEffect, useState } from "react";
+import {
+  ArrowUpRight,
+  ArrowRight,
+  Check,
+  FileText,
+  Headphones,
+  BookOpen,
+  CalendarDays,
+  PanelsTopLeft,
+  Play,
+} from "lucide-react";
+import { Brand, Flight } from "@/components/Flight";
+import { apiRequest } from "@/lib/api";
+import { loadAuthSession, saveAuthSession, type AuthSession } from "@/lib/auth";
+import { Notice } from "@/components/kit";
 
-import { BrandMark } from "@/components/shell/AppShell";
-import { Button, StatusAlert } from "@/components/ui/Primitives";
-import { ApiError, apiRequest } from "@/lib/api";
-import { saveAuthSession, type AuthSession } from "@/lib/auth";
-
-const CAPABILITIES = [
-  {
-    icon: ShieldCheck,
-    title: "可验证的长期记忆图谱",
-    description: "每次模拟面、真实录音复盘与简历改动都会回写到考点掌握度，每条结论都可追溯原话证据并一键删除重算。",
-  },
-  {
-    icon: Mic2,
-    title: "级联语音模拟与深度追问",
-    description: "内置 513 道精修题库与采分点，支持 Edge-TTS 拟真面试官语音、多引擎 ASR 转写与自动停顿检测。",
-  },
+const stops = [
   {
     icon: FileText,
-    title: "多模板 A4 简历工坊",
-    description: "6 套高克制排版的专业模板、实时 A4 预览、原句引用校验改写、JD 缺口对照与单页智能压缩导出 PDF。",
+    name: "打磨简历",
+    description: "把岗位要求和项目经历放在一起，逐条核对修改建议。",
+    title: "哪段经历最能说明你的能力？",
+    sample: "负责订单系统性能优化。",
+    detail: "试着说明你如何找到瓶颈，做了什么调整，又如何验证效果。没有测量过的数据，留待确认。",
+    url: "/resumes",
+  },
+  {
+    icon: Headphones,
+    name: "模拟面试",
+    description: "挑选想练的考点，用文字或语音作答，接住面试官的追问。",
+    title: "来做一次后端技术面试",
+    sample: "如果用户重复点击提交订单，你会怎么处理？",
+    detail: "追问：如果请求已经写入数据库，但客户端没有收到响应，下一次重试该返回什么？",
+    url: "/interviews",
   },
   {
     icon: BookOpen,
-    title: "8,000+ 系统知识库与 AI 搭档",
-    description: "支持私密资料上传与海量系统八股文检索，引用溯源问答，并可自由接入 OpenAI 兼容自定义大模型。",
+    name: "复习错题",
+    description: "回到上次卡住的地方，换个问法再答一次。",
+    title: "把没讲清楚的地方练透",
+    sample: "复习主题 · 数据库索引",
+    detail: "上次说清了联合索引的顺序，这次用一条具体的查询解释，哪些条件可以缩小扫描范围。",
+    url: "/interviews?tab=mistakes",
   },
   {
-    icon: Columns3,
-    title: "投递看板、日程与 Offer 对比",
-    description: "从 JD 解析、7 列拖拽看板、防冲突面试日历到加权 Offer 谈薪矩阵与 48h 临考突击包全流程闭环。",
+    icon: PanelsTopLeft,
+    name: "跟进投递",
+    description: "把岗位、投递阶段和发送的简历放在同一处。",
+    title: "下一轮面试用的是哪一版简历？",
+    sample: "后端研发 · 技术一面",
+    detail: "从投递卡片找到对应的简历和岗位描述，用这份材料开启一次针对性练习。",
+    url: "/board",
   },
   {
-    icon: BookOpenCheck,
-    title: "精修题库与低分一题二刷",
-    description: "覆盖后端、AI Agent、前端、数据、产品等 171 个核心考点，薄弱题支持换场景二刷并对比进步幅度。",
+    icon: CalendarDays,
+    name: "安排日程",
+    description: "查看笔试和面试时间，提前找出冲突。",
+    title: "把面试前的时间留给准备",
+    sample: "周四 14:00 · 技术二面",
+    detail: "打开这次投递的面前冲刺包，回顾简历里的关键数字和上次表现薄弱的知识点。",
+    url: "/schedule",
   },
 ];
 
-export default function LandingPage() {
+export default function Home() {
+  const [choice, setChoice] = useState(1);
+  const [signed, setSigned] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
   const router = useRouter();
-  const [demoBusy, setDemoBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function enterDemo() {
-    if (demoBusy) return;
-    setDemoBusy(true);
-    setError(null);
+  useEffect(() => setSigned(!!loadAuthSession()), []);
+  async function demo() {
+    if (signed) {
+      router.push("/dashboard");
+      return;
+    }
+    setError("");
+    setBusy(true);
     try {
       const session = await apiRequest<AuthSession>("/auth/demo-login", { method: "POST" });
       saveAuthSession(session);
       router.push("/dashboard");
-    } catch (cause) {
-      setError(cause instanceof ApiError ? cause.message : "演示账号登录失败，请稍后重试");
-    } finally {
-      setDemoBusy(false);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "暂时无法进入演示，请稍后重试");
+      setBusy(false);
     }
   }
-
+  const stop = stops[choice];
   return (
-    <div className="min-h-screen bg-[#f6f7f9] text-slate-900">
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur">
-        <div className="mx-auto flex h-15 max-w-6xl items-center justify-between px-6">
-          <Link className="inline-flex items-center gap-2.5 text-base font-bold tracking-tight text-slate-900" href="/">
-            <BrandMark />
-            <span>LockOffer</span>
+    <main className="welcome">
+      <header className="welcome-top between">
+        <Brand />
+        <nav className="row" aria-label="功能导航">
+          <a href="#explore" onClick={() => setChoice(0)}>
+            简历工坊
+          </a>
+          <a href="#explore" onClick={() => setChoice(1)}>
+            面试练习
+          </a>
+          <a href="#explore" onClick={() => setChoice(3)}>
+            投递管理
+          </a>
+        </nav>
+        <div className="row">
+          {!signed && <Link href="/login">登录</Link>}
+          <Link className="button" href={signed ? "/dashboard" : "/register"}>
+            {signed ? "进入工作台" : "免费注册"}
+            <ArrowUpRight size={16} />
           </Link>
-          <div className="flex items-center gap-2.5">
-            <Link
-              className="rounded-lg px-3.5 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900"
-              href="/login"
-            >
-              登录
-            </Link>
-            <Link
-              className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-800 transition-colors hover:border-slate-300 hover:bg-slate-50"
-              href="/register"
-            >
-              注册账号
-            </Link>
-            <Button disabled={demoBusy} onClick={() => void enterDemo()} size="md" variant="brand">
-              <Sparkles size={15} />
-              {demoBusy ? "正在进入…" : "一键体验 Demo"}
-            </Button>
-          </div>
         </div>
       </header>
-
-      <main className="mx-auto max-w-6xl px-6 py-16 lg:py-20">
-        {error && <StatusAlert className="mb-6">{error}</StatusAlert>}
-
-        <section className="grid items-center gap-10 lg:grid-cols-[1.15fr_0.85fr]">
+      <section className="takeoff">
+        <div className="intro">
+          <p className="edition">
+            <span />
+            求职准备工作台
+          </p>
+          <h1>
+            下一份工作，
+            <br />
+            从今天开始准备。
+          </h1>
+          <p>
+            对照岗位打磨简历，练习面试追问，追踪每一次投递。
+            <br className="desktop-break" />
+            把今天的练习，变成下次面试时讲得清的经历。
+          </p>
+          <div className="row">
+            <button className="button" disabled={busy} onClick={demo}>
+              {signed ? <ArrowRight size={18} /> : <Play size={15} fill="currentColor" />}
+              {signed ? "回到工作台" : busy ? "正在准备…" : "体验 Demo"}
+            </button>
+            <a className="button secondary" href="#explore">
+              看看怎么用
+            </a>
+          </div>
+          {error && <Notice retry={demo}>{error}</Notice>}
+        </div>
+        <div className="vista">
+          <Flight />
+        </div>
+      </section>
+      <section id="explore" aria-label="工作台功能">
+        <div className="stops">
+          {stops.map(({ icon: Icon, name, description }, i) => (
+            <article key={name}>
+              <button onClick={() => setChoice(i)} aria-pressed={i === choice}>
+                <Icon size={24} strokeWidth={1.7} />
+                <strong>{name}</strong>
+                <span>{description}</span>
+              </button>
+            </article>
+          ))}
+        </div>
+        <div className="example">
           <div>
-            <div className="inline-flex items-center gap-2 rounded-full border border-teal-200 bg-teal-50 px-3 py-1 text-xs font-medium text-teal-800">
-              <span className="h-1.5 w-1.5 rounded-full bg-teal-600" />
-              全链路可验证求职工作台
-            </div>
-            <h1 className="mt-5 text-4xl font-bold leading-[1.18] tracking-tight text-slate-900 sm:text-5xl">
-              把每一次面试、改简历与复盘，沉淀成可复用的拿 Offer 能力图谱
-            </h1>
-            <p className="mt-5 max-w-xl text-base leading-relaxed text-slate-600">
-              LockOffer 不是一次性聊天机器人。它用长期记忆追踪你的 171 个真实考点掌握度，串联简历精修、语音模拟面试、录音复盘、投递看板与 8,000+ 知识库资料。
+            <p className="eyebrow">{stop.name}示例</p>
+            <h2>{stop.title}</h2>
+            <Link href={signed ? stop.url : "/register"}>
+              {signed ? "打开" + stop.name : "创建自己的工作台"}
+              <ArrowRight size={16} />
+            </Link>
+          </div>
+          <div className="sample">
+            <strong>{stop.sample}</strong>
+            <p>
+              <Check size={17} />
+              {stop.detail}
             </p>
-            <div className="mt-8 flex flex-wrap items-center gap-3">
-              <Button disabled={demoBusy} onClick={() => void enterDemo()} size="lg" variant="primary">
-                {demoBusy ? "正在载入示例工作台…" : "立即体验示例工作台"}
-                <ArrowRight size={16} />
-              </Button>
-              <Link
-                className="inline-flex h-10.5 items-center justify-center rounded-xl border border-slate-200 bg-white px-5 text-sm font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50"
-                href="/register"
-              >
-                创建我的账号
-              </Link>
-            </div>
           </div>
-
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <span className="text-sm font-semibold text-slate-900">能力罗盘快照</span>
-              <span className="rounded-full bg-teal-50 px-2.5 py-0.5 text-xs font-medium text-teal-700">
-                实时证据驱动
-              </span>
-            </div>
-            <div className="mt-4 space-y-3">
-              {[
-                { name: "MySQL 索引与回表", score: 94, status: "熟练", tone: "bg-emerald-500" },
-                { name: "Redis 持久化", score: 91, status: "熟练", tone: "bg-emerald-500" },
-                { name: "高并发系统设计", score: 76, status: "掌握", tone: "bg-teal-600" },
-                { name: "RAG 切片与混合召回", score: 56, status: "待加强", tone: "bg-amber-500" },
-                { name: "消息幂等与顺序消费", score: 34, status: "高频缺口", tone: "bg-rose-500" },
-              ].map((item) => (
-                <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3" key={item.name}>
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-800">{item.name}</span>
-                    <span className="font-mono font-semibold text-slate-700">
-                      {item.score} 分 · {item.status}
-                    </span>
-                  </div>
-                  <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-200">
-                    <div className={`h-full rounded-full ${item.tone}`} style={{ width: `${item.score}%` }} />
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        <section className="mt-16 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {CAPABILITIES.map((cap) => {
-            const Icon = cap.icon;
-            return (
-              <article
-                className="rounded-2xl border border-slate-200/90 bg-white p-5 transition-colors hover:border-slate-300"
-                key={cap.title}
-              >
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-50 text-teal-700">
-                  <Icon size={19} />
-                </div>
-                <h2 className="mt-4 text-[15px] font-semibold text-slate-900">{cap.title}</h2>
-                <p className="mt-2 text-xs leading-relaxed text-slate-600">{cap.description}</p>
-              </article>
-            );
-          })}
-        </section>
-      </main>
-    </div>
+        </div>
+      </section>
+      <footer className="between">
+        <Brand />
+        <span>© 2026 LockOffer</span>
+      </footer>
+    </main>
   );
 }

@@ -68,7 +68,7 @@ def test_interview_sessions_match_documented_optional_links_and_scores() -> None
         ("resume_id", "resumes.id"),
     ):
         assert table.c[name].nullable is True
-        _assert_foreign_key(table.c[name], target)
+        _assert_foreign_key(table.c[name], target, "SET NULL")
     assert isinstance(table.c.session_kind.type, String)
     assert table.c.session_kind.type.length == 20
     assert table.c.session_kind.nullable is False

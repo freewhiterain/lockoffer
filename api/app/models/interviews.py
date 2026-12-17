@@ -15,10 +15,14 @@ class InterviewSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
     session_kind: Mapped[str] = mapped_column(String(20), nullable=False)
     application_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("applications.id"), nullable=True
+        ForeignKey("applications.id", ondelete="SET NULL"), nullable=True
     )
-    job_id: Mapped[UUID | None] = mapped_column(ForeignKey("job_descriptions.id"), nullable=True)
-    resume_id: Mapped[UUID | None] = mapped_column(ForeignKey("resumes.id"), nullable=True)
+    job_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("job_descriptions.id", ondelete="SET NULL"), nullable=True
+    )
+    resume_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("resumes.id", ondelete="SET NULL"), nullable=True
+    )
     interview_type: Mapped[str] = mapped_column(
         String(30), nullable=False, default="tech_1", server_default=text("'tech_1'")
     )

@@ -124,6 +124,32 @@ async def _practice(client, card, body, answers):
     return report["report"], result
 
 
+@pytest.mark.parametrize(
+    ("resource", "key"), [("jobs", "job_id"), ("applications", "id"), ("resumes", "resume_id")]
+)
+async def test_reports_and_conversations_survive_context_removal(candidate, resource, key):
+    card = await _apply(candidate)
+    focus = {"application_id": card["id"], "total_questions": 1, "focus_topic_keys": [TOPIC]}
+    answers = ["选择持久化。", "用快照。", "恢复数据。"]
+    report, _ = await _practice(candidate, card, focus, answers)
+    [session] = _data(await candidate.get(SESSIONS))["items"]
+    thread = _data(
+        await candidate.post("/chat/threads", json={"context_application_id": card["id"]}), 201
+    )["thread"]
+    assert _data(await candidate.delete(f"/{resource}/{card[key]}"))["deleted"]
+
+    saved = _data(await candidate.get(f"{SESSIONS}/{session['id']}/report"))
+    assert saved["report"] == report
+    current = saved["session"]
+    assert current["job_id"] == (None if resource == "jobs" else card["job_id"])
+    assert current["resume_id"] == (None if resource == "resumes" else card["resume_id"])
+    expected_application = card["id"] if resource == "resumes" else None
+    assert current["application_id"] == expected_application
+    [saved_thread] = _data(await candidate.get("/chat/threads"))
+    assert saved_thread["id"] == thread["id"]
+    assert saved_thread["context_application_id"] == expected_application
+
+
 async def test_resume_to_interview_and_personalized_reassessment(candidate):
     card = await _apply(candidate)
     # Job requirements and resume claims alone are not direct interview evidence.

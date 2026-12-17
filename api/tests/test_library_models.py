@@ -137,7 +137,7 @@ def test_chat_threads_and_messages_match_documented_links() -> None:
     _assert_foreign_key(threads.c.user_id, "users.id")
     assert threads.c.title.type.length == 255
     assert threads.c.context_application_id.nullable is True
-    _assert_foreign_key(threads.c.context_application_id, "applications.id")
+    _assert_foreign_key(threads.c.context_application_id, "applications.id", "SET NULL")
 
     messages = ChatMessage.__table__
     assert set(messages.c.keys()) == {

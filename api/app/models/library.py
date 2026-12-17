@@ -68,7 +68,7 @@ class ChatThread(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     context_application_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("applications.id"), nullable=True
+        ForeignKey("applications.id", ondelete="SET NULL"), nullable=True
     )
 
 

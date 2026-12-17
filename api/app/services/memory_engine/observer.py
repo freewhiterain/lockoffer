@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from hashlib import sha256
-from typing import Any
 
 from pydantic import AwareDatetime
 from sqlalchemy import select
@@ -83,39 +82,54 @@ def _quote_for_topic(topic: Topic, source_text: str) -> str | None:
     return None
 
 
+def _interview_draft(
+    item: dict[str, object], *, mock_session: bool, source_text: str
+) -> MemoryObservationDraft:
+    candidate = dict(item)
+    candidate.setdefault("observation_type", "answer_eval")
+    if mock_session and "retry_submitted_at" in candidate:
+        return _StoredMockRetry.model_validate(candidate)
+    if not candidate.get("quote"):
+        candidate["quote"] = source_text
+    return MemoryObservationDraft.model_validate(candidate)
+
+
+def _interview_candidates(source: MemorySource) -> list[MemoryObservationDraft] | None:
+    """Only unstructured input falls back to the model, even when all drafts are invalid."""
+    try:
+        payload = json.loads(source.content_text)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    raw_items = payload.get("observations")
+    if raw_items is None and "topic_key" in payload:
+        raw_items = [payload]
+    if not isinstance(raw_items, list):
+        return None
+
+    mock_session = (
+        source.source_type == "mock_interview"
+        and payload.get("session_id") == str(source.ref_id)
+        and not payload.get("retry_only")
+    )
+    candidates: list[MemoryObservationDraft] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            draft = _interview_draft(
+                item, mock_session=mock_session, source_text=source.content_text
+            )
+        except ValueError:
+            continue
+        candidates.append(draft)
+    return candidates
+
+
 def _rule_based_candidates(source: MemorySource) -> list[MemoryObservationDraft] | None:
     if source.source_type in {"real_interview", "mock_interview"}:
-        try:
-            payload = json.loads(source.content_text)
-        except json.JSONDecodeError:
-            return None
-        raw_items: Any = payload.get("observations") if isinstance(payload, dict) else None
-        if raw_items is None and isinstance(payload, dict) and "topic_key" in payload:
-            raw_items = [payload]
-        if not isinstance(raw_items, list):
-            return None
-        mock_session = (
-            source.source_type == "mock_interview"
-            and payload.get("session_id") == str(source.ref_id)
-            and not payload.get("retry_only")
-        )
-        candidates: list[MemoryObservationDraft] = []
-        for item in raw_items:
-            if not isinstance(item, dict):
-                continue
-            candidate = dict(item)
-            candidate.setdefault("observation_type", "answer_eval")
-            try:
-                if mock_session and "retry_submitted_at" in candidate:
-                    candidates.append(_StoredMockRetry.model_validate(candidate))
-                else:
-                    if not candidate.get("quote"):
-                        candidate["quote"] = source.content_text
-                    candidates.append(MemoryObservationDraft.model_validate(candidate))
-            except ValueError:
-                continue
-        return candidates
-
+        return _interview_candidates(source)
     if source.source_type not in {"resume_claim", "self_check", "jd_target"}:
         return [] if source.source_type == "library_doc" else None
     observation_type = {
@@ -132,7 +146,7 @@ def _rule_based_candidates(source: MemorySource) -> list[MemoryObservationDraft]
             if normalize_term(alias)
         ):
             matched[topic.topic_key] = topic
-    candidates = []
+    candidates: list[MemoryObservationDraft] = []
     for topic in matched.values():
         quote = _quote_for_topic(topic, source.content_text)
         if quote:

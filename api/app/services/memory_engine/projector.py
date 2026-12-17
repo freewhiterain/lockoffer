@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from itertools import combinations
@@ -15,7 +15,7 @@ from app.services.memory_engine.corrections import (
     extract_correction_note,
     replace_correction_note,
 )
-from app.services.memory_engine.gate import GateResult
+from app.services.memory_engine.gate import GateResult, GateStatus
 from app.services.memory_engine.inferencer import InferenceState
 from app.services.memory_engine.taxonomy import TAXONOMY
 
@@ -83,6 +83,92 @@ def _candidate(
     )
 
 
+def _topic_issues(
+    *,
+    user_id: UUID,
+    topic_key: str,
+    status: GateStatus,
+    evidence: Sequence[ProjectionObservation],
+    jd_target: bool,
+    missing_from_resume: bool,
+) -> Iterator[_IssueCandidate]:
+    assessments = [
+        item
+        for item in evidence
+        if item.source_type in {"real_interview", "mock_interview"}
+        and item.observation_type == "answer_eval"
+    ]
+    if status == "mastered" and missing_from_resume:
+        yield _candidate(
+            user_id=user_id,
+            issue_type="resume_underclaim",
+            topic_key=topic_key,
+            title_suffix="已熟练掌握，可补充到主简历",
+            severity="low",
+            evidence=assessments,
+        )
+    if status not in {"gap", "at_risk"}:
+        return
+
+    if jd_target:
+        requirements = [
+            item
+            for item in evidence
+            if item.source_type == "jd_target" and item.observation_type == "jd_requirement"
+        ]
+        yield _candidate(
+            user_id=user_id,
+            issue_type="knowledge_gap",
+            topic_key=topic_key,
+            title_suffix="存在待补足的知识缺口",
+            severity="high" if status == "gap" else "medium",
+            evidence=[*requirements, *assessments],
+        )
+
+    claims = [
+        item
+        for item in evidence
+        if item.source_type == "resume_claim"
+        and item.observation_type == "resume_claim"
+        and any(term in item.quote for term in _HIGH_CLAIM_TERMS)
+    ]
+    if claims:
+        yield _candidate(
+            user_id=user_id,
+            issue_type="resume_overclaim",
+            topic_key=topic_key,
+            title_suffix="的简历表述高于面试证据",
+            severity="high",
+            evidence=[*claims, *assessments],
+        )
+
+
+def _story_issues(
+    user_id: UUID, observations: Sequence[ProjectionObservation]
+) -> Iterator[_IssueCandidate]:
+    low_clarity: dict[tuple[str, str], list[ProjectionObservation]] = defaultdict(list)
+    for observation in observations:
+        if (
+            observation.source_type in {"real_interview", "mock_interview"}
+            and observation.observation_type == "experience_clarity"
+            and observation.score_normalized is not None
+            and observation.score_normalized < 0.6
+        ):
+            low_clarity[(observation.topic_key, observation.ref_id)].append(observation)
+    for (topic_key, ref_id), evidence in low_clarity.items():
+        if len({item.id for item in evidence}) < 2:
+            continue
+        yield _candidate(
+            user_id=user_id,
+            issue_type="story_unclear",
+            topic_key=topic_key,
+            title_suffix="的项目经历需要补充细节",
+            severity="medium",
+            evidence=evidence,
+            scope=ref_id,
+        )
+
+
 def _build_issue_candidates(
     *,
     user_id: UUID,
@@ -102,96 +188,18 @@ def _build_issue_candidates(
     for topic_key, projection in topics.items():
         if topic_key not in TAXONOMY:
             raise ValueError(f"unknown memory topic: {topic_key}")
-        evidence = by_topic.get(topic_key, [])
-        if topic_key in jd_topic_keys and projection.gate.status in {"gap", "at_risk"}:
-            direct_evidence = [
-                item
-                for item in evidence
-                if item.source_type in {"real_interview", "mock_interview"}
-                and item.observation_type == "answer_eval"
-            ]
-            target_evidence = [
-                item
-                for item in evidence
-                if item.source_type == "jd_target" and item.observation_type == "jd_requirement"
-            ]
-            severity = "high" if projection.gate.status == "gap" else "medium"
-            issue = _candidate(
-                user_id=user_id,
-                issue_type="knowledge_gap",
-                topic_key=topic_key,
-                title_suffix="存在待补足的知识缺口",
-                severity=severity,
-                evidence=[*target_evidence, *direct_evidence],
-            )
-            candidates[issue.issue_key] = issue
-
-        high_resume_claims = [
-            item
-            for item in evidence
-            if item.source_type == "resume_claim"
-            and item.observation_type == "resume_claim"
-            and any(term in item.quote for term in _HIGH_CLAIM_TERMS)
-        ]
-        if high_resume_claims and projection.gate.status in {"gap", "at_risk"}:
-            assessment_evidence = [
-                item
-                for item in evidence
-                if item.source_type in {"real_interview", "mock_interview"}
-                and item.observation_type == "answer_eval"
-            ]
-            issue = _candidate(
-                user_id=user_id,
-                issue_type="resume_overclaim",
-                topic_key=topic_key,
-                title_suffix="的简历表述高于面试证据",
-                severity="high",
-                evidence=[*high_resume_claims, *assessment_evidence],
-            )
-            candidates[issue.issue_key] = issue
-
-        if (
-            has_primary_resume
-            and topic_key not in primary_resume_topic_keys
-            and projection.gate.status == "mastered"
-        ):
-            assessment_evidence = [
-                item
-                for item in evidence
-                if item.source_type in {"real_interview", "mock_interview"}
-                and item.observation_type == "answer_eval"
-            ]
-            issue = _candidate(
-                user_id=user_id,
-                issue_type="resume_underclaim",
-                topic_key=topic_key,
-                title_suffix="已熟练掌握，可补充到主简历",
-                severity="low",
-                evidence=assessment_evidence,
-            )
-            candidates[issue.issue_key] = issue
-
-    low_clarity: dict[tuple[str, str], list[ProjectionObservation]] = defaultdict(list)
-    for observation in observations:
-        if (
-            observation.source_type in {"real_interview", "mock_interview"}
-            and observation.observation_type == "experience_clarity"
-            and observation.score_normalized is not None
-            and observation.score_normalized < 0.6
-        ):
-            low_clarity[(observation.topic_key, observation.ref_id)].append(observation)
-    for (topic_key, ref_id), evidence in low_clarity.items():
-        if len({item.id for item in evidence}) < 2:
-            continue
-        issue = _candidate(
+        issues = _topic_issues(
             user_id=user_id,
-            issue_type="story_unclear",
             topic_key=topic_key,
-            title_suffix="的项目经历需要补充细节",
-            severity="medium",
-            evidence=evidence,
-            scope=ref_id,
+            status=projection.gate.status,
+            evidence=by_topic.get(topic_key, []),
+            jd_target=topic_key in jd_topic_keys,
+            missing_from_resume=has_primary_resume and topic_key not in primary_resume_topic_keys,
         )
+        for issue in issues:
+            candidates[issue.issue_key] = issue
+
+    for issue in _story_issues(user_id, observations):
         candidates[issue.issue_key] = issue
     return candidates
 
@@ -226,30 +234,9 @@ def _build_edges(
     ]
 
 
-async def project_memory(
-    db: AsyncSession,
-    *,
-    user_id: UUID,
-    topics: Mapping[str, TopicProjection],
-    observations: Sequence[ProjectionObservation],
-    jd_topic_keys: set[str] | frozenset[str],
-    primary_resume_topic_keys: set[str] | frozenset[str] = frozenset(),
-    has_primary_resume: bool = False,
+async def _reconcile_states(
+    db: AsyncSession, user_id: UUID, topics: Mapping[str, TopicProjection]
 ) -> None:
-    """Replace one user's derived graph and reconcile their stable issue states."""
-    if not set(jd_topic_keys).issubset(TAXONOMY):
-        raise ValueError("jd_topic_keys must use controlled memory topics")
-    if not set(primary_resume_topic_keys).issubset(TAXONOMY):
-        raise ValueError("primary_resume_topic_keys must use controlled memory topics")
-    candidates = _build_issue_candidates(
-        user_id=user_id,
-        topics=topics,
-        observations=observations,
-        jd_topic_keys=jd_topic_keys,
-        primary_resume_topic_keys=primary_resume_topic_keys,
-        has_primary_resume=has_primary_resume,
-    )
-
     existing_states = list(
         (await db.scalars(select(KnowledgeState).where(KnowledgeState.user_id == user_id))).all()
     )
@@ -279,6 +266,13 @@ async def project_memory(
             for field, value in values.items():
                 setattr(row, field, value)
 
+
+async def _replace_edges(
+    db: AsyncSession,
+    user_id: UUID,
+    topics: Mapping[str, TopicProjection],
+    observations: Sequence[ProjectionObservation],
+) -> None:
     existing_edges = list(
         (await db.scalars(select(KnowledgeEdge).where(KnowledgeEdge.user_id == user_id))).all()
     )
@@ -287,6 +281,10 @@ async def project_memory(
     for edge in _build_edges(user_id, topics, observations):
         db.add(edge)
 
+
+async def _reconcile_issues(
+    db: AsyncSession, user_id: UUID, candidates: Mapping[str, _IssueCandidate]
+) -> None:
     existing_issues = list(
         (await db.scalars(select(MemoryIssue).where(MemoryIssue.user_id == user_id))).all()
     )
@@ -323,4 +321,32 @@ async def project_memory(
         if issue.issue_key not in candidates and issue.status in _ISSUE_STATUS_ACTIVE:
             issue.status = "resolved"
 
+
+async def project_memory(
+    db: AsyncSession,
+    *,
+    user_id: UUID,
+    topics: Mapping[str, TopicProjection],
+    observations: Sequence[ProjectionObservation],
+    jd_topic_keys: set[str] | frozenset[str],
+    primary_resume_topic_keys: set[str] | frozenset[str] = frozenset(),
+    has_primary_resume: bool = False,
+) -> None:
+    """Replace one user's derived graph and reconcile their stable issue states."""
+    if not set(jd_topic_keys).issubset(TAXONOMY):
+        raise ValueError("jd_topic_keys must use controlled memory topics")
+    if not set(primary_resume_topic_keys).issubset(TAXONOMY):
+        raise ValueError("primary_resume_topic_keys must use controlled memory topics")
+    candidates = _build_issue_candidates(
+        user_id=user_id,
+        topics=topics,
+        observations=observations,
+        jd_topic_keys=jd_topic_keys,
+        primary_resume_topic_keys=primary_resume_topic_keys,
+        has_primary_resume=has_primary_resume,
+    )
+
+    await _reconcile_states(db, user_id, topics)
+    await _replace_edges(db, user_id, topics, observations)
+    await _reconcile_issues(db, user_id, candidates)
     await db.flush()

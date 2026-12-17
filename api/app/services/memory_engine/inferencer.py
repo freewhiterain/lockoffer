@@ -148,6 +148,41 @@ def _mastery_score(mu: float) -> int:
     return round(100.0 * _sigmoid(1.15 * mu))
 
 
+def _apply_observation(
+    states: dict[str, _MutableState],
+    observation: InferenceObservation,
+) -> None:
+    score = observation.score_normalized
+    effective_weight = observation.reliability * observation.weight_fraction
+    if score is None or effective_weight <= 0.0:
+        return
+
+    state = states[observation.topic_key]
+    _decay(state, observation.observed_at)
+    delta_mu = _posterior_update(
+        state,
+        score=score,
+        difficulty_level=observation.difficulty_level,
+        effective_weight=effective_weight,
+    )
+    if observation.is_assessed_answer:
+        state.last_assessed_at = observation.observed_at
+        if score >= 0.65:
+            state.stability_days = min(720.0, state.stability_days * 1.45)
+        else:
+            state.stability_days = max(30.0, state.stability_days * 0.5)
+
+    # Siblings share the ability change, not direct assessment or stability evidence.
+    if delta_mu:
+        for sibling_key in _SIBLINGS[observation.topic_key]:
+            sibling = states[sibling_key]
+            _decay(sibling, observation.observed_at)
+            sibling.mu = min(
+                _THETA_MAX,
+                max(_THETA_MIN, sibling.mu + _SHARED_FACTOR_RHO * delta_mu),
+            )
+
+
 def infer_all(
     observations: Iterable[InferenceObservation],
     *,
@@ -164,34 +199,7 @@ def infer_all(
         # External material cannot become ability evidence through a stale source weight.
         if observation.observed_at > as_of or not RELIABILITY_WEIGHTS.get(observation.source_type):
             continue
-        score = observation.score_normalized
-        effective_weight = observation.reliability * observation.weight_fraction
-        if score is None or effective_weight <= 0.0:
-            continue
-
-        state = mutable[observation.topic_key]
-        _decay(state, observation.observed_at)
-        delta_mu = _posterior_update(
-            state,
-            score=score,
-            difficulty_level=observation.difficulty_level,
-            effective_weight=effective_weight,
-        )
-        if observation.is_assessed_answer:
-            state.last_assessed_at = observation.observed_at
-            if score >= 0.65:
-                state.stability_days = min(720.0, state.stability_days * 1.45)
-            else:
-                state.stability_days = max(30.0, state.stability_days * 0.5)
-
-        if delta_mu:
-            for sibling_key in _SIBLINGS[observation.topic_key]:
-                sibling = mutable[sibling_key]
-                _decay(sibling, observation.observed_at)
-                sibling.mu = min(
-                    _THETA_MAX,
-                    max(_THETA_MIN, sibling.mu + _SHARED_FACTOR_RHO * delta_mu),
-                )
+        _apply_observation(mutable, observation)
 
     results: dict[str, InferenceState] = {}
     for topic_key in sorted(mutable):

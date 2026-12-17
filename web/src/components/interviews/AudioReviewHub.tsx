@@ -1,94 +1,448 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
-import { ArrowRight, AudioLines, Check, FileAudio2, FileUp, LoaderCircle, Mic, RefreshCw } from "lucide-react";
-import AppSelect from "@/components/ui/AppSelect";
-import CircleBadge from "@/components/ui/CircleBadge";
+import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import {
+  ArrowUpRight,
+  AudioLines,
+  Check,
+  ChevronRight,
+  FileAudio2,
+  History,
+  Mic,
+  RefreshCw,
+  Square,
+  Upload,
+  X,
+} from "lucide-react";
+import { Loading, Notice } from "@/components/kit";
 import { apiRequest } from "@/lib/api";
-import { formatBytes, formatShortDate, INTERVIEW_TYPE_LABELS } from "@/lib/format";
-import type { ApplicationBoard } from "@/lib/types";
+import { formatBytes, formatClock, formatShortDate } from "@/lib/format";
+import type { ApplicationBoard, InterviewOverview } from "@/lib/types";
+import { message, useData, useTask } from "./shared";
+import s from "./practice.module.css";
 
-type JobStatus = { id?: string; status?: string; stage?: string; current_step?: string; progress?: number; session_id?: string; result?: { session_id?: string }; error?: string; message?: string };
-type ReviewItem = { id: string; status: string; interview_type: string; total_score: number | null; created_at: string | null; session_kind?: string; session_id?: string };
-const maxBytes = 150 * 1024 * 1024;
-const accepted = [".mp3", ".m4a", ".wav", ".ogg", ".webm"];
-const steps = ["转写音频", "分析问答与考点", "写入长期记忆"];
-const card = "rounded-2xl border border-slate-200 bg-white p-5 shadow-sm";
+type Review = InterviewOverview["sessions"][number] & { session_kind: string };
+type Upload = { job_id: string; session_id: string };
+type Job = {
+  status: "pending" | "running" | "completed" | "failed";
+  progress: number;
+  error_message?: string;
+  result?: { session_id: string };
+};
+const maxSize = 150 * 1024 * 1024;
+const extensions = [".mp3", ".wav", ".m4a", ".ogg", ".webm"];
+
+function HistoryList() {
+  const { data, error, reload } = useData<{ items: Review[] }>("/interviews/sessions");
+  const reviews = data?.items.filter((record) => record.session_kind === "real_audio_review") ?? [];
+  const active = reviews.some((record) => record.status === "evaluating");
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setTimeout(reload, 8000);
+    return () => window.clearTimeout(timer);
+  }, [active, reload]);
+  return (
+    <aside className="panel stack">
+      <div className="between">
+        <h2 className={s.headingIcon}>
+          <History />
+          录音记录
+        </h2>
+        <button className="icon-button" aria-label="刷新录音记录" onClick={reload}>
+          <RefreshCw size={16} />
+        </button>
+      </div>
+      {error ? (
+        <Notice retry={reload}>{error}</Notice>
+      ) : !data ? (
+        <Loading />
+      ) : !reviews.length ? (
+        <p className="muted">
+          第一份报告会出现在这里。你可以逐题核对原话，再标记面试实际考到的主题。
+        </p>
+      ) : (
+        <div className={s.rows}>
+          {reviews.map((record) => (
+            <div className={s.lineItem} key={record.id}>
+              <div>
+                <strong>{formatShortDate(record.created_at)}</strong>
+                <p className="muted">
+                  {record.total_score != null ? "综合得分 " + record.total_score : "录音复盘"}
+                </p>
+              </div>
+              {record.status === "completed" ? (
+                <Link className={s.link} href={"/interviews/" + record.id + "/report"}>
+                  查看报告
+                  <ChevronRight size={15} />
+                </Link>
+              ) : (
+                <span className={record.status === "failed" ? s.warn : "badge"}>
+                  {record.status === "failed" ? "处理失败" : "整理中"}
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </aside>
+  );
+}
+
+function Processing({
+  upload,
+  reset,
+  complete,
+}: {
+  upload: Upload;
+  reset: () => void;
+  complete: () => void;
+}) {
+  const [job, setJob] = useState<Job>({ status: "pending", progress: 0 });
+  const [error, setError] = useState("");
+  const [version, setVersion] = useState(0);
+  function retry() {
+    setError("");
+    setVersion((n) => n + 1);
+  }
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: number;
+    async function check() {
+      try {
+        const status = await apiRequest<Job>("/jobs/" + upload.job_id, {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        setJob(status);
+        if (status.status === "failed" || status.status === "completed") complete();
+        else timer = window.setTimeout(check, 1800);
+      } catch (e) {
+        if (!controller.signal.aborted) setError(message(e));
+      }
+    }
+    void check();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [upload, version, complete]);
+  const done = job.status === "completed";
+  const failed = job.status === "failed";
+  const phase =
+    job.status === "pending"
+      ? "已上传，正在排队"
+      : job.progress < 45
+        ? "转写录音"
+        : job.progress < 70
+          ? "整理问题与回答"
+          : job.progress < 88
+            ? "分析考点"
+            : "汇总报告";
+  return (
+    <section className="panel stack">
+      <div className="between">
+        <h2 className={s.headingIcon}>
+          {done ? <Check /> : <AudioLines />}
+          {done ? "复盘报告已生成" : failed ? "录音未处理完成" : "正在整理录音"}
+        </h2>
+        {!done && !failed && (
+          <button className="icon-button" aria-label="刷新处理进度" onClick={retry}>
+            <RefreshCw size={16} />
+          </button>
+        )}
+      </div>
+      {error && <Notice retry={retry}>{error}</Notice>}
+      {failed ? (
+        <Notice>{job.error_message || "处理失败，请检查录音格式和语音服务后重试。"}</Notice>
+      ) : done ? (
+        <Link
+          className="button"
+          href={"/interviews/" + (job.result?.session_id || upload.session_id) + "/report"}
+        >
+          查看复盘报告
+          <ArrowUpRight size={16} />
+        </Link>
+      ) : (
+        <div className={s.callout} role="status">
+          <div className="between">
+            <strong>{phase}</strong>
+            {job.progress}%
+          </div>
+          <progress aria-label="复盘处理进度" max={100} value={job.progress} />
+          <p>可以先离开，稍后从录音记录查看报告。</p>
+        </div>
+      )}
+      <button className="button secondary" onClick={reset}>
+        {failed ? "重新选择录音" : "添加另一段录音"}
+      </button>
+    </section>
+  );
+}
+
+function FilePreview({ file, clear, busy }: { file: File; clear: () => void; busy: boolean }) {
+  const [src, setSrc] = useState("");
+  useEffect(() => {
+    if (!URL.createObjectURL) return;
+    const url = URL.createObjectURL(file);
+    setSrc(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  return (
+    <div className={s.callout}>
+      <div className="between">
+        <div className={s.headingIcon}>
+          <FileAudio2 />
+          {file.name}
+        </div>
+        <button className="icon-button" disabled={busy} onClick={clear} aria-label="移除录音">
+          <X size={17} />
+        </button>
+      </div>
+      <small>{formatBytes(file.size)}</small>
+      {src && <audio controls preload="metadata" src={src} aria-label="试听面试录音" />}
+    </div>
+  );
+}
+
+function Intake({ onUpload }: { onUpload: (upload: Upload) => void }) {
+  const board = useData<ApplicationBoard>("/applications/board");
+  const [application, setApplication] = useState("");
+  const [file, setFile] = useState<File>();
+  const [drag, setDrag] = useState(false);
+  const [error, setError] = useState("");
+  const [phase, setPhase] = useState<"idle" | "opening" | "recording" | "closing">("idle");
+  const [seconds, setSeconds] = useState(0);
+  const task = useTask();
+  const recorder = useRef<MediaRecorder | null>(null);
+  const mounted = useRef(false);
+  const recording = phase === "recording";
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      const current = recorder.current;
+      if (current) {
+        current.onstop = null;
+        current.ondataavailable = null;
+        if (current.state !== "inactive") current.stop();
+        current.stream.getTracks().forEach((t) => t.stop());
+      }
+    };
+  }, []);
+  useEffect(() => {
+    if (!recording) return;
+    const start = Date.now();
+    const id = window.setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => window.clearInterval(id);
+  }, [recording]);
+  function choose(next?: File) {
+    if (!next) return;
+    setError("");
+    if (!extensions.some((ext) => next.name.toLowerCase().endsWith(ext)))
+      return setError("请使用 MP3、WAV、M4A、OGG 或 WEBM 音频。");
+    if (!next.size) return setError("录音为空，请重新录制或选择其他文件。");
+    if (next.size > maxSize) return setError("录音不能超过 150 MiB，请选择较小的文件。");
+    setFile(next);
+  }
+  async function record() {
+    setPhase("opening");
+    setError("");
+    setSeconds(0);
+    let stream: MediaStream | undefined;
+    try {
+      if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder)
+        throw new Error("当前设备无法录音，请直接上传音频文件。");
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!mounted.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      const current = new MediaRecorder(stream);
+      const chunks: Blob[] = [];
+      let size = 0;
+      let failed = false;
+      current.ondataavailable = (event) => {
+        if (!event.data.size) return;
+        chunks.push(event.data);
+        size += event.data.size;
+        if (size > maxSize && current.state === "recording") current.stop();
+      };
+      current.onerror = () => {
+        failed = true;
+        current.stream.getTracks().forEach((t) => t.stop());
+      };
+      current.onstop = () => {
+        recorder.current = null;
+        current.stream.getTracks().forEach((t) => t.stop());
+        if (!mounted.current) return;
+        setPhase("idle");
+        if (failed) {
+          setError("录音中断，请检查麦克风后重试。");
+          return;
+        }
+        const type = current.mimeType || chunks[0]?.type || "audio/webm";
+        const suffix = type.includes("mp4")
+          ? "m4a"
+          : type.includes("ogg")
+            ? "ogg"
+            : type.includes("wav")
+              ? "wav"
+              : "webm";
+        choose(new File(chunks, "面试录音-" + Date.now() + "." + suffix, { type }));
+      };
+      current.start(1000);
+      recorder.current = current;
+      setPhase("recording");
+    } catch (e) {
+      stream?.getTracks().forEach((t) => t.stop());
+      if (mounted.current) {
+        setPhase("idle");
+        setError(
+          e instanceof DOMException ? "无法开始录音，请检查麦克风权限或选择文件。" : message(e),
+        );
+      }
+    }
+  }
+  function stop() {
+    if (recorder.current?.state !== "recording") return;
+    setPhase("closing");
+    recorder.current.stop();
+  }
+  function upload() {
+    if (!file) return;
+    void task.run(async () => {
+      const form = new FormData();
+      form.append("file", file);
+      if (application) form.append("application_id", application);
+      const result = await apiRequest<Upload>("/reviews/upload-audio", {
+        method: "POST",
+        body: form,
+      });
+      if (!result.job_id || !result.session_id)
+        throw new Error("没有收到复盘任务编号，请刷新录音记录确认上传结果。");
+      onUpload(result);
+    });
+  }
+  return (
+    <section className="panel stack">
+      <h2>添加面试录音</h2>
+      {file ? (
+        <FilePreview file={file} busy={task.busy} clear={() => setFile(undefined)} />
+      ) : phase === "idle" ? (
+        <>
+          <label
+            className={s.file}
+            data-dragging={drag}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDrag(true);
+            }}
+            onDragLeave={() => setDrag(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDrag(false);
+              choose(e.dataTransfer.files[0]);
+            }}
+          >
+            <Upload size={25} />
+            <strong>选择录音或拖放文件到这里</strong>
+            <small className="muted">MP3、WAV、M4A、OGG 或 WEBM，最大 150 MiB</small>
+            <input
+              type="file"
+              aria-label="选择录音"
+              accept={extensions.join(",")}
+              onChange={(e) => {
+                choose(e.target.files?.[0]);
+                e.target.value = "";
+              }}
+            />
+          </label>
+          <button className="button secondary" onClick={record}>
+            <Mic size={16} />
+            使用麦克风录制
+          </button>
+        </>
+      ) : (
+        <div className={s.stage}>
+          <h3 role="status">
+            {recording
+              ? "正在录制"
+              : phase === "opening"
+                ? "正在请求麦克风权限…"
+                : "正在生成录音文件…"}
+          </h3>
+          <div className="between">
+            <strong>{formatClock(seconds)}</strong>
+            <button className="button secondary" disabled={!recording} onClick={stop}>
+              <Square size={15} />
+              结束录音
+            </button>
+          </div>
+          <small>录制结束后可先试听，确认后再上传。</small>
+        </div>
+      )}
+      {error && <Notice>{error}</Notice>}
+      <label className="field">
+        关联投递（可选）
+        <select
+          value={application}
+          onChange={(e) => setApplication(e.target.value)}
+          disabled={task.busy}
+        >
+          <option value="">不关联投递</option>
+          {board.data?.columns
+            .flatMap((column) => column.items)
+            .map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.company} · {item.title}
+              </option>
+            ))}
+        </select>
+      </label>
+      {board.error && <Notice retry={board.reload}>{board.error}</Notice>}
+      <p className="muted">
+        录制或上传前，请确认已获参与者同意。开始复盘后会转写对话、分析问答，并将有效考点记入复习记录。
+      </p>
+      {file && task.error && <Notice>{task.error}</Notice>}
+      {file && (
+        <button className="button" disabled={task.busy} onClick={upload}>
+          <AudioLines size={17} />
+          {task.busy ? "正在上传…" : "开始复盘"}
+        </button>
+      )}
+    </section>
+  );
+}
 
 export default function AudioReviewHub() {
-  const router = useRouter();
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [file, setFile] = useState<File | null>(null);
-  const [board, setBoard] = useState<ApplicationBoard | null>(null);
-  const [applicationId, setApplicationId] = useState("");
-  const [reviews, setReviews] = useState<ReviewItem[]>([]);
-  const [dragging, setDragging] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [jobId, setJobId] = useState("");
-  const [job, setJob] = useState<JobStatus | null>(null);
-  const [error, setError] = useState("");
-  const [recording, setRecording] = useState(false);
-  const [seconds, setSeconds] = useState(0);
-  const [recorder, setRecorder] = useState<MediaRecorder | null>(null);
-  const chunks = useRef<BlobPart[]>([]);
-  const applications = useMemo(() => board?.columns.flatMap((column) => column.items) ?? [], [board]);
-
-  useEffect(() => {
-    let active = true;
-    Promise.all([apiRequest<ApplicationBoard>("/applications/board"), apiRequest<ReviewItem[] | { items?: ReviewItem[]; sessions?: ReviewItem[] }>("/interviews/sessions")])
-      .then(([apps, response]) => { if (active) { const sessions = Array.isArray(response) ? response : response.items ?? response.sessions ?? []; setBoard(apps); setReviews(sessions.filter((session) => session.session_kind === "real" || session.session_kind === "audio_review").slice(0, 5)); } })
-      .catch(() => undefined);
-    return () => { active = false; };
-  }, []);
-  useEffect(() => { if (!recording) return; const timer = window.setInterval(() => setSeconds((value) => value + 1), 1000); return () => window.clearInterval(timer); }, [recording]);
-  useEffect(() => {
-    if (!jobId) return;
-    let active = true;
-    const poll = async () => {
-      try { const status = await apiRequest<JobStatus>(`/jobs/${jobId}`); if (!active) return; setJob(status); if (!["completed", "failed", "error"].includes(status.status ?? "")) window.setTimeout(poll, 1800); }
-      catch (e) { if (active) setError(e instanceof Error ? e.message : "获取复盘进度失败"); }
-    };
-    void poll(); return () => { active = false; };
-  }, [jobId]);
-  useEffect(() => () => { recorder?.stream.getTracks().forEach((track) => track.stop()); }, [recorder]);
-
-  const validateFile = (candidate: File | undefined) => {
-    setError("");
-    if (!candidate) return;
-    if (!accepted.some((ext) => candidate.name.toLowerCase().endsWith(ext))) { setError("请上传 MP3、M4A、WAV、OGG 或 WEBM 音频。"); return; }
-    if (candidate.size > maxBytes) { setError("音频文件不能超过 150 MiB。"); return; }
-    setFile(candidate); setJob(null); setJobId("");
-  };
-  const upload = async (recordedFile?: File) => {
-    const source = recordedFile ?? file;
-    if (!source) { setError("请先选择一段面试录音。"); return; }
-    const form = new FormData(); form.append("file", source); if (applicationId) form.append("application_id", applicationId);
-    setUploading(true); setError(""); setJob(null);
-    try { const result = await apiRequest<{ job_id?: string; id?: string; status?: string }>("/reviews/upload-audio", { method: "POST", body: form }); const id = result.job_id ?? result.id; if (!id) throw new Error("上传成功，但没有收到处理任务编号"); setJobId(id); setJob({ status: result.status ?? "queued" }); setFile(null); }
-    catch (e) { setError(e instanceof Error ? e.message : "录音上传失败"); }
-    finally { setUploading(false); }
-  };
-  const startRecording = async () => {
-    try { const stream = await navigator.mediaDevices.getUserMedia({ audio: true }); const next = new MediaRecorder(stream); chunks.current = []; next.ondataavailable = (event) => { if (event.data.size) chunks.current.push(event.data); }; next.onstop = () => { const blob = new Blob(chunks.current, { type: next.mimeType || "audio/webm" }); const audioFile = new File([blob], `面试录音-${Date.now()}.webm`, { type: blob.type }); setRecording(false); setRecorder(null); void upload(audioFile); }; next.start(); setRecorder(next); setSeconds(0); setRecording(true); setError(""); }
-    catch (e) { setError(e instanceof Error ? e.message : "无法访问麦克风，请检查浏览器权限。"); }
-  };
-  const finishRecording = () => recorder?.state === "recording" && recorder.stop();
-  const activeStep = (() => { const value = job?.current_step ?? job?.stage ?? ""; const matched = steps.findIndex((step) => value.includes(step)); if (matched >= 0) return matched; const progress = job?.progress; return typeof progress === "number" ? Math.min(2, Math.floor(progress > 1 ? progress / 34 : progress * 3)) : 0; })();
-  const sessionId = job?.session_id ?? job?.result?.session_id;
-  const completed = job?.status === "completed";
-
-  return <main className="space-y-5 pb-8 text-slate-800"><header><p className="text-sm font-medium text-teal-700">让真实表现成为下一次的准备</p><h1 className="mt-1 text-2xl font-semibold tracking-tight text-[#0f3d3e]">录音复盘</h1><p className="mt-1 text-sm text-slate-500">上传或现场录制面试音频，自动整理问答、考点与长期记忆。</p></header>
-    {error && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div>}
-    <div className="grid gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(300px,.8fr)]">
-      <section className={card}><div className="flex items-start justify-between gap-3"><div><h2 className="font-semibold text-slate-900">添加面试录音</h2><p className="mt-1 text-xs text-slate-500">支持 MP3、M4A、WAV、OGG、WEBM，单个文件不超过 150 MiB</p></div><span className="grid h-10 w-10 place-items-center rounded-xl bg-teal-50 text-teal-800"><AudioLines size={19}/></span></div>
-        <div onDragEnter={(e) => { e.preventDefault(); setDragging(true); }} onDragOver={(e) => e.preventDefault()} onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }} onDrop={(e) => { e.preventDefault(); setDragging(false); validateFile(e.dataTransfer.files[0]); }} className={`mt-5 rounded-2xl border border-dashed p-7 text-center transition ${dragging ? "border-teal-500 bg-teal-50" : "border-slate-300 bg-slate-50/80"}`}><span className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-white text-teal-700 shadow-sm"><FileUp size={21}/></span><p className="mt-3 text-sm font-semibold text-slate-800">拖放录音文件到这里</p><p className="mt-1 text-xs text-slate-500">也可以从设备中选择音频</p><input ref={inputRef} type="file" accept={accepted.join(",")} className="hidden" onChange={(e) => validateFile(e.target.files?.[0])}/><button onClick={() => inputRef.current?.click()} className="mt-4 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-teal-300 hover:text-teal-800">选择录音</button></div>
-        {file && <div className="mt-3 flex items-center gap-3 rounded-xl border border-teal-100 bg-teal-50/60 p-3"><FileAudio2 className="text-teal-800" size={18}/><span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium text-slate-800">{file.name}</span><span className="text-xs text-slate-500">{formatBytes(file.size)}</span></span><button onClick={() => void upload()} disabled={uploading} className="rounded-lg bg-[#0f3d3e] px-3 py-2 text-xs font-semibold text-white disabled:opacity-60">{uploading ? "上传中…" : "开始复盘"}</button></div>}
-        <div className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end"><label className="space-y-1.5 text-xs font-medium text-slate-600"><span>关联投递（可选）</span><AppSelect value={applicationId} onChange={setApplicationId} ariaLabel="关联投递" placeholder="不关联投递" options={[{ value: "", label: "不关联投递" }, ...applications.map((application) => ({ value: application.id, label: `${application.company} · ${application.title}` }))]}/></label><button onClick={() => recording ? finishRecording() : void startRecording()} className={`inline-flex h-10 items-center justify-center gap-2 rounded-xl px-4 text-sm font-semibold ${recording ? "bg-rose-600 text-white" : "border border-teal-200 bg-teal-50 text-teal-900 hover:bg-teal-100"}`}><Mic size={16}/>{recording ? `结束录音 ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : "开始录音复盘"}</button></div>
-        {job && <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4"><div className="flex items-center justify-between gap-3"><div className="flex items-center gap-2">{completed ? <Check className="text-teal-700" size={17}/> : <LoaderCircle className="animate-spin text-teal-700" size={17}/>}<p className="text-sm font-semibold text-slate-800">{completed ? "复盘处理完成" : job.status === "failed" || job.status === "error" ? "处理未完成" : "正在整理录音"}</p></div><button onClick={() => setJobId((value) => value)} className="rounded-lg p-1.5 text-slate-400 hover:bg-white"><RefreshCw size={14}/></button></div><div className="mt-4 grid grid-cols-3 gap-2">{steps.map((step, index) => <div key={step}><div className={`h-1.5 rounded-full ${completed || activeStep >= index ? "bg-teal-600" : "bg-slate-200"}`}/><p className={`mt-2 text-[10px] leading-4 ${completed || activeStep === index ? "font-medium text-teal-900" : "text-slate-400"}`}>{step}</p></div>)}</div>{(job.error || job.message) && <p className="mt-2 text-xs text-rose-700">{job.error || job.message}</p>}{sessionId && <button onClick={() => router.push(`/interviews/${sessionId}/report`)} className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-[#0f3d3e] px-3 py-2 text-xs font-semibold text-white">查看复盘报告<ArrowRight size={14}/></button>}</div>}
-      </section>
-      <aside className="rounded-2xl border border-[#0f3d3e] bg-[#0f3d3e] p-5 text-white shadow-sm"><p className="text-xs font-medium text-teal-200">复盘会帮你完成</p><h2 className="mt-1 text-lg font-semibold">从录音中提炼下一步</h2><div className="mt-5 space-y-4">{[[1, "听见回答", "识别对话内容，整理问题与回答脉络。"], [2, "看见表现", "回看表达节奏、回答结构与关键考点。"], [3, "准备下一次", "将有效证据沉淀为长期记忆，辅助后续练习。"]].map(([number, title, description]) => <div key={number} className="flex items-start gap-3"><CircleBadge value={number as number} tone="teal" size="md" className="!bg-white/15 !text-teal-100"/><div><p className="text-sm font-semibold">{title}</p><p className="mt-1 text-xs leading-5 text-teal-100/75">{description}</p></div></div>)}</div><div className="mt-6 rounded-xl border border-white/10 bg-white/5 p-3 text-xs leading-5 text-teal-100/80">录音只用于整理你的面试经历。关联投递后，报告也会显示在对应岗位的练习记录中。</div></aside>
+  const [upload, setUpload] = useState<Upload>();
+  const [refresh, setRefresh] = useState(0);
+  const complete = useCallback(() => setRefresh((n) => n + 1), []);
+  return (
+    <div className={"page " + s.workspace}>
+      <header className="heading">
+        <div>
+          <h1>录音复盘</h1>
+          <p>从真实对话中找出追问、回答依据和可以重新练习的考点。</p>
+        </div>
+        <Link className="button secondary" href="/interviews">
+          模拟面试
+        </Link>
+      </header>
+      <div className="split">
+        {upload ? (
+          <Processing upload={upload} complete={complete} reset={() => setUpload(undefined)} />
+        ) : (
+          <Intake
+            onUpload={(value) => {
+              setUpload(value);
+              complete();
+            }}
+          />
+        )}
+        <HistoryList key={refresh} />
+      </div>
     </div>
-    <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"><div className="flex items-center justify-between border-b border-slate-100 px-5 py-4"><div><h2 className="font-semibold text-slate-900">最近的真实面试复盘</h2><p className="mt-1 text-xs text-slate-500">继续查看已整理的录音报告</p></div><span className="text-xs text-slate-400">{reviews.length} 条记录</span></div>{reviews.length ? <div className="divide-y divide-slate-100">{reviews.map((review) => <button key={review.id} onClick={() => router.push(`/interviews/${review.session_id ?? review.id}/report`)} className="flex w-full items-center gap-3 px-5 py-3.5 text-left hover:bg-slate-50"><span className="grid h-9 w-9 place-items-center rounded-full bg-teal-50 text-teal-800"><AudioLines size={16}/></span><span className="min-w-0 flex-1"><span className="block text-sm font-medium">{INTERVIEW_TYPE_LABELS[review.interview_type] ?? "真实面试"}</span><span className="mt-1 block text-xs text-slate-400">{formatShortDate(review.created_at)}</span></span>{review.total_score != null ? <span className="text-sm font-semibold text-teal-800">{review.total_score} 分</span> : <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs text-amber-800">已复盘</span>}<ArrowRight size={15} className="text-slate-300"/></button>)}</div> : <div className="px-5 py-8 text-center text-sm text-slate-400">完成一次录音复盘后，报告会出现在这里。</div>}</section>
-  </main>;
+  );
 }

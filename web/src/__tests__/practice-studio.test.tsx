@@ -378,3 +378,78 @@ describe("面试报告", () => {
     expect(screen.queryByText("保存面后记录")).toBeNull();
   });
 });
+
+import ReviewsPage from "@/app/(workspace)/reviews/page";
+import UploadPage from "@/app/(workspace)/reviews/upload/page";
+
+describe("录音复盘", () => {
+  it("选择录音后等待确认，投递随 multipart 上传，进度读取失败可以继续查询", async () => {
+    const user = userEvent.setup();
+    const forms: FormData[] = [];
+    let polls = 0;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/applications/board"))
+        return ok({ columns: [{ items: [{ id: "a", company: "公司甲", title: "研发" }] }] });
+      if (url.endsWith("/interviews/sessions"))
+        return ok({
+          items: [
+            {
+              session_kind: "real_audio_review",
+              id: "previous",
+              status: "completed",
+              total_score: 80,
+            },
+            { session_kind: "mock_interview", id: "mock", status: "completed", total_score: 90 },
+          ],
+        });
+      if (url.endsWith("/reviews/upload-audio")) {
+        forms.push(init?.body as FormData);
+        return ok({ job_id: "job", session_id: "current" });
+      }
+      if (url.endsWith("/jobs/job")) {
+        polls++;
+        if (polls === 1)
+          return new Response(JSON.stringify({ message: "连接中断" }), { status: 503 });
+        return ok({ status: "completed", progress: 100, result: { session_id: "current" } });
+      }
+      throw new Error(url);
+    });
+    render(<UploadPage />);
+    expect(await screen.findByRole("link", { name: "查看报告" })).toHaveAttribute(
+      "href",
+      "/interviews/previous/report",
+    );
+    expect(screen.queryByText(/综合得分 90/)).toBeNull();
+    await user.selectOptions(screen.getByRole("combobox"), "a");
+    await user.upload(
+      screen.getByLabelText("选择录音"),
+      new File(["abc"], "面试.WAV", { type: "audio/wav" }),
+    );
+    expect(forms).toHaveLength(0);
+    await user.click(screen.getByText("开始复盘"));
+    expect(await screen.findByText("连接中断")).toBeVisible();
+    await user.click(screen.getByText("重试"));
+    expect(await screen.findByRole("link", { name: "查看复盘报告" })).toHaveAttribute(
+      "href",
+      "/interviews/current/report",
+    );
+    expect(forms).toHaveLength(1);
+    expect(forms[0].get("application_id")).toBe("a");
+    expect((forms[0].get("file") as File).name).toBe("面试.WAV");
+  });
+  it("空文件保留选择入口，不上传", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn(async (url: string) =>
+      ok(url.endsWith("/board") ? { columns: [] } : { items: [] }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    render(<ReviewsPage />);
+    await user.upload(
+      screen.getByLabelText("选择录音"),
+      new File([], "empty.mp3", { type: "audio/mpeg" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("录音为空");
+    expect(screen.queryByText("开始复盘")).toBeNull();
+    expect(fetchMock.mock.calls.some(([url]) => url.includes("upload-audio"))).toBe(false);
+  });
+});

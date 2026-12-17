@@ -86,7 +86,9 @@ describe("面试题库", () => {
         requests.push([path, JSON.parse(String(init?.body))]);
         if (path.endsWith("/feedback")) return ok({ feedback: "useful" });
         return ok({
-          items: [{ source_id: "q", source_type: "web", question_text: "解释设备同步", title: "原文" }],
+          items: [
+            { source_id: "q", source_type: "web", question_text: "解释设备同步", title: "原文" },
+          ],
           role_title: "工业视觉",
           note: "可用",
         });
@@ -104,5 +106,162 @@ describe("面试题库", () => {
     expect(requests.slice(2)).toEqual([
       ["/api/v1/interviews/question-bank/candidates/q/feedback", { feedback: "useful" }],
     ]);
+  });
+});
+
+import Interviews from "@/app/(workspace)/interviews/page";
+import Session from "@/app/(workspace)/interviews/[sessionId]/page";
+
+describe("模拟面试", () => {
+  it("从考点进入，关联投递并提交单题语音练习", async () => {
+    const user = userEvent.setup();
+    nav.params.set("focus", "beh.conflict");
+    nav.params.set("application_id", "application");
+    const create = vi.fn();
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/board"))
+        return ok({
+          columns: [{ items: [{ id: "application", company: "测试公司", title: "工程师" }] }],
+        });
+      if (url.endsWith("/sessions")) {
+        create(JSON.parse(String(init?.body)));
+        return ok({ session: { id: "new" } });
+      }
+      return ok({
+        sessions: [],
+        memory_summary: { assessed_topics: 0, mastered_topics: 0, gap_topics: 0 },
+        issues: [],
+      });
+    });
+    render(<Interviews />);
+    await screen.findByRole("option", { name: /测试公司/ });
+    await user.click(screen.getByRole("button", { name: "语音面试" }));
+    await user.click(screen.getByRole("button", { name: "开始模拟面试" }));
+    await waitFor(() => expect(nav.push).toHaveBeenCalledWith("/interviews/new"));
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        focus_topic_keys: ["beh.conflict"],
+        interview_type: "hr",
+        total_questions: 1,
+        application_id: "application",
+        mode: "voice",
+        days_until_interview: null,
+      }),
+    );
+  });
+  it("按当前追问序号作答，收到 SSE 完成事件后结算", async () => {
+    const user = userEvent.setup();
+    const answers: unknown[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/turns/first/answer")) {
+        answers.push(JSON.parse(String(init?.body)));
+        return new Response("event: done\ndata: {}\n\n");
+      }
+      if (url.endsWith("/finish")) return ok({ report: {} });
+      return ok({
+        session: { status: "active", interview_type: "tech_1" },
+        current_turn_id: answers.length ? null : "first",
+        turns: [
+          {
+            id: "first",
+            turn_index: 1,
+            status: answers.length ? "completed" : "active",
+            topic_key: "beh.conflict",
+            question_text: "你如何化解冲突？",
+            followups: [{ question: "结果如何？" }],
+            answer_text: "我组织了讨论。",
+          },
+        ],
+      });
+    });
+    render(<Session />);
+    await screen.findByText("结果如何？");
+    await user.type(screen.getByRole("textbox", { name: "你的回答" }), "双方同意分批发布");
+    await user.click(screen.getByRole("button", { name: "提交回答" }));
+    await user.click(await screen.findByRole("button", { name: "结束面试并生成报告" }));
+    expect(answers).toEqual([{ expected_followup_index: 1, answer_text: "双方同意分批发布" }]);
+    await waitFor(() => expect(nav.replace).toHaveBeenCalledWith("/interviews/abc/report"));
+  });
+  it("复习保留岗位与考点，使用服务端提供的练习参数", async () => {
+    const user = userEvent.setup();
+    nav.params.set("tab", "review");
+    const practice = {
+      application_id: "application",
+      interview_type: "tech_1",
+      total_questions: 1,
+      focus_topic_keys: ["db.index"],
+    };
+    const create = vi.fn();
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/sessions")) {
+        create(JSON.parse(String(init?.body)));
+        return ok({ session: { id: "again" } });
+      }
+      return ok({
+        items: [
+          {
+            practice,
+            topic_key: "db.index",
+            topic_label: "索引优化",
+            reasons: ["已到复习时间"],
+            due: true,
+            mastery_score: 52,
+          },
+        ],
+        total: 1,
+        due_count: 1,
+      });
+    });
+    render(<Interviews />);
+    await user.click(await screen.findByRole("button", { name: "练一道题" }));
+    await waitFor(() => expect(nav.push).toHaveBeenCalledWith("/interviews/again"));
+    expect(create).toHaveBeenCalledWith(practice);
+  });
+  it("二刷按题目提交并展示前后回答", async () => {
+    const user = userEvent.setup();
+    nav.params.set("tab", "mistakes");
+    const submit = vi.fn();
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/turns/t/retry/start"))
+        return ok({ retry_question_text: "索引为何失效？" });
+      if (url.endsWith("/turns/t/retry/submit")) {
+        submit(JSON.parse(String(init?.body)));
+        return ok({
+          comparison: {
+            retry_score: 86,
+            initial_answer: "没有想法",
+            retry_answer: "发生隐式转换",
+            diff_summary: "能说明原因",
+            retry_evaluation: { improvements: ["用执行计划验证"] },
+          },
+        });
+      }
+      return ok({
+        items: [
+          {
+            turn_id: "t",
+            session_id: "s",
+            topic_label: "索引优化",
+            question_text: "何时使用索引？",
+            status: "pending",
+            initial_score: 42,
+            improvements: [],
+          },
+        ],
+        counts: { pending: 1, needs_practice: 0, passed: 0 },
+        total: 1,
+        page: 1,
+        page_size: 10,
+      });
+    });
+    render(<Interviews />);
+    await user.click(await screen.findByText("二刷这道题"));
+    await user.click(screen.getByText("生成二刷题"));
+    await user.type(await screen.findByRole("textbox"), "发生隐式转换");
+    await user.click(screen.getByText("提交并对比"));
+    expect(await screen.findByText("能说明原因")).toBeVisible();
+    expect(screen.getByText("没有想法")).toBeVisible();
+    expect(screen.getByText("用执行计划验证")).toBeVisible();
+    expect(submit).toHaveBeenCalledWith({ answer_text: "发生隐式转换" });
   });
 });

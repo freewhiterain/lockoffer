@@ -59,7 +59,7 @@ export function useTask() {
       setBusy(false);
     }
   }, []);
-  return { run, busy, error };
+  return { run, busy, error, clearError: () => setError("") };
 }
 
 export type Result<T> = { items: T[]; total: number; page: number; page_size: number };

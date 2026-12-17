@@ -125,7 +125,20 @@ export default function InterviewSessionPage() {
           </button>
         )}
       </header>
-      {task.error && <Notice retry={reload}>{task.error}</Notice>}
+      {task.error && (
+        <Notice
+          retry={
+            disabled
+              ? undefined
+              : () => {
+                  task.clearError();
+                  reload();
+                }
+          }
+        >
+          {task.error}
+        </Notice>
+      )}
       <div className="split">
         {current && !complete ? (
           <section className="stack">

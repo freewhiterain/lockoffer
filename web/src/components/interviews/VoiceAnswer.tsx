@@ -173,13 +173,11 @@ export default function VoiceAnswer({
         recognition.continuous = !autoVad;
         recognition.interimResults = true;
         let transcript = "";
-        let failed = false;
         recognition.onresult = (event) => {
           transcript = Array.from(event.results, (chunk) => chunk[0].transcript).join("");
           if (live.current) setDraft(merge(transcript));
         };
         recognition.onerror = () => {
-          failed = true;
           recognition.onend = () => {};
           endRecording.current = () => {};
           if (live.current) {
@@ -189,7 +187,7 @@ export default function VoiceAnswer({
         };
         recognition.onend = () => {
           endRecording.current = () => {};
-          if (!failed) done(transcript);
+          done(transcript);
         };
         recognition.start();
         endRecording.current = () => {
@@ -208,6 +206,9 @@ export default function VoiceAnswer({
       }
       const recorder = new MediaRecorder(stream);
       const chunks: Blob[] = [];
+      let size = 0;
+      let captureFailed = false;
+      const limit = 25 * 1024 * 1024;
       const monitor = createMicMonitor(stream, {
         enabled: autoVad,
         silenceMs: config.vad_silence_ms,
@@ -219,13 +220,24 @@ export default function VoiceAnswer({
         monitor.stop();
       };
       recorder.ondataavailable = (e) => {
-        if (e.data.size) chunks.push(e.data);
+        if (!e.data.size) return;
+        chunks.push(e.data);
+        size += e.data.size;
+        if (size > limit) endRecording.current();
+      };
+      recorder.onerror = () => {
+        captureFailed = true;
+        monitor.stop();
       };
       recorder.onstop = async () => {
+        endRecording.current = () => {};
         monitor.stop();
         if (!live.current) return;
         change("transcribing");
         try {
+          if (captureFailed) throw new Error("录音中断，请检查麦克风或切换文字作答。");
+          if (!size) throw new Error("没有录到声音，请检查麦克风后重试。");
+          if (size > limit) throw new Error("单次回答不能超过 25 MiB，请缩短录音后重试。");
           const blob = new Blob(chunks, { type: recorder.mimeType });
           const suffix = recorder.mimeType.includes("mp4")
             ? "m4a"
@@ -244,7 +256,7 @@ export default function VoiceAnswer({
           }
         }
       };
-      recorder.start();
+      recorder.start(1000);
       change("listening");
     } catch (e) {
       stream?.getTracks().forEach((t) => t.stop());

@@ -328,7 +328,14 @@ function Intake({ onUpload }: { onUpload: (upload: Upload) => void }) {
     <section className="panel stack">
       <h2>添加面试录音</h2>
       {file ? (
-        <FilePreview file={file} busy={task.busy} clear={() => setFile(undefined)} />
+        <FilePreview
+          file={file}
+          busy={task.busy}
+          clear={() => {
+            task.clearError();
+            setFile(undefined);
+          }}
+        />
       ) : phase === "idle" ? (
         <>
           <label

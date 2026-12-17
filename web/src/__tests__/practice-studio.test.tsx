@@ -6,6 +6,12 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import QuestionBankPage from "@/app/(workspace)/question-bank/page";
 
+import Interviews from "@/app/(workspace)/interviews/page";
+import Session from "@/app/(workspace)/interviews/[sessionId]/page";
+import InterviewReport from "@/app/(workspace)/interviews/[sessionId]/report/page";
+import ReviewsPage from "@/app/(workspace)/reviews/page";
+import UploadPage from "@/app/(workspace)/reviews/upload/page";
+
 const nav = vi.hoisted(() => ({ params: new URLSearchParams(), push: vi.fn(), replace: vi.fn() }));
 vi.mock("next/navigation", () => ({
   useSearchParams: () => nav.params,
@@ -108,9 +114,6 @@ describe("面试题库", () => {
     ]);
   });
 });
-
-import Interviews from "@/app/(workspace)/interviews/page";
-import Session from "@/app/(workspace)/interviews/[sessionId]/page";
 
 describe("模拟面试", () => {
   it("从考点进入，关联投递并提交单题语音练习", async () => {
@@ -266,8 +269,6 @@ describe("模拟面试", () => {
   });
 });
 
-import InterviewReport from "@/app/(workspace)/interviews/[sessionId]/report/page";
-
 const audioReport = {
   session: {
     id: "abc",
@@ -379,9 +380,6 @@ describe("面试报告", () => {
   });
 });
 
-import ReviewsPage from "@/app/(workspace)/reviews/page";
-import UploadPage from "@/app/(workspace)/reviews/upload/page";
-
 describe("录音复盘", () => {
   it("选择录音后等待确认，投递随 multipart 上传，进度读取失败可以继续查询", async () => {
     const user = userEvent.setup();
@@ -451,5 +449,89 @@ describe("录音复盘", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("录音为空");
     expect(screen.queryByText("开始复盘")).toBeNull();
     expect(fetchMock.mock.calls.some(([url]) => url.includes("upload-audio"))).toBe(false);
+  });
+});
+function installRecorder() {
+  const release = vi.fn();
+  const stream = { getTracks: () => [{ stop: release }] };
+  class Recorder {
+    state = "inactive";
+    mimeType = "audio/mp4";
+    stream = stream;
+    ondataavailable?: (event: { data: Blob }) => void;
+    onstop?: () => void;
+    start() {
+      this.state = "recording";
+    }
+    stop() {
+      this.state = "inactive";
+      this.ondataavailable?.({ data: new Blob(["audio"], { type: this.mimeType }) });
+      this.onstop?.();
+    }
+  }
+  vi.stubGlobal("MediaRecorder", Recorder);
+  vi.stubGlobal(
+    "navigator",
+    Object.create(navigator, { mediaDevices: { value: { getUserMedia: async () => stream } } }),
+  );
+  return release;
+}
+
+describe("麦克风使用", () => {
+  it("离开录音复盘时停止采集，尚未确认的录音不会上传", async () => {
+    const user = userEvent.setup();
+    const release = installRecorder();
+    const fetchMock = vi.fn(async (url: string) =>
+      ok(url.endsWith("/board") ? { columns: [] } : { items: [] }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const { unmount } = render(<ReviewsPage />);
+    await user.click(screen.getByRole("button", { name: "使用麦克风录制" }));
+    expect(await screen.findByText("正在录制")).toBeVisible();
+    unmount();
+    expect(release).toHaveBeenCalled();
+    expect(fetchMock.mock.calls.some(([path]) => path.includes("upload-audio"))).toBe(false);
+  });
+  it("语音回答沿用个人识别服务，结果追加到草稿并等待核对", async () => {
+    const user = userEvent.setup();
+    const release = installRecorder();
+    const forms: FormData[] = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/settings/speech"))
+        return ok({ asr_provider: "local_sensevoice", auto_vad: false, tts_provider: "browser" });
+      if (url.endsWith("/speech/transcribe")) {
+        forms.push(init?.body as FormData);
+        return ok({ text: "从日志中确认原因" });
+      }
+      return ok({
+        session: { status: "active", interview_type: "tech_1", blueprint: { mode: "voice" } },
+        current_turn_id: "first",
+        turns: [
+          {
+            id: "first",
+            turn_index: 1,
+            status: "active",
+            topic_key: "beh.conflict",
+            question_text: "你如何解决问题？",
+            followups: [],
+          },
+        ],
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<Session />);
+    await screen.findByText("语音服务转写");
+    expect(screen.getByRole("checkbox", { name: "停顿后结束录音" })).not.toBeChecked();
+    const answer = screen.getByRole("textbox", { name: "你的回答" });
+    await user.type(answer, "回看故障现场");
+    await user.click(screen.getByRole("button", { name: "开始录音" }));
+    expect(answer).toBeDisabled();
+    await user.click(await screen.findByRole("button", { name: /结束录音/ }));
+    await waitFor(() => expect(answer).toHaveValue("回看故障现场\n从日志中确认原因"));
+    expect(answer).toBeEnabled();
+    expect(release).toHaveBeenCalled();
+    expect(forms[0].get("provider")).toBe("local_sensevoice");
+    expect((forms[0].get("file") as File).name).toBe("answer.m4a");
+    expect(fetchMock.mock.calls.some(([path]) => path.endsWith("/answer"))).toBe(false);
   });
 });

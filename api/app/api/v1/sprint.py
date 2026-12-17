@@ -35,8 +35,9 @@ async def create_sprint_pack(
     db: Database,
 ) -> dict[str, Any]:
     pack = await generate_sprint_pack(db, application_id=application_id, user_id=user.id)
+    result = _serialize(pack)
     await db.commit()
-    return _success(request, _serialize(pack))
+    return _success(request, result)
 
 
 @router.get("/{application_id}")

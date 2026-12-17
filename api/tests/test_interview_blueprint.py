@@ -427,6 +427,15 @@ async def test_retry_question_and_sprint_pack_generation(
     fetched = await client.get(f"/api/v1/sprint/{application.id}", headers=headers)
     assert fetched.status_code == 200
     assert fetched.json()["data"]["content"] == content
+    regenerated = await client.post(
+        f"/api/v1/sprint/{application.id}/generate", headers=headers
+    )
+    assert regenerated.status_code == 200
+    refreshed = regenerated.json()["data"]
+    assert refreshed["id"] == generated.json()["data"]["id"]
+    assert refreshed["content"]["generated_at"] != content["generated_at"]
+    latest = await client.get(f"/api/v1/sprint/{application.id}", headers=headers)
+    assert latest.json()["data"] == refreshed
     other_headers = await _register_interview_user(client, "interview-sprint-other@example.com")
     forbidden = await client.get(f"/api/v1/sprint/{application.id}", headers=other_headers)
     assert forbidden.status_code == 404

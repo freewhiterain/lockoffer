@@ -271,16 +271,16 @@ async def generate_sprint_pack(db, *, application_id: UUID, user_id: UUID) -> Sp
         resume=resume,
         user_id=user_id,
     )
-    pack = await db.scalar(
-        select(SprintPack)
-        .where(
-            SprintPack.user_id == user_id,
-            SprintPack.application_id == application_id,
-        )
-        .order_by(SprintPack.updated_at.desc())
-        .limit(1)
+    # The parent exists even on the very first generation. Serialize only publication,
+    # keeping question generation outside the critical section.
+    owner = await db.scalar(
+        select(Application.id)
+        .where(Application.id == application_id, Application.user_id == user_id)
         .with_for_update()
     )
+    if owner is None:
+        raise APIError(404, 40401, "投递记录不存在")
+    pack = await _latest_pack(db, application_id=application_id, user_id=user_id)
     if pack is None:
         pack = SprintPack(
             user_id=user_id,
@@ -291,20 +291,25 @@ async def generate_sprint_pack(db, *, application_id: UUID, user_id: UUID) -> Sp
     else:
         pack.content_json = content.model_dump(mode="json")
     await db.flush()
+    await db.refresh(pack, attribute_names=["updated_at"])
     return pack
 
 
-async def get_sprint_pack(db, *, application_id: UUID, user_id: UUID) -> SprintPack:
-    await _owned_application(db, application_id=application_id, user_id=user_id)
-    pack = await db.scalar(
+async def _latest_pack(db, *, application_id: UUID, user_id: UUID) -> SprintPack | None:
+    return await db.scalar(
         select(SprintPack)
         .where(
             SprintPack.user_id == user_id,
             SprintPack.application_id == application_id,
         )
-        .order_by(SprintPack.updated_at.desc())
+        .order_by(SprintPack.updated_at.desc(), SprintPack.id)
         .limit(1)
     )
+
+
+async def get_sprint_pack(db, *, application_id: UUID, user_id: UUID) -> SprintPack:
+    await _owned_application(db, application_id=application_id, user_id=user_id)
+    pack = await _latest_pack(db, application_id=application_id, user_id=user_id)
     if pack is None:
         raise APIError(404, 40401, "该投递还没有生成突击包")
     return pack

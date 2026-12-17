@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, UniqueConstraint
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, UUIDPrimaryKeyMixin
@@ -18,6 +18,14 @@ class QuestionCandidate(UUIDPrimaryKeyMixin, Base):
             name="feedback",
         ),
         Index("idx_candidate_role_fetch", "user_id", "role_key", "fetched_at"),
+        CheckConstraint("shared_at IS NULL OR feedback IS NOT NULL", name="shared_feedback"),
+        Index(
+            "uq_candidate_vote",
+            "fingerprint",
+            "user_id",
+            unique=True,
+            postgresql_where=text("shared_at IS NOT NULL"),
+        ),
     )
 
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
@@ -29,3 +37,4 @@ class QuestionCandidate(UUIDPrimaryKeyMixin, Base):
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_drawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     feedback: Mapped[str | None] = mapped_column(String(16))
+    shared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

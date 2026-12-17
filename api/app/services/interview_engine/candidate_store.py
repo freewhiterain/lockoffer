@@ -2,11 +2,12 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import QuestionCandidate
+from app.core.responses import APIError
+from app.models import QuestionCandidate, User
 from app.providers.question_search import WebQuestion
 
 UNRATED_LIFETIME = timedelta(days=7)
@@ -44,9 +45,17 @@ async def save_candidates(
         stmt.on_conflict_do_update(
             index_elements=["user_id", "role_key", "fingerprint"],
             set_={
-                "question_text": stmt.excluded.question_text,
-                "source_title": stmt.excluded.source_title,
-                "source_url": stmt.excluded.source_url,
+                # Consent covers the displayed excerpt and its source only.
+                **{
+                    name: case(
+                        (
+                            QuestionCandidate.shared_at.is_not(None),
+                            getattr(QuestionCandidate, name),
+                        ),
+                        else_=getattr(stmt.excluded, name),
+                    )
+                    for name in ("question_text", "source_title", "source_url")
+                },
                 "fetched_at": stmt.excluded.fetched_at,
             },
             where=QuestionCandidate.fetched_at < stmt.excluded.fetched_at,
@@ -87,10 +96,55 @@ async def set_feedback(
     return await db.scalar(
         update(QuestionCandidate)
         .where(QuestionCandidate.id == candidate_id, QuestionCandidate.user_id == user_id)
-        .values(feedback=feedback)
+        .values(
+            feedback=feedback,
+            shared_at=case(
+                (
+                    QuestionCandidate.feedback.is_not_distinct_from(feedback),
+                    QuestionCandidate.shared_at,
+                ),
+                else_=None,
+            ),
+        )
         .returning(QuestionCandidate)
         .execution_options(populate_existing=True)
     )
+
+
+async def set_contribution(
+    db: AsyncSession, *, user_id: UUID, candidate_id: UUID, enabled: bool
+) -> QuestionCandidate:
+    """The latest explicit opt-in for this text replaces any vote under another role."""
+    # Serialize changes across roles for one account. Never accept client-supplied text.
+    email = await db.scalar(select(User.email).where(User.id == user_id).with_for_update())
+    if enabled and email == "demo@lockoffer.ai":
+        raise APIError(403, 40301, "演示账号不能贡献反馈")
+    candidate = QuestionCandidate
+    row = await db.scalar(
+        select(candidate)
+        .where(candidate.user_id == user_id, candidate.id == candidate_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if row is None:
+        raise APIError(404, 40401, "候选题不存在")
+    if enabled and row.feedback is None:
+        raise APIError(409, 40901, "请先评价这道联网候选题")
+    if enabled and row.shared_at is None:
+        await db.execute(
+            update(candidate)
+            .where(
+                candidate.user_id == user_id,
+                candidate.fingerprint == row.fingerprint,
+                candidate.shared_at.is_not(None),
+            )
+            .values(shared_at=None)
+        )
+        row.shared_at = await db.scalar(select(func.clock_timestamp()))
+    elif not enabled:
+        row.shared_at = None
+    await db.flush()
+    return row
 
 
 async def last_fetch(db: AsyncSession, *, user_id: UUID, role_key: str) -> datetime | None:

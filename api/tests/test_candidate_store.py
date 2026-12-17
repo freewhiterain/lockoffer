@@ -11,6 +11,7 @@ from app.services.interview_engine.candidate_store import (
     last_fetch,
     list_candidates,
     save_candidates,
+    set_contribution,
     set_feedback,
 )
 
@@ -101,3 +102,63 @@ async def test_storage_rejects_unknown_feedback(db_session: AsyncSession) -> Non
     [row] = await list_candidates(db, **scope, now=NOW)
     with pytest.raises(IntegrityError):
         await set_feedback(db, user_id=row.user_id, candidate_id=row.id, feedback="verified")
+
+
+async def test_consent_is_explicit_scoped_and_revoked_on_changed_feedback(db_session):
+    from app.core.responses import APIError
+
+    db = db_session
+    user = await _owner(db)
+    other = await _owner(db, "other")
+    scope = dict(user_id=user.id, role_key=ROLE)
+    q = _question(1)
+    await save_candidates(db, **scope, candidates=[q], now=NOW)
+    [item] = await list_candidates(db, **scope, now=NOW)
+    target = dict(user_id=user.id, candidate_id=item.id)
+    with pytest.raises(APIError) as ex:
+        await set_contribution(db, **target, enabled=True)
+    assert ex.value.status_code == 409
+    await set_feedback(db, **target, feedback="useful")
+    assert item.shared_at is None
+    with pytest.raises(APIError) as ex:
+        await set_contribution(db, user_id=other.id, candidate_id=item.id, enabled=True)
+    assert ex.value.status_code == 404
+    shared = (await set_contribution(db, **target, enabled=True)).shared_at
+    assert shared is not None
+    await set_feedback(db, **target, feedback="useful")
+    assert (await set_contribution(db, **target, enabled=True)).shared_at == shared
+    replacement = WebQuestion(q.question_text, "其他来源", "https://other.example.org/q")
+    await save_candidates(db, **scope, candidates=[replacement], now=NOW + timedelta(days=2))
+    [latest] = await list_candidates(db, **scope, now=NOW + timedelta(days=2))
+    assert latest.source_url == q.source_url and latest.shared_at == shared
+    await set_feedback(db, **target, feedback="incorrect")
+    assert item.shared_at is None
+    await set_contribution(db, **target, enabled=True)
+    await set_contribution(db, **target, enabled=False)
+    assert item.shared_at is None and item.feedback == "incorrect"
+    await set_contribution(db, **target, enabled=True)
+    await set_feedback(db, **target, feedback=None)
+    assert item.shared_at is None
+
+
+async def test_one_vote_across_roles_and_demo_cannot_contribute(db_session):
+    from app.core.responses import APIError
+
+    db = db_session
+    user = await _owner(db)
+    rows = []
+    for role in ("验证", "硬件"):
+        scope = dict(user_id=user.id, role_key=role)
+        await save_candidates(db, **scope, candidates=[_question(1)], now=NOW)
+        [item] = await list_candidates(db, **scope, now=NOW)
+        rows.append(item)
+        await set_feedback(db, user_id=user.id, candidate_id=item.id, feedback="useful")
+        await set_contribution(db, user_id=user.id, candidate_id=item.id, enabled=True)
+    await db.refresh(rows[0])
+    assert rows[0].shared_at is None and rows[1].shared_at is not None
+    assert rows[0].feedback == "useful"
+    user.email = "demo@lockoffer.ai"
+    await db.flush()
+    with pytest.raises(APIError) as ex:
+        await set_contribution(db, user_id=user.id, candidate_id=rows[0].id, enabled=True)
+    assert ex.value.status_code == 403

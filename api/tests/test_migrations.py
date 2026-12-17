@@ -118,6 +118,12 @@ async def test_initial_migration_round_trip_creates_schema_and_vector_index() ->
                 for ddl in indexes
             )
             assert any("(user_id, role_key, fetched_at)" in ddl for ddl in indexes)
+            assert any(
+                "unique index" in ddl
+                and "(fingerprint, user_id)" in ddl
+                and "shared_at is not null" in ddl
+                for ddl in indexes
+            )
 
             direct_replies = await connection.execute(
                 text(

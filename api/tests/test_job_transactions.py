@@ -1,0 +1,178 @@
+"""Worker invariants across independent PostgreSQL transactions."""
+
+import asyncio
+from datetime import UTC, datetime
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.core import jobs
+from app.models import (
+    AsyncJob,
+    InterviewSession,
+    InterviewTurn,
+    KnowledgeState,
+    MemoryObservation,
+    MemorySource,
+    User,
+)
+from app.services.memory_engine.review_queue import build_review_queue
+from app.services.memory_engine.source import upsert_source
+
+
+@pytest.fixture
+async def pending(test_engine):
+    factory = async_sessionmaker(test_engine, expire_on_commit=False)
+    async with factory.begin() as db:
+        user = User(email="worker@example.test", name="Worker", password_hash="unused")
+        db.add(user)
+        await db.flush()
+        source = await upsert_source(
+            db,
+            user_id=user.id,
+            source_type="mock_interview",
+            ref_id=uuid4(),
+            version=1,
+            occurred_at=datetime.now(UTC),
+            content_text=(
+                '{"observations":[{"topic_key":"redis.persistence",'
+                '"observation_type":"answer_eval","score_normalized":0.4,'
+                '"quote":"我选择使用 AOF 写入策略"}]}'
+            ),
+        )
+        job = AsyncJob(user_id=user.id, job_type="memory_recompute", status="pending")
+        db.add(job)
+    return factory, job, source
+
+
+async def test_progress_is_visible_without_publishing_failed_memory(pending, monkeypatch):
+    factory, job, source = pending
+    recompute = jobs.recompute_user_memory
+    seen = []
+
+    async def fail_after_projection(db, *, user_id, progress_callback):
+        async def observe(progress):
+            await progress_callback(progress)
+            if progress == 98:
+                async with factory() as reader:
+                    seen.append((await reader.get(AsyncJob, job.id)).progress)
+                raise RuntimeError("worker interrupted after projection")
+
+        return await recompute(db, user_id=user_id, progress_callback=observe)
+
+    monkeypatch.setattr(jobs, "recompute_user_memory", fail_after_projection)
+    await jobs.execute_async_job(job.id, session_factory=factory)
+    async with factory() as reader:
+        failed = await reader.get(AsyncJob, job.id)
+        assert seen == [98] and failed.status == "failed"
+        assert failed.result is None
+        assert await reader.get(MemorySource, source.id) is not None
+        assert await reader.scalar(select(MemoryObservation.id)) is None
+        assert await reader.scalar(select(KnowledgeState.id)) is None
+
+
+async def test_concurrent_source_deletion_cannot_be_overwritten_by_old_worker(pending, monkeypatch):
+    factory, job, source = pending
+    recompute = jobs.recompute_user_memory
+    paused = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def intercept(db, *, user_id, progress_callback):
+        async def checkpoint(progress):
+            await progress_callback(progress)
+            if progress == 75:
+                paused.set()
+                await resume.wait()
+
+        return await recompute(db, user_id=user_id, progress_callback=checkpoint)
+
+    async def delete_and_rebuild(db):
+        await db.execute(delete(MemorySource).where(MemorySource.id == source.id))
+        newer = AsyncJob(user_id=job.user_id, job_type="memory_recompute", status="pending")
+        db.add(newer)
+        await db.commit()
+        await jobs.execute_async_job(newer.id, session_factory=factory)
+        return newer.id
+
+    monkeypatch.setattr(jobs, "recompute_user_memory", intercept)
+    async with asyncio.timeout(10), factory() as remover, asyncio.TaskGroup() as tasks:
+        pid = await remover.scalar(select(func.pg_backend_pid()))
+        tasks.create_task(jobs.execute_async_job(job.id, session_factory=factory))
+        await paused.wait()
+        deletion = tasks.create_task(delete_and_rebuild(remover))
+        # Let the newer job finish first if the old worker released the source.
+        # A correctly isolated rebuild blocks the delete until its own commit.
+        async with factory() as monitor:
+            while not deletion.done():
+                if await monitor.scalar(select(func.pg_blocking_pids(pid))):
+                    break
+        resume.set()
+
+    async with factory() as reader:
+        for job_id in (job.id, deletion.result()):
+            assert (await reader.get(AsyncJob, job_id)).status == "completed"
+        assert await reader.get(MemorySource, source.id) is None
+        queue = await build_review_queue(reader, user_id=job.user_id, limit=10)
+        assert queue["total"] == 0
+        assert await reader.scalar(select(KnowledgeState.id)) is None
+
+
+async def test_exhausted_progress_pool_cannot_block_a_rebuild(pending, test_engine):
+    factory, job, _ = pending
+    async with factory() as db:
+        schema = await db.scalar(select(func.current_schema()))
+    engine = create_async_engine(
+        test_engine.url,
+        pool_size=1,
+        max_overflow=0,
+        pool_timeout=0.1,
+        connect_args={"server_settings": {"search_path": f"{schema},public"}},
+    )
+    try:
+        worker = async_sessionmaker(engine, expire_on_commit=False)
+        async with asyncio.timeout(5):
+            await jobs.execute_async_job(job.id, session_factory=worker)
+    finally:
+        await engine.dispose()
+    async with factory() as reader:
+        result = await reader.get(AsyncJob, job.id)
+        assert result.status == "completed" and result.progress == 100
+        assert result.result["observations"] == 1
+
+
+@pytest.mark.parametrize("kind", ["mock_interview", "real_audio_review"])
+async def test_mismatched_audio_job_never_erases_completed_turns(pending, kind):
+    factory, job, _ = pending
+    async with factory.begin() as db:
+        session = InterviewSession(
+            user_id=job.user_id,
+            session_kind=kind,
+            status="completed",
+            audio_file_url="existing.mp3" if kind == "real_audio_review" else None,
+            report_json={"total_score": 78},
+        )
+        db.add(session)
+        await db.flush()
+        turn = InterviewTurn(
+            session_id=session.id,
+            turn_index=1,
+            quota_type="tech",
+            topic_key="mysql.index",
+            difficulty_level=2,
+            question_text="什么是覆盖索引？",
+            score=78,
+        )
+        stale = AsyncJob(
+            user_id=job.user_id,
+            job_type="asr_transcribe",
+            status="pending",
+            payload={"session_id": str(session.id), "storage_key": "old.mp3"},
+        )
+        db.add_all([turn, stale])
+    await jobs.execute_async_job(stale.id, session_factory=factory)
+    async with factory() as reader:
+        assert (await reader.get(AsyncJob, stale.id)).status == "failed"
+        assert (await reader.get(InterviewSession, session.id)).status == "completed"
+        assert (await reader.get(InterviewTurn, turn.id)).score == 78

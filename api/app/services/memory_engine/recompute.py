@@ -32,6 +32,11 @@ async def recompute_user_memory(
     progress_callback: ProgressCallback | None = None,
 ) -> dict[str, int]:
     """Rebuild one user's observed memory and deterministic graph projection."""
+    # A later rebuild must read sources after the previous projection commits,
+    # including when one of the writers is an audio review.
+    await db.execute(
+        select(func.pg_advisory_xact_lock(func.hashtextextended(f"memory-rebuild:{user_id}", 0)))
+    )
     computed_at = as_of or datetime.now(UTC)
     if computed_at.tzinfo is None or computed_at.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
@@ -48,9 +53,7 @@ async def recompute_user_memory(
             )
         ).all()
     )
-    supported_sources = [
-        source for source in sources if source.source_type in RELIABILITY_WEIGHTS
-    ]
+    supported_sources = [source for source in sources if source.source_type in RELIABILITY_WEIGHTS]
     source_by_id = {source.id: source for source in supported_sources}
     observed_rows: list[MemoryObservation] = []
     for index, source in enumerate(supported_sources):
@@ -118,9 +121,7 @@ async def recompute_user_memory(
 
     topic_keys = {observation.topic_key for observation in inference_observations}
     topic_keys.update(jd_topic_keys)
-    topic_keys.update(
-        topic_key for topic_key, state in inferred.items() if state.mu != 0.0
-    )
+    topic_keys.update(topic_key for topic_key, state in inferred.items() if state.mu != 0.0)
     topic_projections = {
         topic_key: TopicProjection(
             state=inferred[topic_key],

@@ -184,6 +184,7 @@ async def observe_source(
         select(MemorySource)
         .where(MemorySource.id == source.id, MemorySource.user_id == source.user_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if locked_source is None or locked_source.is_superseded:
         return []

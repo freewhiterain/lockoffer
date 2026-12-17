@@ -39,6 +39,7 @@ from app.services.interview_engine.blueprint import (
     plan_blueprint,
 )
 from app.services.interview_engine.directions import resolve_direction
+from app.services.interview_engine.practice_report import build_practice_report
 from app.services.interview_engine.question_bank import pick_bank_questions_for_slots
 from app.services.memory_engine.source import upsert_source
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_term, normalize_topic
@@ -62,8 +63,12 @@ def _has_active_custom_profile(user: User | None) -> bool:
         return False
     active_id = config.get("active_profile_id", "default")
     profiles = config.get("profiles", [])
-    return active_id != "default" and isinstance(profiles, list) and any(
-        isinstance(profile, dict) and profile.get("id") == active_id for profile in profiles
+    return (
+        active_id != "default"
+        and isinstance(profiles, list)
+        and any(
+            isinstance(profile, dict) and profile.get("id") == active_id for profile in profiles
+        )
     )
 
 
@@ -494,7 +499,7 @@ async def get_owned_session(db, *, session_id: UUID, user_id: UUID, lock: bool =
         InterviewSession.user_id == user_id,
     )
     if lock:
-        statement = statement.with_for_update()
+        statement = statement.with_for_update().execution_options(populate_existing=True)
     session = await db.scalar(statement)
     if session is None:
         raise APIError(404, 40401, "模拟面试场次不存在")
@@ -634,9 +639,10 @@ async def persist_mock_interview_memory(
     user_id: UUID,
     background_tasks: BackgroundTasks,
 ) -> UUID | None:
+    if (session.report_json or {}).get("is_demo"):
+        return None
     answered_count = sum(
-        bool(turn.answer_text) and not (turn.evaluation_json or {}).get("skipped")
-        for turn in turns
+        bool(turn.answer_text) and not (turn.evaluation_json or {}).get("skipped") for turn in turns
     )
     observations: list[dict[str, Any]] = []
     retry_scores: list[dict[str, Any]] = []
@@ -718,6 +724,8 @@ async def answer_turn(
     turn_id: UUID,
     user_id: UUID,
     answer_text: str,
+    audio_seconds: int | None = None,
+    demo_transcript: bool = False,
 ) -> dict[str, Any]:
     session = await get_owned_session(db, session_id=session_id, user_id=user_id, lock=True)
     if session.status != "active":
@@ -734,6 +742,14 @@ async def answer_turn(
     if current is None or current.id != turn.id:
         raise APIError(409, 40901, "请按顺序回答当前题目")
 
+    if demo_transcript:
+        session.blueprint_json = {**(session.blueprint_json or {}), "demo_transcript": True}
+    # A response can mix typed and spoken follow-ups. Only compute a speed
+    # when every portion of this answer has a recorded duration.
+    if audio_seconds and (not turn.answer_text or turn.audio_duration_sec):
+        turn.audio_duration_sec = (turn.audio_duration_sec or 0) + audio_seconds
+    else:
+        turn.audio_duration_sec = None
     followups = [dict(item) for item in (turn.followups_json or [])]
     turn.answer_text = f"{turn.answer_text}\n{answer_text}" if turn.answer_text else answer_text
     if followups and not followups[-1].get("answer"):
@@ -747,9 +763,7 @@ async def answer_turn(
     turn.followups_json = followups
     slot_rubric = slot_meta.get("rubric") if isinstance(slot_meta.get("rubric"), list) else None
     slot_reference = (
-        str(slot_meta.get("reference_outline"))
-        if slot_meta.get("reference_outline")
-        else None
+        str(slot_meta.get("reference_outline")) if slot_meta.get("reference_outline") else None
     )
     settings = get_settings()
     llm_result: TurnEvalLLMResult | None = None
@@ -826,6 +840,7 @@ async def answer_turn(
             rubric=slot_rubric,
             reference_outline=slot_reference,
         )
+    evaluation["used_fallback"] = llm_result is None
     turn.score = score
     turn.evaluation_json = evaluation
     turns = await load_session_turns(db, session.id)
@@ -897,9 +912,13 @@ async def finish_session(
     background_tasks: BackgroundTasks,
 ) -> dict[str, Any]:
     session = await get_owned_session(db, session_id=session_id, user_id=user_id, lock=True)
-    turns = await load_session_turns(db, session.id)
+    if not session.is_mock:
+        raise APIError(409, 40901, "录音复盘由转写任务完成")
     if session.status == "completed" and session.report_json is not None:
         return {"report": session.report_json, "memory_job_id": None}
+    if session.status != "active":
+        raise APIError(409, 40901, "当前场次无法结算")
+    turns = await load_session_turns(db, session.id)
     for turn in turns:
         if turn.evaluation_json is None:
             turn.score = 0
@@ -911,37 +930,13 @@ async def finish_session(
             }
     scores = [turn.score or 0 for turn in turns]
     total_score = round(sum(scores) / max(1, len(scores)))
-    topic_radar = [
-        {
-            "topic_key": turn.topic_key,
-            "topic_label": (
-                TAXONOMY[turn.topic_key].topic_label
-                if turn.topic_key in TAXONOMY
-                else turn.topic_key
-            ),
-            "score": turn.score or 0,
-        }
-        for turn in turns
-    ]
-    weak_topics = [item for item in topic_radar if item["score"] < 75]
-    ability_labels = ("知识准确", "表达结构", "项目 ownership", "问题拆解", "方案权衡", "岗位匹配")
-    report = {
-        "total_score": total_score,
-        "verdict": (
-            "strong" if total_score >= 80 else "steady" if total_score >= 65 else "needs_focus"
-        ),
-        "summary": "本次练习已完成。复盘低分考点并用真实项目补充证据。",
-        "topic_radar": topic_radar,
-        "general_abilities": [{"name": label, "score": total_score} for label in ability_labels],
-        "weak_topics": weak_topics,
-        "turn_count": len(turns),
-        "answered_count": sum(bool(turn.answer_text) for turn in turns),
-    }
     session.total_score = total_score
-    session.verdict = report["verdict"]
-    session.report_json = report
     session.status = "completed"
     session.completed_at = datetime.now(UTC)
+    result = await build_practice_report(db, session, turns)
+    session.verdict = result.verdict
+    report = result.model_dump(mode="json")
+    session.report_json = report
     await db.flush()
 
     memory_job = await persist_mock_interview_memory(

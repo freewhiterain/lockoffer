@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 import json
-import re
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -23,9 +22,10 @@ from app.models import (
     User,
 )
 from app.providers.llm import resolve_user_llm
-from app.providers.speech import SpeechProvider, create_speech_provider
+from app.providers.speech import MockSpeechProvider, SpeechProvider, create_speech_provider
 from app.schemas.interviews import InterviewAnswerBody, InterviewSessionCreateBody
 from app.schemas.reviews import AudioReviewReport, PostInterviewChecklistBody
+from app.services.interview_engine.practice_report import PracticeReport, build_practice_report
 from app.services.interview_engine.question_bank import search_question_bank
 from app.services.interview_engine.retry import start_retry_question, submit_retry_answer
 from app.services.interview_engine.sessions import (
@@ -42,127 +42,6 @@ from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
 from app.services.memory_recalculation import request_memory_recalculation
 
 router = APIRouter()
-_REPORT_WORD_RE = re.compile(r"[A-Za-z0-9]+|[\u3400-\u9fff]")
-_REPORT_DIMENSIONS = ("表达清晰", "结构化思考", "分析判断", "专业深度", "协作影响", "反思学习")
-
-
-def _legacy_report_data(
-    session: InterviewSession,
-    turns: list[InterviewTurn],
-) -> AudioReviewReport:
-    old = session.report_json if isinstance(session.report_json, dict) else {}
-    score = old.get("overall_score", old.get("total_score", session.total_score or 0))
-    score = max(0, min(100, int(score)))
-    verdict = old.get("verdict", session.verdict)
-    if verdict == "steady":
-        verdict = "borderline"
-    if verdict not in {"strong", "borderline", "needs_focus"}:
-        verdict = "strong" if score >= 80 else "borderline" if score >= 65 else "needs_focus"
-
-    report_turns = []
-    radar = []
-    candidate_texts = []
-    followup_count = 0
-    duration_seconds = 0
-    for index, turn in enumerate(turns, start=1):
-        evaluation = turn.evaluation_json if isinstance(turn.evaluation_json, dict) else {}
-        topic = TAXONOMY.get(turn.topic_key)
-        topic_label = topic.topic_label if topic else turn.topic_key
-        followups = [
-            str(item.get("question", "")).strip()
-            for item in (turn.followups_json or [])
-            if isinstance(item, dict) and item.get("question")
-        ]
-        followup_count += len(followups)
-        duration_seconds += turn.audio_duration_sec or 0
-        answer_text = turn.answer_text or "本题未作答。"
-        candidate_texts.append(turn.answer_text or "")
-        quote = evaluation.get("quote")
-        quote_verified = bool(
-            isinstance(quote, str)
-            and evaluation.get("quote_verified") is True
-            and quote in answer_text
-        )
-        report_turns.append(
-            {
-                "turn_index": index,
-                "topic_key": turn.topic_key,
-                "topic_label": topic_label,
-                "score": max(0, min(100, turn.score or 0)),
-                "question_text": turn.question_text,
-                "followups": followups,
-                "answer_text": answer_text,
-                "quote": quote if quote_verified else None,
-                "quote_verified": quote_verified,
-                "strengths": evaluation.get("strengths", []),
-                "blindspots": evaluation.get("blindspots", evaluation.get("improvements", [])),
-                "reference_answer": evaluation.get(
-                    "reference_answer", "建议结合项目背景、个人动作、结果和复盘补充回答。"
-                ),
-                "used_fallback": bool(evaluation.get("used_fallback", False)),
-            }
-        )
-        radar.append(
-            {
-                "turn_index": index,
-                "topic_key": turn.topic_key,
-                "topic_label": topic_label,
-                "score": max(0, min(100, turn.score or 0)),
-                "target_score": 65,
-                "passed": (turn.score or 0) >= 65,
-            }
-        )
-
-    abilities = old.get("general_abilities")
-    current = [score] * len(_REPORT_DIMENSIONS)
-    if isinstance(abilities, list):
-        for index, item in enumerate(abilities[: len(current)]):
-            if isinstance(item, dict) and isinstance(item.get("score"), int):
-                current[index] = max(0, min(100, item["score"]))
-    elif isinstance(abilities, dict) and isinstance(abilities.get("current"), list):
-        if len(abilities["current"]) == len(current):
-            current = [max(0, min(100, int(value))) for value in abilities["current"]]
-
-    words = len(_REPORT_WORD_RE.findall("\n".join(candidate_texts)))
-    words_per_min = (
-        max(1, round(words / duration_seconds * 60))
-        if duration_seconds >= 15
-        else (min(220, max(120, round(words * 1.4))) if words > 0 else 0)
-    )
-    date_value = session.completed_at or session.created_at or datetime.now(UTC)
-    previous_score = old.get("previous_score")
-    if not isinstance(previous_score, int) or not 0 <= previous_score <= 100:
-        previous_score = None
-    return AudioReviewReport(
-        overall_score=score,
-        previous_score=previous_score,
-        verdict=verdict,
-        verdict_label=str(old.get("verdict_label") or old.get("summary") or "本场面试复盘已完成。"),
-        speech_stats={
-            "duration_min": round(duration_seconds / 60, 1),
-            "words_per_min": words_per_min,
-            "followup_count": followup_count,
-        },
-        topic_radar=radar,
-        general_abilities={
-            "dimensions": list(_REPORT_DIMENSIONS),
-            "current": current,
-            "historical_avg": current,
-        },
-        mastery_trend=[{"date": date_value.strftime("%m-%d"), "score": score}],
-        memory_updates=[],
-        turns=report_turns,
-    )
-
-
-def _session_report_data(
-    session: InterviewSession,
-    turns: list[InterviewTurn],
-) -> AudioReviewReport:
-    report = session.report_json if isinstance(session.report_json, dict) else {}
-    if "overall_score" in report and "speech_stats" in report:
-        return AudioReviewReport.model_validate(report)
-    return _legacy_report_data(session, turns)
 
 
 def _success(request: Request, data: Any) -> dict[str, Any]:
@@ -343,8 +222,13 @@ async def get_interview_session_report(
     session = await get_owned_session(db, session_id=session_id, user_id=user.id)
     if session.status != "completed" or session.report_json is None:
         raise APIError(409, 40901, "面试报告尚未生成")
-    turns = await load_session_turns(db, session.id)
-    report = _session_report_data(session, turns)
+    stored = session.report_json
+    if "overall_score" in stored and "speech_stats" in stored:
+        model = PracticeReport if "turn_count" in stored else AudioReviewReport
+        report = model.model_validate(stored)
+    else:
+        turns = await load_session_turns(db, session.id)
+        report = await build_practice_report(db, session, turns)
     return _success(
         request,
         {
@@ -614,11 +498,21 @@ async def interview_voice_websocket(
             if incoming["type"] == "websocket.disconnect":
                 return
             raw_audio = incoming.get("bytes")
+            audio_seconds = None
+            demo_transcript = False
             if raw_audio:
                 segments = await provider.transcribe(raw_audio, filename="voice-turn.wav")
-                answer = " ".join(
-                    segment.text for segment in segments if segment.speaker == "candidate"
-                ).strip()
+                spoken = [s for s in segments if s.speaker == "candidate" and s.text.strip()]
+                answer = " ".join(s.text for s in spoken).strip()
+                demo_transcript = isinstance(provider, MockSpeechProvider)
+                if (
+                    spoken
+                    and not demo_transcript
+                    and all(s.end_seconds > s.start_seconds for s in spoken)
+                ):
+                    audio_seconds = max(
+                        1, round(sum(s.end_seconds - s.start_seconds for s in spoken))
+                    )
             else:
                 try:
                     payload = json.loads(incoming.get("text") or "{}")
@@ -630,6 +524,9 @@ async def interview_voice_websocket(
                     await websocket.close(code=1000)
                     return
                 answer = str(payload.get("answer_text", "")).strip()
+            if len(answer) > 10000:
+                await websocket.send_json({"type": "error", "message": "单次回答不能超过 10000 字"})
+                continue
             if not answer:
                 await websocket.send_json({"type": "error", "message": "没有识别到有效回答"})
                 continue
@@ -655,6 +552,8 @@ async def interview_voice_websocket(
                 turn_id=active.id,
                 user_id=user_id,
                 answer_text=answer,
+                audio_seconds=audio_seconds,
+                demo_transcript=demo_transcript,
             )
             await websocket.send_json({"type": "transcript", "text": answer})
             await websocket.send_json({"type": "interview_event", "data": result})

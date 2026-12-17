@@ -29,9 +29,7 @@ async def ingest_jsonl_records(
 
     async with AsyncSessionLocal() as session:
         if replace_existing:
-            await session.execute(
-                delete(LibraryChunk).where(LibraryChunk.visibility == "system")
-            )
+            await session.execute(delete(LibraryChunk).where(LibraryChunk.visibility == "system"))
             await session.execute(
                 delete(LibraryDocument).where(LibraryDocument.visibility == "system")
             )
@@ -40,9 +38,7 @@ async def ingest_jsonl_records(
         existing_urls = set(
             (
                 await session.scalars(
-                    select(LibraryDocument.file_url).where(
-                        LibraryDocument.visibility == "system"
-                    )
+                    select(LibraryDocument.file_url).where(LibraryDocument.visibility == "system")
                 )
             ).all()
         )
@@ -90,9 +86,7 @@ async def ingest_jsonl_records(
 
             for c_start in range(0, len(flat_chunks), embed_batch_size):
                 c_batch = flat_chunks[c_start : c_start + embed_batch_size]
-                vectors = await embedding_provider.embed(
-                    [c.content for _, c in c_batch]
-                )
+                vectors = await embedding_provider.embed([c.content for _, c in c_batch])
                 chunk_models = [
                     LibraryChunk(
                         document_id=doc.id,
@@ -141,9 +135,7 @@ def main() -> None:
         raise SystemExit("Provide --input <file.jsonl> or --stdin")
 
     records = [json.loads(line) for line in lines if line.strip()]
-    docs, chunks = asyncio.run(
-        ingest_jsonl_records(records, replace_existing=args.replace)
-    )
+    docs, chunks = asyncio.run(ingest_jsonl_records(records, replace_existing=args.replace))
     print(f"DONE: docs={docs} chunks={chunks}", flush=True)
 
 

@@ -111,22 +111,26 @@ async def hybrid_search_chunks(
     embedding_literal = "[" + ",".join(f"{value:.8f}" for value in vector) + "]"
     await session.execute(text("SET LOCAL hnsw.ef_search = 100"))
     rows = (
-        await session.execute(
-            _HYBRID_SEARCH,
-            {
-                "embedding": embedding_literal,
-                "user_id": user_id,
-                "include_public": include_public,
-                "document_filter": selected_ids is not None,
-                "document_ids": selected_ids,
-                "query": query,
-                "escaped_query": (
-                    query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                ),
-                "over_fetch": over_fetch,
-                "rrf_k": rrf_k,
-                "result_limit": limit,
-            },
+        (
+            await session.execute(
+                _HYBRID_SEARCH,
+                {
+                    "embedding": embedding_literal,
+                    "user_id": user_id,
+                    "include_public": include_public,
+                    "document_filter": selected_ids is not None,
+                    "document_ids": selected_ids,
+                    "query": query,
+                    "escaped_query": (
+                        query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                    ),
+                    "over_fetch": over_fetch,
+                    "rrf_k": rrf_k,
+                    "result_limit": limit,
+                },
+            )
         )
-    ).mappings().all()
+        .mappings()
+        .all()
+    )
     return [dict(row) for row in rows]

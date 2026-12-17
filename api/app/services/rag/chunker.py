@@ -107,9 +107,7 @@ def _docx_blocks(content: bytes) -> list[_TextBlock]:
                 headings = [(depth, title) for depth, title in headings if depth < level]
                 headings.append((level, text))
                 continue
-            blocks.append(
-                _TextBlock(" > ".join(title for _, title in headings) or None, text)
-            )
+            blocks.append(_TextBlock(" > ".join(title for _, title in headings) or None, text))
         elif isinstance(item, Table):
             for row in item.rows:
                 values = [cell.text.strip().replace("\n", " / ") for cell in row.cells]

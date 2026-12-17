@@ -56,10 +56,7 @@ def test_markdown_structure_aware_chunking() -> None:
 
 @pytest.mark.parametrize("marker", ["```", "~~~~", "````"])
 def test_fenced_code_preserves_headings_and_indentation(marker: str) -> None:
-    code = (
-        f"{marker}python\n# 仅记录步数\nif True:\n    steps = 42  \n\n"
-        f"    print(steps)\n{marker}"
-    )
+    code = f"{marker}python\n# 仅记录步数\nif True:\n    steps = 42  \n\n    print(steps)\n{marker}"
     text = f"# 复习记录\n## 清理策略\n\n{code}\n\n代码说明。\n### 附录\n下节"
     chunks = chunk_document("notes.md", text.encode())
     assert [(c.heading_path, c.content) for c in chunks] == [
@@ -178,9 +175,7 @@ async def test_hybrid_rrf_boosts_exact_keyword_and_semantic_hit(db_session) -> N
             chunk_index=0,
             heading_path="消息队列 > 消费一致性",
             content=content,
-            embedding=(
-                semantic_vector if index == 1 else far_vector if index == 2 else vector
-            ),
+            embedding=(semantic_vector if index == 1 else far_vector if index == 2 else vector),
             tsv=func.to_tsvector("simple", content),
         )
         for index, (document, content) in enumerate(zip(docs, contents, strict=True))
@@ -219,8 +214,7 @@ async def test_document_index_job_persists_chunks_embeddings_and_source(
     await db_session.flush()
     storage = LocalStorageProvider(tmp_path)
     content = (
-        "# Kafka\n\n## 幂等消费\n\n"
-        + "消费者使用幂等键避免重复写入数据库。\n\n" * 36
+        "# Kafka\n\n## 幂等消费\n\n" + "消费者使用幂等键避免重复写入数据库。\n\n" * 36
     ).encode()
     key = await storage.put(f"users/{user.id}/library/notes.md", content, "text/markdown")
     document = LibraryDocument(
@@ -371,9 +365,7 @@ async def test_library_upload_is_scoped_previewable_and_deletable(
     document_id = UUID(document["id"])
     assert upload_data["job_id"]
     assert document["parse_status"] == "pending"
-    owner = await db_session.scalar(
-        select(User).where(User.email == "library-a@example.com")
-    )
+    owner = await db_session.scalar(select(User).where(User.email == "library-a@example.com"))
     assert owner is not None
     stored_document = await db_session.scalar(
         select(LibraryDocument).where(LibraryDocument.id == document_id)
@@ -422,15 +414,21 @@ async def test_library_upload_is_scoped_previewable_and_deletable(
         headers=headers_a,
     )
     assert deleted.status_code == 200
-    assert await db_session.scalar(
-        select(LibraryChunk.id).where(LibraryChunk.document_id == document_id)
-    ) is None
-    assert await db_session.scalar(
-        select(MemorySource.id).where(
-            MemorySource.source_type == "library_doc",
-            MemorySource.ref_id == document_id,
+    assert (
+        await db_session.scalar(
+            select(LibraryChunk.id).where(LibraryChunk.document_id == document_id)
         )
-    ) is None
+        is None
+    )
+    assert (
+        await db_session.scalar(
+            select(MemorySource.id).where(
+                MemorySource.source_type == "library_doc",
+                MemorySource.ref_id == document_id,
+            )
+        )
+        is None
+    )
     with pytest.raises(FileNotFoundError):
         await storage.get(storage_key)
 
@@ -657,7 +655,8 @@ async def test_delete_document_cascades_chunks_and_chat_sse_stream(
         b"# Redis\n\n## AOF durability\n\n"
         b"Redis AOF fsync policy can be always, everysec, or no; "
         b"everysec balances durability and latency."
-        + b"\n\n" + b"More details. " * 21
+        + b"\n\n"
+        + b"More details. " * 21
         + b"\n\n```python\n# AOF\nif enabled:\n    flush()\n```"
     )
     uploaded = await client.post(
@@ -720,18 +719,20 @@ async def test_delete_document_cascades_chunks_and_chat_sse_stream(
         headers=headers,
     )
     assert deleted.status_code == 200
-    assert await db_session.scalar(
-        select(LibraryChunk.id).where(LibraryChunk.document_id == document_id)
-    ) is None
-
-    missing = await client.get(
-        f"/api/v1/library/documents/{document_id}/preview", headers=headers
+    assert (
+        await db_session.scalar(
+            select(LibraryChunk.id).where(LibraryChunk.document_id == document_id)
+        )
+        is None
     )
+
+    missing = await client.get(f"/api/v1/library/documents/{document_id}/preview", headers=headers)
     assert missing.status_code == 404
     assert "资料不存在" in missing.json()["message"]
     archived = await client.get(f"/api/v1/chat/threads/{thread_id}/messages", headers=headers)
     assert archived.json()["data"]["items"][-1]["citations_json"][0] == {
-        **citation, "source_available": False
+        **citation,
+        "source_available": False,
     }
 
     second = await client.post(

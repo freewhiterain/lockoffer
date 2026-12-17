@@ -57,8 +57,18 @@ def _assert_foreign_key(column, target: str, ondelete: str | None = None) -> Non
 def test_library_documents_match_documented_fields_and_defaults() -> None:
     table = LibraryDocument.__table__
     assert set(table.c.keys()) == {
-        "id", "user_id", "visibility", "folder", "title", "file_type", "file_url",
-        "file_size_bytes", "parse_status", "chunk_count", "created_at", "updated_at",
+        "id",
+        "user_id",
+        "visibility",
+        "folder",
+        "title",
+        "file_type",
+        "file_url",
+        "file_size_bytes",
+        "parse_status",
+        "chunk_count",
+        "created_at",
+        "updated_at",
     }
     _assert_common_columns(LibraryDocument)
     assert table.c.user_id.index is True
@@ -80,8 +90,17 @@ def test_library_documents_match_documented_fields_and_defaults() -> None:
 def test_library_chunks_have_vector_dimension_full_text_and_hnsw_index() -> None:
     table = LibraryChunk.__table__
     assert set(table.c.keys()) == {
-        "id", "document_id", "user_id", "visibility", "chunk_index", "heading_path",
-        "content", "embedding", "tsv", "created_at", "updated_at",
+        "id",
+        "document_id",
+        "user_id",
+        "visibility",
+        "chunk_index",
+        "heading_path",
+        "content",
+        "embedding",
+        "tsv",
+        "created_at",
+        "updated_at",
     }
     _assert_common_columns(LibraryChunk)
     _assert_foreign_key(table.c.document_id, "library_documents.id", "CASCADE")
@@ -106,7 +125,12 @@ def test_library_chunks_have_vector_dimension_full_text_and_hnsw_index() -> None
 def test_chat_threads_and_messages_match_documented_links() -> None:
     threads = ChatThread.__table__
     assert set(threads.c.keys()) == {
-        "id", "user_id", "title", "context_application_id", "created_at", "updated_at",
+        "id",
+        "user_id",
+        "title",
+        "context_application_id",
+        "created_at",
+        "updated_at",
     }
     _assert_common_columns(ChatThread)
     assert threads.c.user_id.index is True
@@ -117,8 +141,15 @@ def test_chat_threads_and_messages_match_documented_links() -> None:
 
     messages = ChatMessage.__table__
     assert set(messages.c.keys()) == {
-        "id", "thread_id", "role", "reply_kind", "content", "referenced_doc_ids", "citations_json",
-        "created_at", "updated_at",
+        "id",
+        "thread_id",
+        "role",
+        "reply_kind",
+        "content",
+        "referenced_doc_ids",
+        "citations_json",
+        "created_at",
+        "updated_at",
     }
     _assert_common_columns(ChatMessage)
     _assert_foreign_key(messages.c.thread_id, "chat_threads.id", "CASCADE")
@@ -133,17 +164,53 @@ def test_chat_threads_and_messages_match_documented_links() -> None:
 
 def test_all_tables_share_one_migration_metadata() -> None:
     models = (
-        User, AsyncJob, Resume, ResumeRevision, ResumeAiSuggestion, JobDescription, Application,
-        InterviewSchedule, MemorySource, MemoryObservation, KnowledgeState, KnowledgeEdge,
-        MemoryIssue, InterviewSession, InterviewTurn, SprintPack, LibraryDocument, LibraryChunk,
-        ChatThread, ChatMessage, QuestionBankItem, QuestionCandidate, QuestionReview,
+        User,
+        AsyncJob,
+        Resume,
+        ResumeRevision,
+        ResumeAiSuggestion,
+        JobDescription,
+        Application,
+        InterviewSchedule,
+        MemorySource,
+        MemoryObservation,
+        KnowledgeState,
+        KnowledgeEdge,
+        MemoryIssue,
+        InterviewSession,
+        InterviewTurn,
+        SprintPack,
+        LibraryDocument,
+        LibraryChunk,
+        ChatThread,
+        ChatMessage,
+        QuestionBankItem,
+        QuestionCandidate,
+        QuestionReview,
     )
     expected_tables = {
-        "users", "async_jobs", "resumes", "resume_revisions", "resume_ai_suggestions",
-        "job_descriptions", "applications", "interview_schedules", "memory_sources",
-        "memory_observations", "knowledge_states", "knowledge_edges", "memory_issues",
-        "interview_sessions", "interview_turns", "sprint_packs", "library_documents",
-        "library_chunks", "chat_threads", "chat_messages", "question_bank", "question_candidates",
+        "users",
+        "async_jobs",
+        "resumes",
+        "resume_revisions",
+        "resume_ai_suggestions",
+        "job_descriptions",
+        "applications",
+        "interview_schedules",
+        "memory_sources",
+        "memory_observations",
+        "knowledge_states",
+        "knowledge_edges",
+        "memory_issues",
+        "interview_sessions",
+        "interview_turns",
+        "sprint_packs",
+        "library_documents",
+        "library_chunks",
+        "chat_threads",
+        "chat_messages",
+        "question_bank",
+        "question_candidates",
         "question_reviews",
     }
     assert len(models) == 23

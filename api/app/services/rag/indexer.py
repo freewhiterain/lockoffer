@@ -80,9 +80,9 @@ async def index_library_document(
         for chunk, vector in zip(chunks, vectors, strict=True)
     ]
     session.add_all(indexed_chunks)
-    source_text = "\n\n".join(
-        f"{chunk.heading_path or ''}\n{chunk.content}" for chunk in chunks
-    )[:12_000]
+    source_text = "\n\n".join(f"{chunk.heading_path or ''}\n{chunk.content}" for chunk in chunks)[
+        :12_000
+    ]
     await upsert_source(
         session,
         user_id=user_id,

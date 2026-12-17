@@ -32,7 +32,7 @@ from app.providers.llm import LLMProvider, resolve_user_llm
 from app.schemas.chat import ChatMessageCreateBody, ChatThreadCreateBody
 from app.services.interview_engine.chat_questions import QuestionReply, question_reply
 from app.services.rag.chunker import DEFAULT_CHUNK_CHARS
-from app.services.rag.retriever import hybrid_search_chunks
+from app.services.rag.retriever import embed_query, hybrid_search_chunks
 
 router = APIRouter()
 
@@ -477,14 +477,12 @@ async def _retrieve_citations(
 ) -> list[dict[str, str | int]]:
     sources: list[dict[str, Any]] = []
     if referenced_ids or body.auto_retrieve:
-        vectors = await embedding_provider.embed([body.content])
-        if len(vectors) != 1:
-            raise APIError(503, 50301, "资料检索暂时不可用，请稍后重试")
+        vector = await embed_query(embedding_provider, body.content)
         sources = await hybrid_search_chunks(
             db,
             user_id=user_id,
             query_text=body.content,
-            query_embedding=vectors[0],
+            query_embedding=vector,
             document_ids=referenced_ids if referenced_ids else None,
             limit=5,
             include_public=True,
@@ -526,13 +524,16 @@ async def _stream_reply(
             parts.append(delta)
             yield _sse("delta", {"content": delta})
 
+        content = "".join(parts)
+        if not content.strip():
+            raise ValueError("The model stream contained no answer")
         assistant_created_at = max(
             datetime.now(UTC), user_message.created_at + timedelta(microseconds=1)
         )
         assistant = ChatMessage(
             thread_id=thread.id,
             role="assistant",
-            content="".join(parts),
+            content=content,
             referenced_doc_ids=user_message.referenced_doc_ids,
             citations_json=citations,
             created_at=assistant_created_at,
@@ -540,7 +541,6 @@ async def _stream_reply(
         thread.updated_at = assistant_created_at
         db.add(assistant)
         await db.commit()
-        await db.refresh(assistant)
         for citation in citations:
             yield _sse("citation", {**citation, "source_available": True})
         yield _sse("done", {"message_id": str(assistant.id)})
@@ -567,6 +567,10 @@ async def send_chat_message(
             raise APIError(404, 40401, "引用资料不存在或尚未索引")
 
     reply = await question_reply(db, thread=thread, body=body)
+    # A pre-stream 503 can be retried. Do not persist the question until retrieval succeeds.
+    citations = []
+    if reply is None:
+        citations = await _retrieve_citations(db, user.id, body, referenced_ids, embedding_provider)
     # Direct replies can share a system clock tick with the request. Keep history
     # ordered by time instead of falling through to a random UUID tie-break.
     now = max(datetime.now(UTC), thread.updated_at + timedelta(microseconds=1))
@@ -584,10 +588,8 @@ async def send_chat_message(
     db.add(user_message)
     if reply is not None:
         return await _question_response(db, thread, reply)
-    await db.commit()
-    await db.refresh(user_message)
 
-    citations = await _retrieve_citations(db, user.id, body, referenced_ids, embedding_provider)
+    await db.flush()
     context = await _memory_context(db, user=user, thread=thread)
     history = list(
         (
@@ -607,4 +609,6 @@ async def send_chat_message(
         citations=citations,
     )
     llm, model = _chat_model(request, user, body, llm)
+    # Once streaming begins, keep the user's input even if the model is interrupted.
+    await db.commit()
     return _event_response(_stream_reply(db, thread, user_message, llm, model, messages, citations))

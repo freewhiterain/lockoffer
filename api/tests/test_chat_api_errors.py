@@ -6,12 +6,12 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from app.api.v1 import chat
 from app.api.v1.chat import get_chat_embedding, get_chat_llm
 from app.core.responses import APIError
 from app.main import app
 from app.models import ChatMessage
 from app.providers.llm import MockLLMProvider, OpenAICompatibleProvider
+from app.services import chat_context
 
 
 @pytest.fixture
@@ -45,7 +45,7 @@ async def test_thread_suggestions_failure_does_not_create_a_duplicate_on_retry(
     url = "/api/v1/chat/threads"
     body = {"title": "模拟面试"}
     with monkeypatch.context() as patch:
-        patch.setattr(chat, "_open_memory_issues", unavailable)
+        patch.setattr(chat_context, "open_memory_issues", unavailable)
         failed = await client.post(url, json=body)
     assert failed.status_code == 503
     # The test client reuses its session. Discard any uncommitted work like a real request.

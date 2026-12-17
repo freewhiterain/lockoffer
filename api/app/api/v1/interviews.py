@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
@@ -574,23 +575,101 @@ async def list_question_bank(
     )
 
 
+async def _voice_user(db: Database, token: str, session_id: UUID) -> UUID:
+    claims = decode_token(token, expected_type="access")
+    user_id = UUID(str(claims["sub"]))
+    user = await db.get(User, user_id)
+    if user is None:
+        raise InvalidTokenError("unknown user")
+    session_version, _ = _auth_metadata(user)
+    if claims.get("ver") != session_version:
+        raise InvalidTokenError("expired session")
+    await get_owned_session(db, session_id=session_id, user_id=user.id)
+    return user_id
+
+
+@dataclass(frozen=True)
+class _VoiceAnswer:
+    text: str
+    audio_seconds: int | None = None
+    demo: bool = False
+
+
+async def _voice_answer(incoming: dict[str, Any], provider: SpeechProvider) -> _VoiceAnswer | None:
+    """None is the client's explicit finish command."""
+    raw_audio = incoming.get("bytes")
+    if not raw_audio:
+        payload = json.loads(incoming.get("text") or "{}")
+        if payload.get("type") == "finish":
+            return None
+        return _VoiceAnswer(str(payload.get("answer_text", "")).strip())
+
+    segments = await provider.transcribe(raw_audio, filename="voice-turn.wav")
+    spoken = [s for s in segments if s.speaker == "candidate" and s.text.strip()]
+    demo = isinstance(provider, MockSpeechProvider)
+    duration = None
+    if spoken and not demo and all(s.end_seconds > s.start_seconds for s in spoken):
+        duration = max(1, round(sum(s.end_seconds - s.start_seconds for s in spoken)))
+    return _VoiceAnswer(" ".join(s.text for s in spoken).strip(), duration, demo)
+
+
+async def _submit_voice_answer(
+    db: Database, session_id: UUID, user_id: UUID, answer: _VoiceAnswer
+) -> dict[str, Any]:
+    if len(answer.text) > 10000:
+        raise APIError(422, 42201, "单次回答不能超过 10000 字")
+    if not answer.text:
+        raise APIError(422, 42201, "没有识别到有效回答")
+    active = await db.scalar(
+        select(InterviewTurn)
+        .join(InterviewSession, InterviewTurn.session_id == InterviewSession.id)
+        .where(
+            InterviewSession.id == session_id,
+            InterviewSession.user_id == user_id,
+            InterviewSession.status == "active",
+            InterviewTurn.evaluation_json.is_(None),
+        )
+        .order_by(InterviewTurn.turn_index)
+        .limit(1)
+    )
+    if active is None:
+        raise APIError(409, 40901, "本场面试已没有待答题目")
+    return await answer_turn(
+        db,
+        session_id=session_id,
+        turn_id=active.id,
+        user_id=user_id,
+        answer_text=answer.text,
+        audio_seconds=answer.audio_seconds,
+        demo_transcript=answer.demo,
+    )
+
+
+async def _send_voice_result(
+    websocket: WebSocket, provider: SpeechProvider, text: str, result: dict[str, Any]
+) -> None:
+    await websocket.send_json({"type": "transcript", "text": text})
+    await websocket.send_json({"type": "interview_event", "data": result})
+    spoken = result.get("question_text") or result.get("next_question")
+    if spoken:
+        wav_bytes = await provider.synthesize(spoken)
+        await websocket.send_json(
+            {
+                "type": "audio",
+                "mime_type": "audio/wav",
+                "data": base64.b64encode(wav_bytes).decode("ascii"),
+            }
+        )
+
+
 @router.websocket("/sessions/{session_id}/voice-ws")
 async def interview_voice_websocket(
     websocket: WebSocket,
     session_id: UUID,
     db: Database,
 ) -> None:
-    token = websocket.query_params.get("access_token", "")
     try:
-        claims = decode_token(token, expected_type="access")
-        user_id = UUID(str(claims["sub"]))
-        user = await db.get(User, user_id)
-        if user is None:
-            raise InvalidTokenError("unknown user")
-        session_version, _ = _auth_metadata(user)
-        if claims.get("ver") != session_version:
-            raise InvalidTokenError("expired session")
-        await get_owned_session(db, session_id=session_id, user_id=user.id)
+        user_id = await _voice_user(db, websocket.query_params.get("access_token", ""), session_id)
     except (InvalidTokenError, ValueError, APIError):
         await websocket.close(code=1008)
         return
@@ -602,75 +681,20 @@ async def interview_voice_websocket(
             incoming = await websocket.receive()
             if incoming["type"] == "websocket.disconnect":
                 return
-            raw_audio = incoming.get("bytes")
-            audio_seconds = None
-            demo_transcript = False
-            if raw_audio:
-                segments = await provider.transcribe(raw_audio, filename="voice-turn.wav")
-                spoken = [s for s in segments if s.speaker == "candidate" and s.text.strip()]
-                answer = " ".join(s.text for s in spoken).strip()
-                demo_transcript = isinstance(provider, MockSpeechProvider)
-                if (
-                    spoken
-                    and not demo_transcript
-                    and all(s.end_seconds > s.start_seconds for s in spoken)
-                ):
-                    audio_seconds = max(
-                        1, round(sum(s.end_seconds - s.start_seconds for s in spoken))
-                    )
-            else:
-                try:
-                    payload = json.loads(incoming.get("text") or "{}")
-                except json.JSONDecodeError:
-                    await websocket.send_json({"type": "error", "message": "语音消息格式无效"})
-                    continue
-                if payload.get("type") == "finish":
+            try:
+                answer = await _voice_answer(incoming, provider)
+                if answer is None:
                     await websocket.send_json({"type": "closing"})
                     await websocket.close(code=1000)
                     return
-                answer = str(payload.get("answer_text", "")).strip()
-            if len(answer) > 10000:
-                await websocket.send_json({"type": "error", "message": "单次回答不能超过 10000 字"})
+                result = await _submit_voice_answer(db, session_id, user_id, answer)
+            except json.JSONDecodeError:
+                await websocket.send_json({"type": "error", "message": "语音消息格式无效"})
                 continue
-            if not answer:
-                await websocket.send_json({"type": "error", "message": "没有识别到有效回答"})
+            except APIError as exc:
+                await db.rollback()
+                await websocket.send_json({"type": "error", "message": exc.message})
                 continue
-
-            active = await db.scalar(
-                select(InterviewTurn)
-                .join(InterviewSession, InterviewTurn.session_id == InterviewSession.id)
-                .where(
-                    InterviewSession.id == session_id,
-                    InterviewSession.user_id == user_id,
-                    InterviewSession.status == "active",
-                    InterviewTurn.evaluation_json.is_(None),
-                )
-                .order_by(InterviewTurn.turn_index)
-                .limit(1)
-            )
-            if active is None:
-                await websocket.send_json({"type": "error", "message": "本场面试已没有待答题目"})
-                continue
-            result = await answer_turn(
-                db,
-                session_id=session_id,
-                turn_id=active.id,
-                user_id=user_id,
-                answer_text=answer,
-                audio_seconds=audio_seconds,
-                demo_transcript=demo_transcript,
-            )
-            await websocket.send_json({"type": "transcript", "text": answer})
-            await websocket.send_json({"type": "interview_event", "data": result})
-            spoken = result.get("question_text") or result.get("next_question")
-            if spoken:
-                wav_bytes = await provider.synthesize(spoken)
-                await websocket.send_json(
-                    {
-                        "type": "audio",
-                        "mime_type": "audio/wav",
-                        "data": base64.b64encode(wav_bytes).decode("ascii"),
-                    }
-                )
+            await _send_voice_result(websocket, provider, answer.text, result)
     except WebSocketDisconnect:
         return

@@ -1,7 +1,7 @@
 """Check rejected board and calendar writes against the stored records."""
 
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
@@ -120,3 +120,35 @@ async def test_reactivation_suggests_slot_after_adjacent_events(client, db_sessi
     }
     statuses = await db_session.scalars(select(InterviewSchedule.status))
     assert sorted(statuses) == ["cancelled", "upcoming", "upcoming"]
+
+
+async def test_dashboard_prefers_a_linked_interview_only_on_a_time_tie(client, db_session, card):
+    # Give the unlinked entry a smaller UUID so ID ordering alone cannot pass this case.
+    now = datetime.now(UTC)
+    start = now + 24 * HOUR
+    linked, standalone = [
+        InterviewSchedule(
+            id=UUID(int=n),
+            user_id=card.user_id,
+            application_id=link,
+            title=title,
+            event_type="interview",
+            start_at=start,
+            end_at=start + HOUR,
+        )
+        for n, link, title in [(2, card.id, "岗位面试"), (1, None, "独立面试")]
+    ]
+    db_session.add_all([linked, standalone])
+    await db_session.commit()
+
+    overview = await client.get("/api/v1/dashboard/overview")
+    urgent = overview.json()["data"]["urgent_interview"]
+    assert urgent["application_id"] == str(card.id)
+    assert urgent["sprint_href"] == f"/sprint/{card.id}"
+
+    standalone.start_at = start - 2 * HOUR
+    standalone.end_at = start - HOUR
+    await db_session.commit()
+    changed = await client.get("/api/v1/dashboard/overview")
+    urgent = changed.json()["data"]["urgent_interview"]
+    assert urgent["title"] == standalone.title and urgent["application_id"] is None

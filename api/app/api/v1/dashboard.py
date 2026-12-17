@@ -108,7 +108,12 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
                 InterviewSchedule.status == "upcoming",
                 InterviewSchedule.start_at >= now,
             )
-            .order_by(InterviewSchedule.start_at, InterviewSchedule.id)
+            # On a time tie, prefer the interview with an actionable sprint link.
+            .order_by(
+                InterviewSchedule.start_at,
+                Application.id.is_(None),
+                InterviewSchedule.id,
+            )
             .limit(1)
         )
     ).first()

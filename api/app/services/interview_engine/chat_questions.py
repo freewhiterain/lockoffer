@@ -49,6 +49,8 @@ def render_questions(result: DiscoveryResult) -> QuestionReply:
         if item.source_type == "web":
             web_indexes.append(index)
             tag = " · 联网候选" if item.feedback != "useful" else " · 已标有用"
+        elif item.source_type == "reviewed_practice":
+            tag = " · 仅供练习，不计分"
         lines.append(f"{index}. {item.question_text} [{index}]{tag}")
         citation = item.model_dump(mode="json", exclude_none=True, exclude={"question_text"})
         citation.update(index=index, quote=item.question_text, is_question=True)

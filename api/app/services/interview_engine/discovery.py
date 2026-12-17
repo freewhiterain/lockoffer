@@ -7,7 +7,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.models import LibraryChunk, LibraryDocument, QuestionBankItem
+from app.models import LibraryChunk, LibraryDocument, QuestionBankItem, QuestionReview
 from app.providers.question_search import (
     QuestionSearch,
     SearchUnavailable,
@@ -53,10 +53,12 @@ _REQUERY_AFTER = timedelta(hours=6)
 
 async def _local_questions(
     db: AsyncSession, user_id: UUID, keyword: str, limit: int
-) -> dict[str, DiscoveredItem]:
-    bank = QuestionBankItem
+) -> tuple[dict[str, DiscoveredItem], set[str]]:
+    """Return visible items and the original web fingerprints their revisions replace."""
+    bank, review = QuestionBankItem, QuestionReview
+    role_key = keyword.casefold()
     pattern = keyword_pattern(keyword)
-    category = match_role(keyword) if keyword.casefold() in _GENERAL_ROLES else None
+    category = match_role(keyword) if role_key in _GENERAL_ROLES else None
     match = (
         bank.role_category == category
         if category
@@ -71,14 +73,20 @@ async def _local_questions(
     rank = func.row_number().over(
         partition_by=bank.topic_key, order_by=(bank.difficulty_level, bank.id)
     )
+    # The reviewer's specialty can survive a rewrite that omits the job title.
+    # Each approved review points to one unique question in the official bank.
     rows = await db.execute(
-        select(bank.id, bank.topic_key, bank.topic_label, bank.question_text)
-        .where(bank.is_active.is_(True), match)
+        select(bank.id, bank.topic_key, bank.topic_label, bank.question_text, review.fingerprint)
+        .outerjoin(review, (review.bank_question_id == bank.id) & (review.decision == "approve"))
+        .where(bank.is_active.is_(True), or_(match, review.role_key == role_key))
         .order_by(rank, bank.topic_key, bank.id)
         .limit(limit * 3)
     )
     items = {}
+    replaced: set[str] = set()
     for row in rows:
+        if row.fingerprint:
+            replaced.add(row.fingerprint)
         items.setdefault(
             fingerprint(row.question_text),
             DiscoveredItem(
@@ -90,7 +98,7 @@ async def _local_questions(
             ),
         )
         if len(items) == limit:
-            return items
+            return items, replaced
 
     doc, chunk = LibraryDocument, LibraryChunk
     rows = await db.execute(
@@ -112,8 +120,11 @@ async def _local_questions(
     )
     for row in rows:
         for question in question_lines(row.content):
+            key = fingerprint(question)
+            if key in replaced:
+                continue
             items.setdefault(
-                fingerprint(question),
+                key,
                 DiscoveredItem(
                     source_type="library_doc",
                     source_id=row.id,
@@ -123,8 +134,32 @@ async def _local_questions(
                 ),
             )
             if len(items) == limit:
-                return items
-    return items
+                return items, replaced
+
+    # Ungraded editorial exercises fill gaps only after all higher priority
+    # local sources. No voter details, raw snippets or review notes are loaded.
+    exercises = await db.execute(
+        select(review.id, review.practice_text, review.fingerprint)
+        .where(review.decision == "practice", review.role_key == role_key)
+        .order_by(review.reviewed_at.desc(), review.id)
+        .limit(limit * 2)
+    )
+    for row in exercises:
+        if row.fingerprint in items:
+            continue
+        replaced.add(row.fingerprint)
+        items.setdefault(
+            fingerprint(row.practice_text),
+            DiscoveredItem(
+                source_type="reviewed_practice",
+                source_id=row.id,
+                title="编辑练习题（不计分）",
+                question_text=row.practice_text,
+            ),
+        )
+        if len(items) == limit:
+            break
+    return items, replaced
 
 
 async def discover_questions(
@@ -133,7 +168,7 @@ async def discover_questions(
     keyword = role_keyword(body.role_title)
     role_key = keyword.casefold()
     now = datetime.now(UTC)
-    local = await _local_questions(db, user_id, keyword, body.limit)
+    local, replaced = await _local_questions(db, user_id, keyword, body.limit)
 
     def result(status: str, note: str, extra: list[DiscoveredItem] | None = None):
         return DiscoveryResult(
@@ -144,7 +179,9 @@ async def discover_questions(
         )
 
     if len(local) >= body.limit:
-        return result("covered", "题库和资料库已找到足够的练习题。")
+        return result("covered", "本地已找到足够的练习题。")
+
+    excluded = replaced.union(local)
 
     async def visible_candidates() -> list[DiscoveredItem]:
         rows = await list_candidates(db, user_id=user_id, role_key=role_key, now=now)
@@ -159,7 +196,7 @@ async def discover_questions(
                 feedback=row.feedback,
             )
             for row in rows
-            if row.fingerprint not in local
+            if row.fingerprint not in excluded
         ]
 
     cached = await visible_candidates()
@@ -180,7 +217,7 @@ async def discover_questions(
         found = await QuestionSearch(url).search(keyword)
     except SearchUnavailable:
         return result("unavailable", "搜索服务暂时不可用，已保留本地结果。", cached)
-    fresh = [q for q in found if q.fingerprint not in local]
+    fresh = [q for q in found if q.fingerprint not in excluded]
     if not fresh:
         return result("no_match", "搜索摘要里没有找到更多相关的完整问句。", cached)
 

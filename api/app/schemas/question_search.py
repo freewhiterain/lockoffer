@@ -56,7 +56,7 @@ class CandidateContribution(BaseModel):
 
 
 class DiscoveredItem(BaseModel):
-    source_type: Literal["question_bank", "library_doc", "web"]
+    source_type: Literal["question_bank", "library_doc", "reviewed_practice", "web"]
     source_id: UUID
     title: str
     question_text: str

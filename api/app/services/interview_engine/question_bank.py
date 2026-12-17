@@ -192,7 +192,7 @@ async def pick_bank_questions_for_slots(
     session: AsyncSession,
     slots: Sequence[BlueprintSlot],
     *,
-    exclude_questions: set[str] | None = None,
+    recent_questions: Sequence[str] = (),
 ) -> dict[int, QuestionBankItem]:
     """Select best matching active QuestionBankItem for each blueprint slot."""
     if not slots:
@@ -217,7 +217,10 @@ async def pick_bank_questions_for_slots(
     for item in candidates:
         by_topic.setdefault(item.topic_key, []).append(item)
 
-    excluded = {text.strip() for text in (exclude_questions or set()) if text}
+    # Newest first. Keep the most recent occurrence when the history spans cycles.
+    recency: dict[str, int] = {}
+    for position, question in enumerate(recent_questions):
+        recency.setdefault(question.strip(), position)
     chosen_ids: set[Any] = set()
     picked: dict[int, QuestionBankItem] = {}
 
@@ -230,10 +233,10 @@ async def pick_bank_questions_for_slots(
         ]
         if not pool:
             continue
-        # Prefer unseen questions of the requested difficulty.
+        # Prefer unseen questions, then the least recently asked one.
         pool.sort(
             key=lambda item: (
-                1 if item.question_text.strip() in excluded else 0,
+                -recency.get(item.question_text.strip(), len(recent_questions)),
                 0 if item.source_type == "gpt_refined" else 1,
                 str(item.id),
             )

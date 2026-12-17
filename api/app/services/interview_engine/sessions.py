@@ -337,7 +337,7 @@ async def _load_session_context(
 
 async def _session_plan(
     db: AsyncSession, user: User, body: InterviewSessionCreateBody, context: _SessionContext
-) -> tuple[InterviewBlueprint, set[str]]:
+) -> tuple[InterviewBlueprint, list[str]]:
     role_category = context.direction.category
     job = context.job
     recent = (
@@ -377,16 +377,16 @@ async def _session_plan(
         focus_topic_keys=body.focus_topic_keys,
         role_category=role_category,
     )
-    return plan, {item.question_text for item in recent}
+    return plan, [item.question_text for item in recent]
 
 
 async def _question_slots(
-    db: AsyncSession, user: User, plan: InterviewBlueprint, recent_questions: set[str]
+    db: AsyncSession, user: User, plan: InterviewBlueprint, recent_questions: list[str]
 ) -> tuple[list[dict[str, Any]], int]:
     bank_by_order = await pick_bank_questions_for_slots(
         db,
         plan.slots,
-        exclude_questions=recent_questions,
+        recent_questions=recent_questions,
     )
     unmatched_slots = [slot for slot in plan.slots if slot.order not in bank_by_order]
     has_custom_profile = _has_active_custom_profile(user)

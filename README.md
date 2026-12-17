@@ -27,6 +27,14 @@ Append a path relative to `api/`, such as `tests/test_job_transactions.py`, to r
 a focused suite. Append `--cov=app --cov-branch` to measure coverage. Migration tests
 include a downgrade and require a disposable database.
 
+## Chat history
+
+`GET /api/v1/chat/threads/{thread_id}/messages` returns the latest messages in
+chronological order. Set `limit` from 1 to 500 (default 500). To load older messages,
+pass the response's `data.next_before_id` as `before_id` and prepend the returned
+items. A null cursor means the beginning of the thread has been reached. Cursors
+belong to one thread and exclude the boundary message.
+
 ## Role-specific interview question search
 
 Run `alembic upgrade head` from `api/` when upgrading an existing local database.

@@ -74,6 +74,7 @@ class ChatThread(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 class ChatMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "chat_messages"
+    __table_args__ = (Index("ix_chat_messages_history", "thread_id", "created_at", "id"),)
 
     thread_id: Mapped[UUID] = mapped_column(
         ForeignKey("chat_threads.id", ondelete="CASCADE"), nullable=False

@@ -146,6 +146,14 @@ async def test_initial_migration_round_trip_creates_schema_and_vector_index() ->
                 for ddl in indexes
             )
 
+            history_index = await connection.scalar(
+                text(
+                    "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' "
+                    "AND tablename = 'chat_messages' AND indexname = 'ix_chat_messages_history'"
+                )
+            )
+            assert "(thread_id, created_at, id)" in history_index
+
             direct_replies = await connection.execute(
                 text(
                     "SELECT table_name, column_name, udt_name, is_nullable "

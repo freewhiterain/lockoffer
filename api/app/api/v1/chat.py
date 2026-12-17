@@ -8,9 +8,9 @@ from math import ceil
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import case, or_, select
+from sqlalchemy import case, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import CurrentUser, Database
@@ -378,24 +378,42 @@ async def create_chat_thread(
     return response
 
 
+async def _history_page(
+    db: AsyncSession, thread_id: UUID, before_id: UUID | None, limit: int
+) -> tuple[list[ChatMessage], str | None]:
+    query = select(ChatMessage).where(ChatMessage.thread_id == thread_id)
+    if before_id is not None:
+        timestamp = await db.scalar(
+            select(ChatMessage.created_at).where(
+                ChatMessage.thread_id == thread_id, ChatMessage.id == before_id
+            )
+        )
+        if timestamp is None:
+            raise APIError(404, 40401, "对话消息不存在")
+        query = query.where(tuple_(ChatMessage.created_at, ChatMessage.id) < (timestamp, before_id))
+    # Read newest first, including one extra row to determine if an older page exists.
+    rows = await db.scalars(
+        query.order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).limit(limit + 1)
+    )
+    messages = list(rows)
+    has_older = len(messages) > limit
+    if has_older:
+        messages.pop()
+    messages.reverse()
+    return messages, str(messages[0].id) if has_older else None
+
+
 @router.get("/threads/{thread_id}/messages")
 async def get_chat_messages(
     thread_id: UUID,
     request: Request,
     user: CurrentUser,
     db: Database,
+    before_id: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 500,
 ) -> dict:
     thread = await _owned_thread(db, thread_id=thread_id, user_id=user.id)
-    messages = list(
-        (
-            await db.scalars(
-                select(ChatMessage)
-                .where(ChatMessage.thread_id == thread.id)
-                .order_by(ChatMessage.created_at, ChatMessage.id)
-                .limit(500)
-            )
-        ).all()
-    )
+    messages, next_before_id = await _history_page(db, thread.id, before_id, limit)
     # Resolve all sources in one read without editing the historical quote snapshots.
     document_ids: set[UUID] = set()
     for message in messages:
@@ -407,6 +425,7 @@ async def get_chat_messages(
     available = {str(key) for key in await _available_documents(db, user.id, document_ids)}
     return success_response(
         {
+            "next_before_id": next_before_id,
             "items": [
                 {
                     "id": str(message.id),
@@ -422,7 +441,7 @@ async def get_chat_messages(
                     "created_at": message.created_at,
                 }
                 for message in messages
-            ]
+            ],
         },
         request_id=request.state.request_id,
     )

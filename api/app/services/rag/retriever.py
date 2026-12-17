@@ -18,6 +18,7 @@ _HYBRID_SEARCH = text(
     """
     WITH semantic AS (
         SELECT c.id, c.document_id, c.heading_path, c.content,
+               c.embedding <=> CAST(:embedding AS vector) AS cosine_distance,
                ROW_NUMBER() OVER (
                    ORDER BY c.embedding <=> CAST(:embedding AS vector), c.id
                ) AS rank_sem
@@ -68,6 +69,9 @@ _HYBRID_SEARCH = text(
                + COALESCE(1.0 / (:rrf_k + k.rank_kw), 0.0) AS rrf_score
         FROM semantic AS s
         FULL OUTER JOIN keyword AS k ON s.id = k.id
+        WHERE :require_positive_match IS FALSE
+           OR k.id IS NOT NULL
+           OR s.cosine_distance < 1.0
     )
     SELECT f.id, f.document_id, d.title AS doc_title,
            f.heading_path, f.content, f.rrf_score
@@ -112,8 +116,13 @@ async def hybrid_search_chunks(
     rrf_k: int = 60,
     over_fetch: int = 20,
     include_public: bool = False,
+    require_positive_match: bool = False,
 ) -> list[dict[str, object]]:
-    """Fuse pgvector cosine and literal/full-text rankings with reciprocal rank fusion."""
+    """Fuse semantic and keyword rankings, optionally requiring a positive signal.
+
+    A positive rank alone says nothing about similarity. For automatic citations
+    require either a keyword hit or strictly positive cosine similarity.
+    """
     query = query_text.strip()
     if not query:
         return []
@@ -135,6 +144,7 @@ async def hybrid_search_chunks(
                     "embedding": embedding_literal,
                     "user_id": user_id,
                     "include_public": include_public,
+                    "require_positive_match": require_positive_match,
                     "document_filter": selected_ids is not None,
                     "document_ids": selected_ids,
                     "query": query,

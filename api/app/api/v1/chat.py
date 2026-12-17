@@ -497,6 +497,7 @@ async def _retrieve_citations(
             document_ids=referenced_ids if referenced_ids else None,
             limit=5,
             include_public=True,
+            require_positive_match=body.auto_retrieve and not referenced_ids,
         )
     return [_citation_data(source, index) for index, source in enumerate(sources, start=1)]
 

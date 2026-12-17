@@ -21,6 +21,8 @@ from app.models import (
     MemoryIssue,
     MemoryObservation,
     MemorySource,
+    QuestionBankItem,
+    QuestionCandidate,
     Resume,
     ResumeAiSuggestion,
     ResumeRevision,
@@ -114,32 +116,35 @@ def test_chat_threads_and_messages_match_documented_links() -> None:
 
     messages = ChatMessage.__table__
     assert set(messages.c.keys()) == {
-        "id", "thread_id", "role", "content", "referenced_doc_ids", "citations_json",
+        "id", "thread_id", "role", "reply_kind", "content", "referenced_doc_ids", "citations_json",
         "created_at", "updated_at",
     }
     _assert_common_columns(ChatMessage)
     _assert_foreign_key(messages.c.thread_id, "chat_threads.id", "CASCADE")
     assert messages.c.role.type.length == 20
     assert messages.c.role.nullable is False
+    assert messages.c.reply_kind.nullable is True
+    assert messages.c.reply_kind.type.length == 24
     assert isinstance(messages.c.content.type, Text)
     assert isinstance(messages.c.referenced_doc_ids.type, JSONB)
     assert isinstance(messages.c.citations_json.type, JSONB)
 
 
-def test_all_twenty_tables_share_one_migration_metadata() -> None:
+def test_all_tables_share_one_migration_metadata() -> None:
     models = (
         User, AsyncJob, Resume, ResumeRevision, ResumeAiSuggestion, JobDescription, Application,
         InterviewSchedule, MemorySource, MemoryObservation, KnowledgeState, KnowledgeEdge,
         MemoryIssue, InterviewSession, InterviewTurn, SprintPack, LibraryDocument, LibraryChunk,
-        ChatThread, ChatMessage,
+        ChatThread, ChatMessage, QuestionBankItem, QuestionCandidate,
     )
     expected_tables = {
         "users", "async_jobs", "resumes", "resume_revisions", "resume_ai_suggestions",
         "job_descriptions", "applications", "interview_schedules", "memory_sources",
         "memory_observations", "knowledge_states", "knowledge_edges", "memory_issues",
         "interview_sessions", "interview_turns", "sprint_packs", "library_documents",
-        "library_chunks", "chat_threads", "chat_messages",
+        "library_chunks", "chat_threads", "chat_messages", "question_bank", "question_candidates",
     }
-    assert len(models) == 20
+    assert len(models) == 22
+    assert set(Base.metadata.tables) == expected_tables
     assert {model.__tablename__ for model in models} == expected_tables
     assert all(model.metadata is Base.metadata for model in models)

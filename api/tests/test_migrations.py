@@ -118,6 +118,19 @@ async def test_initial_migration_round_trip_creates_schema_and_vector_index() ->
                 for ddl in indexes
             )
             assert any("(user_id, role_key, fetched_at)" in ddl for ddl in indexes)
+
+            direct_replies = await connection.execute(
+                text(
+                    "SELECT table_name, column_name, udt_name, is_nullable "
+                    "FROM information_schema.columns WHERE table_schema = 'public' "
+                    "AND (table_name, column_name) IN "
+                    "(('chat_messages', 'reply_kind'), ('question_candidates', 'last_drawn_at'))"
+                )
+            )
+            assert set(direct_replies) == {
+                ("chat_messages", "reply_kind", "varchar", "YES"),
+                ("question_candidates", "last_drawn_at", "timestamptz", "YES"),
+            }
     finally:
         await engine.dispose()
 

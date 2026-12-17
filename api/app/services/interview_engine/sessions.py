@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -11,6 +12,7 @@ from uuid import UUID
 from fastapi import BackgroundTasks
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.responses import APIError
@@ -34,10 +36,11 @@ from app.providers.llm import (
 from app.schemas.interviews import InterviewSessionCreateBody
 from app.schemas.resume import ResumeContent
 from app.services.interview_engine.blueprint import (
+    InterviewBlueprint,
     generate_questions,
     plan_blueprint,
 )
-from app.services.interview_engine.directions import resolve_direction
+from app.services.interview_engine.directions import Direction, resolve_direction
 from app.services.interview_engine.mock_evidence import persist_mock_interview_memory
 from app.services.interview_engine.practice_report import build_practice_report
 from app.services.interview_engine.question_bank import pick_bank_questions_for_slots
@@ -153,6 +156,58 @@ def _resume_experiences(resume: Resume | None) -> list[tuple[str, str]]:
     return rows
 
 
+def _job_candidates(job: JobDescription) -> list[dict[str, Any]]:
+    candidates = []
+    for requirement in job.parsed_requirements:
+        if not isinstance(requirement, dict):
+            continue
+        topic = normalize_topic(
+            str(requirement.get("skill_tag", "")) or str(requirement.get("text", ""))
+        )
+        if topic is None:
+            topic = normalize_topic(str(requirement.get("text", "")))
+        if topic is None:
+            continue
+        candidates.append(
+            {
+                "topic_key": topic.topic_key,
+                "topic_label": topic.topic_label,
+                "domain_group": topic.domain_group,
+                "quota_type": "jd",
+                "jd_excerpt": str(requirement.get("text", ""))[:600],
+                "difficulty_level": 2,
+                "priority": 4 if requirement.get("must_have") else 2,
+            }
+        )
+
+    return candidates
+
+
+def _resume_candidates(resume: Resume | None, role_category: str) -> list[dict[str, Any]]:
+    candidates = []
+    for experience_id, excerpt in _resume_experiences(resume):
+        normalized_excerpt = normalize_term(excerpt)
+        for topic in TAXONOMY.values():
+            if topic.role_category not in {role_category, "behavior"}:
+                continue
+            aliases = (*topic.aliases, topic.topic_label)
+            if not any(normalize_term(alias) in normalized_excerpt for alias in aliases):
+                continue
+            candidates.append(
+                {
+                    "topic_key": topic.topic_key,
+                    "topic_label": topic.topic_label,
+                    "domain_group": topic.domain_group,
+                    "quota_type": "resume",
+                    "experience_id": experience_id,
+                    "resume_excerpt": excerpt,
+                    "difficulty_level": 2,
+                    "priority": 2,
+                }
+            )
+    return candidates
+
+
 async def _candidate_pools(
     db,
     *,
@@ -199,58 +254,41 @@ async def _candidate_pools(
             }
         )
 
-    if job is not None:
-        for requirement in job.parsed_requirements:
-            if not isinstance(requirement, dict):
-                continue
-            topic = normalize_topic(
-                str(requirement.get("skill_tag", "")) or str(requirement.get("text", ""))
-            )
-            if topic is None:
-                topic = normalize_topic(str(requirement.get("text", "")))
-            if topic is None:
-                continue
-            pools["jd"].append(
-                {
-                    "topic_key": topic.topic_key,
-                    "topic_label": topic.topic_label,
-                    "domain_group": topic.domain_group,
-                    "quota_type": "jd",
-                    "jd_excerpt": str(requirement.get("text", ""))[:600],
-                    "difficulty_level": 2,
-                    "priority": 4 if requirement.get("must_have") else 2,
-                }
-            )
-
-    for experience_id, excerpt in _resume_experiences(resume):
-        normalized_excerpt = normalize_term(excerpt)
-        for topic in TAXONOMY.values():
-            if topic.role_category not in {role_category, "behavior"}:
-                continue
-            aliases = (*topic.aliases, topic.topic_label)
-            if not any(normalize_term(alias) in normalized_excerpt for alias in aliases):
-                continue
-            pools["resume"].append(
-                {
-                    "topic_key": topic.topic_key,
-                    "topic_label": topic.topic_label,
-                    "domain_group": topic.domain_group,
-                    "quota_type": "resume",
-                    "experience_id": experience_id,
-                    "resume_excerpt": excerpt,
-                    "difficulty_level": 2,
-                    "priority": 2,
-                }
-            )
+    if job is not None and (requirements := _job_candidates(job)):
+        pools["jd"] = requirements
+    if experiences := _resume_candidates(resume, role_category):
+        pools["resume"] = experiences
     return pools
 
 
-async def create_interview_session(
-    db,
-    *,
-    user: User,
-    body: InterviewSessionCreateBody,
-) -> tuple[InterviewSession, list[InterviewTurn]]:
+@dataclass(frozen=True)
+class _SessionContext:
+    application: Application | None
+    job: JobDescription | None
+    resume: Resume | None
+    days_until: int | None
+    direction: Direction
+
+
+async def _select_resume(db: AsyncSession, user_id: UUID, resume_id: UUID | None) -> Resume | None:
+    if resume_id is None:
+        return await db.scalar(
+            select(Resume)
+            .where(Resume.user_id == user_id, Resume.is_primary.is_(True))
+            .order_by(Resume.updated_at.desc())
+            .limit(1)
+        )
+    resume = await db.scalar(
+        select(Resume).where(Resume.id == resume_id, Resume.user_id == user_id)
+    )
+    if resume is None:
+        raise APIError(404, 40401, "所选简历不存在")
+    return resume
+
+
+async def _load_session_context(
+    db: AsyncSession, user: User, body: InterviewSessionCreateBody
+) -> _SessionContext:
     application = None
     job = None
     resume_id = body.resume_id
@@ -271,21 +309,7 @@ async def create_interview_session(
         )
         if resume_id is None:
             resume_id = application.resume_id
-    resume = None
-    if resume_id is None:
-        resume = await db.scalar(
-            select(Resume)
-            .where(Resume.user_id == user.id, Resume.is_primary.is_(True))
-            .order_by(Resume.updated_at.desc())
-            .limit(1)
-        )
-        resume_id = resume.id if resume else None
-    elif resume is None:
-        resume = await db.scalar(
-            select(Resume).where(Resume.id == resume_id, Resume.user_id == user.id)
-        )
-        if resume is None:
-            raise APIError(404, 40401, "所选简历不存在")
+    resume = await _select_resume(db, user.id, resume_id)
     if job is None and resume is not None and resume.target_job_id is not None:
         job = await db.scalar(
             select(JobDescription).where(
@@ -316,7 +340,14 @@ async def create_interview_session(
         role_category=body.role_category,
         focus_topic_keys=body.focus_topic_keys,
     )
-    role_category = direction.category
+    return _SessionContext(application, job, resume, days_until, direction)
+
+
+async def _session_plan(
+    db: AsyncSession, user: User, body: InterviewSessionCreateBody, context: _SessionContext
+) -> tuple[InterviewBlueprint, set[str]]:
+    role_category = context.direction.category
+    job = context.job
     recent = (
         await db.execute(
             select(InterviewTurn.topic_key, InterviewTurn.question_text)
@@ -338,12 +369,12 @@ async def create_interview_session(
         user_id=user.id,
         role_category=role_category,
         job=job,
-        resume=resume,
+        resume=context.resume,
     )
     plan = plan_blueprint(
         candidates=pools,
         total_questions=body.total_questions,
-        days_until=days_until,
+        days_until=context.days_until,
         interview_type=body.interview_type,
         employment_type=(
             job.employment_type
@@ -354,10 +385,16 @@ async def create_interview_session(
         focus_topic_keys=body.focus_topic_keys,
         role_category=role_category,
     )
+    return plan, {item.question_text for item in recent}
+
+
+async def _question_slots(
+    db: AsyncSession, user: User, plan: InterviewBlueprint, recent_questions: set[str]
+) -> tuple[list[dict[str, Any]], int]:
     bank_by_order = await pick_bank_questions_for_slots(
         db,
         plan.slots,
-        exclude_questions={item.question_text for item in recent},
+        exclude_questions=recent_questions,
     )
     unmatched_slots = [slot for slot in plan.slots if slot.order not in bank_by_order]
     has_custom_profile = _has_active_custom_profile(user)
@@ -397,9 +434,19 @@ async def create_interview_session(
                     "question_text": question_by_order[slot.order],
                 }
             )
-    blueprint = {
+    return slots, len(bank_by_order)
+
+
+def _serialize_blueprint(
+    plan: InterviewBlueprint,
+    direction: Direction,
+    mode: str,
+    slots: list[dict[str, Any]],
+    bank_count: int,
+) -> dict[str, Any]:
+    return {
         **plan.model_dump(mode="json", exclude={"slots"}),
-        "role_category": role_category,
+        "role_category": direction.category,
         "role_source": direction.source,
         "role_note": direction.note,
         "coverage": {
@@ -408,19 +455,31 @@ async def create_interview_session(
                 for bucket in plan.quotas
             },
             "distinct_topics": len({slot.topic_key for slot in plan.slots}),
-            "bank_questions": len(bank_by_order),
+            "bank_questions": bank_count,
             "focus_topic_keys": [slot.topic_key for slot in plan.slots if slot.is_focus],
             "focus_share": round(sum(s.is_focus for s in plan.slots) / len(plan.slots), 3),
         },
-        "mode": body.mode,
+        "mode": mode,
         "slots": slots,
     }
+
+
+async def create_interview_session(
+    db,
+    *,
+    user: User,
+    body: InterviewSessionCreateBody,
+) -> tuple[InterviewSession, list[InterviewTurn]]:
+    context = await _load_session_context(db, user, body)
+    plan, recent_questions = await _session_plan(db, user, body, context)
+    slots, bank_count = await _question_slots(db, user, plan, recent_questions)
+    blueprint = _serialize_blueprint(plan, context.direction, body.mode, slots, bank_count)
     session = InterviewSession(
         user_id=user.id,
         session_kind="mock_interview",
-        application_id=application.id if application else None,
-        job_id=job.id if job else None,
-        resume_id=resume_id,
+        application_id=context.application.id if context.application else None,
+        job_id=context.job.id if context.job else None,
+        resume_id=context.resume.id if context.resume else None,
         interview_type=body.interview_type,
         days_until_interview=plan.strategy.days_until,
         blueprint_json=blueprint,
@@ -559,6 +618,32 @@ def _rubric_hit(answer: str, point: str, detail: str) -> bool:
     return hits >= max(1, min(2, len(meaningful) // 3 + 1))
 
 
+def _rubric_feedback(
+    answer: str, criteria: list[dict[str, Any]], score: int, evidence_count: int
+) -> tuple[int, list[str], list[str]]:
+    matched_points: list[str] = []
+    missed_points: list[str] = []
+    total_weight = 0
+    matched_weight = 0
+    for item in criteria:
+        point = item["point"]
+        detail = str(item.get("detail") or "").strip()
+        weight = item["weight"]
+        total_weight += weight
+        if _rubric_hit(answer, point, detail):
+            matched_weight += weight
+            matched_points.append(point)
+        else:
+            missed_points.append(point)
+    if total_weight > 0:
+        rubric_ratio = matched_weight / total_weight
+        rubric_score = round(25 + rubric_ratio * 65 + min(10, evidence_count * 2))
+        score = max(0, min(100, round(score * 0.4 + rubric_score * 0.6)))
+    strengths = [f"覆盖了核心采分点：{'、'.join(matched_points[:3])}。"] if matched_points else []
+    improvements = [f"建议补充采分点：{missing}。" for missing in missed_points[:3]]
+    return score, strengths, improvements
+
+
 def score_answer(
     answer: str,
     *,
@@ -572,33 +657,9 @@ def score_answer(
     evidence_terms = ("例如", "比如", "线上", "指标", "因为", "所以", "方案", "结果", "QPS", "ms")
     evidence_count = sum(term.casefold() in answer.casefold() for term in evidence_terms)
     score = min(100, score + min(45, evidence_count * 9))
-    strengths: list[str] = []
-    improvements: list[str] = []
-
-    if criteria := usable_rubric(rubric):
-        matched_points: list[str] = []
-        missed_points: list[str] = []
-        total_weight = 0
-        matched_weight = 0
-        for item in criteria:
-            point = item["point"]
-            detail = str(item.get("detail") or "").strip()
-            weight = item["weight"]
-            total_weight += weight
-            if _rubric_hit(answer, point, detail):
-                matched_weight += weight
-                matched_points.append(point)
-            else:
-                missed_points.append(point)
-        if total_weight > 0:
-            rubric_ratio = matched_weight / total_weight
-            rubric_score = round(25 + rubric_ratio * 65 + min(10, evidence_count * 2))
-            score = max(0, min(100, round(score * 0.4 + rubric_score * 0.6)))
-        if matched_points:
-            strengths.append(f"覆盖了核心采分点：{'、'.join(matched_points[:3])}。")
-        for missing in missed_points[:3]:
-            improvements.append(f"建议补充采分点：{missing}。")
-
+    score, strengths, improvements = _rubric_feedback(
+        answer, usable_rubric(rubric), score, evidence_count
+    )
     if evidence_count and not strengths:
         strengths.append("回答保留了与本题相关的个人经历线索。")
     if compact_length < 100:
@@ -619,17 +680,9 @@ def score_answer(
     return score, evaluation
 
 
-async def answer_turn(
-    db,
-    *,
-    session_id: UUID,
-    turn_id: UUID,
-    user_id: UUID,
-    answer_text: str,
-    audio_seconds: int | None = None,
-    demo_transcript: bool = False,
-) -> dict[str, Any]:
-    session = await get_owned_session(db, session_id=session_id, user_id=user_id, lock=True)
+async def _lock_current_turn(
+    db: AsyncSession, session: InterviewSession, turn_id: UUID
+) -> InterviewTurn:
     if session.status != "active":
         raise APIError(409, 40901, "本场模拟面试已结束")
     turn = await db.scalar(
@@ -644,8 +697,12 @@ async def answer_turn(
     if current is None or current.id != turn.id:
         raise APIError(409, 40901, "请按顺序回答当前题目")
 
-    if demo_transcript:
-        session.blueprint_json = {**(session.blueprint_json or {}), "demo_transcript": True}
+    return turn
+
+
+def _append_answer(
+    turn: InterviewTurn, answer_text: str, audio_seconds: int | None
+) -> list[dict[str, Any]]:
     # A response can mix typed and spoken follow-ups. Only compute a speed
     # when every portion of this answer has a recorded duration.
     if audio_seconds and (not turn.answer_text or turn.audio_duration_sec):
@@ -656,49 +713,114 @@ async def answer_turn(
     turn.answer_text = f"{turn.answer_text}\n{answer_text}" if turn.answer_text else answer_text
     if followups and not followups[-1].get("answer"):
         followups[-1]["answer"] = answer_text
-    slot_meta = _slot_metadata(session, turn.turn_index)
-    followup_hints = (
-        slot_meta.get("followup_hints")
-        if isinstance(slot_meta.get("followup_hints"), list)
-        else None
-    )
     turn.followups_json = followups
-    slot_rubric = usable_rubric(slot_meta.get("rubric"))
-    slot_reference = (
-        str(slot_meta.get("reference_outline")) if slot_meta.get("reference_outline") else None
-    )
+    return followups
+
+
+@dataclass(frozen=True)
+class _TurnGuidance:
+    rubric: list[dict[str, Any]]
+    followup_hints: list[str] | None
+    reference_outline: str | None
+
+    @classmethod
+    def from_slot(cls, slot: dict[str, Any]) -> _TurnGuidance:
+        hints = slot.get("followup_hints")
+        reference = slot.get("reference_outline")
+        return cls(
+            rubric=usable_rubric(slot.get("rubric")),
+            followup_hints=hints if isinstance(hints, list) else None,
+            reference_outline=str(reference) if reference else None,
+        )
+
+
+async def _model_evaluation(
+    db: AsyncSession, user_id: UUID, turn: InterviewTurn, guidance: _TurnGuidance
+) -> TurnEvalLLMResult | None:
     settings = get_settings()
-    llm_result: TurnEvalLLMResult | None = None
     user = await db.get(User, user_id)
     has_custom_profile = _has_active_custom_profile(user)
     resolved_llm = resolve_user_llm(user) if has_custom_profile else None
-    if settings.llm_provider != "mock" or has_custom_profile:
-        try:
-            llm_result = await evaluate_answer_with_llm(
-                question_text=turn.question_text,
-                answer_text=turn.answer_text,
-                rubric=slot_rubric,
-                followup_hints=followup_hints,
-                reference_outline=slot_reference,
-                llm_provider=(
-                    ProfiledLLMProvider(resolved_llm, get_settings())
-                    if resolved_llm is not None
-                    else None
-                ),
-            )
-        except Exception:
-            # Provider errors, malformed structured output, and timeouts all use
-            # the same deterministic path as offline and mock interview runs.
-            llm_result = None
+    if settings.llm_provider == "mock" and not has_custom_profile:
+        return None
+    try:
+        return await evaluate_answer_with_llm(
+            question_text=turn.question_text,
+            answer_text=turn.answer_text,
+            rubric=guidance.rubric,
+            followup_hints=guidance.followup_hints,
+            reference_outline=guidance.reference_outline,
+            llm_provider=(
+                ProfiledLLMProvider(resolved_llm, get_settings())
+                if resolved_llm is not None
+                else None
+            ),
+        )
+    except Exception:
+        # Provider errors, malformed structured output, and timeouts all use
+        # the same deterministic path as offline and mock interview runs.
+        return None
 
-    if (
-        llm_result is not None
-        and len(followups) < 2
-        and (llm_result.needs_followup or _is_vague(answer_text))
-        and llm_result.followup_question
-    ):
+
+def _next_followup(
+    turn: InterviewTurn,
+    answer_text: str,
+    followup_count: int,
+    llm_result: TurnEvalLLMResult | None,
+    guidance: _TurnGuidance,
+) -> str | None:
+    if followup_count >= 2:
+        return None
+    if llm_result is not None:
+        if (llm_result.needs_followup or _is_vague(answer_text)) and llm_result.followup_question:
+            return llm_result.followup_question.strip()
+        return None
+    if _is_vague(answer_text):
+        return _followup_question(turn, followup_count + 1, followup_hints=guidance.followup_hints)
+    return None
+
+
+def _turn_score(
+    answer_text: str, llm_result: TurnEvalLLMResult | None, guidance: _TurnGuidance
+) -> tuple[int, dict[str, Any]]:
+    if llm_result is None:
+        return score_answer(
+            answer_text,
+            rubric=guidance.rubric,
+            reference_outline=guidance.reference_outline,
+        )
+    evaluation: dict[str, Any] = {
+        "score": llm_result.score,
+        "strengths": llm_result.strengths,
+        "improvements": llm_result.improvements,
+        "evidence_quote": answer_text[:240],
+        "skipped": False,
+    }
+    if guidance.reference_outline:
+        evaluation["reference_answer"] = guidance.reference_outline
+    return llm_result.score, evaluation
+
+
+async def answer_turn(
+    db,
+    *,
+    session_id: UUID,
+    turn_id: UUID,
+    user_id: UUID,
+    answer_text: str,
+    audio_seconds: int | None = None,
+    demo_transcript: bool = False,
+) -> dict[str, Any]:
+    session = await get_owned_session(db, session_id=session_id, user_id=user_id, lock=True)
+    turn = await _lock_current_turn(db, session, turn_id)
+    if demo_transcript:
+        session.blueprint_json = {**(session.blueprint_json or {}), "demo_transcript": True}
+    followups = _append_answer(turn, answer_text, audio_seconds)
+    guidance = _TurnGuidance.from_slot(_slot_metadata(session, turn.turn_index))
+    llm_result = await _model_evaluation(db, user_id, turn, guidance)
+    question = _next_followup(turn, answer_text, len(followups), llm_result, guidance)
+    if question is not None:
         next_index = len(followups) + 1
-        question = llm_result.followup_question.strip()
         followups.append({"question": question, "answer": ""})
         turn.followups_json = followups
         await db.commit()
@@ -711,37 +833,7 @@ async def answer_turn(
             "session_complete": False,
         }
 
-    if llm_result is not None:
-        score = llm_result.score
-        evaluation: dict[str, Any] = {
-            "score": score,
-            "strengths": llm_result.strengths,
-            "improvements": llm_result.improvements,
-            "evidence_quote": turn.answer_text[:240],
-            "skipped": False,
-        }
-        if slot_reference:
-            evaluation["reference_answer"] = slot_reference
-    else:
-        if _is_vague(answer_text) and len(followups) < 2:
-            next_index = len(followups) + 1
-            question = _followup_question(turn, next_index, followup_hints=followup_hints)
-            followups.append({"question": question, "answer": ""})
-            turn.followups_json = followups
-            await db.commit()
-            return {
-                "event": "followup",
-                "turn_id": str(turn.id),
-                "followup_index": next_index,
-                "question_text": question,
-                "current_turn_id": str(turn.id),
-                "session_complete": False,
-            }
-        score, evaluation = score_answer(
-            turn.answer_text,
-            rubric=slot_rubric,
-            reference_outline=slot_reference,
-        )
+    score, evaluation = _turn_score(turn.answer_text, llm_result, guidance)
     evaluation["used_fallback"] = llm_result is None
     turn.score = score
     turn.evaluation_json = evaluation

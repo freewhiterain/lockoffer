@@ -265,3 +265,116 @@ describe("模拟面试", () => {
     expect(submit).toHaveBeenCalledWith({ answer_text: "发生隐式转换" });
   });
 });
+
+import InterviewReport from "@/app/(workspace)/interviews/[sessionId]/report/page";
+
+const audioReport = {
+  session: {
+    id: "abc",
+    session_kind: "real_audio_review",
+    interview_type: "real_audio",
+    status: "completed",
+  },
+  source_reliability: 1,
+  post_checklist: { asked_topics: ["db.index"], notes: "面试官问到查询性能" },
+  report: {
+    overall_score: 71,
+    previous_score: 65,
+    verdict_label: "可以补充实践依据",
+    speech_stats: {
+      duration_min: null,
+      words_per_min: null,
+      followup_count: 1,
+      unavailable_reason: "没有计时数据",
+    },
+    topic_radar: [
+      {
+        turn_index: 1,
+        topic_key: "db.index",
+        topic_label: "索引",
+        target_score: 65,
+        passed: true,
+        score: 71,
+      },
+    ],
+    general_abilities: { dimensions: ["分析判断"], current: [null], historical_avg: [65] },
+    mastery_trend: [
+      { session_id: "old", score: 65, date: "2026-11-10" },
+      { session_id: "abc", score: 71, date: "2026-12-01" },
+    ],
+    turns: [
+      {
+        turn_index: 1,
+        topic_key: "db.index",
+        topic_label: "索引",
+        question_text: "索引为何失效？",
+        answer_text: "字段发生了转换",
+        score: 71,
+        followups: ["如何验证？"],
+        quote_verified: true,
+        quote: "发生了转换",
+      },
+      {
+        turn_index: 2,
+        topic_key: "db.plan",
+        topic_label: "执行计划",
+        question_text: "如何看执行计划？",
+        answer_text: "查看扫描行数",
+        score: 80,
+        followups: [],
+      },
+    ],
+    memory_updates: [
+      { topic_key: "db.index", topic_label: "索引", delta_text: "从薄弱提升为熟悉" },
+    ],
+  },
+};
+describe("面试报告", () => {
+  it("按考点定位，保留真实追问和空值，面后清单用考点键提交", async () => {
+    const user = userEvent.setup();
+    const save = vi.fn();
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/post-checklist")) {
+        save(JSON.parse(String(init?.body)));
+        return ok({});
+      }
+      return ok(audioReport);
+    });
+    render(<InterviewReport />);
+    expect(await screen.findByText("没有计时数据")).toBeVisible();
+    expect(screen.queryByText(/0 字\/分/)).toBeNull();
+    expect(screen.getByText("从薄弱提升为熟悉")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: /索引 71/ }));
+    expect(await screen.findByText(/如何验证/)).toBeVisible();
+    expect(screen.getByText("发生了转换")).toBeVisible();
+    await user.click(screen.getByText("仅看低于 75 分"));
+    expect(screen.queryByText("如何看执行计划？")).toBeNull();
+    await user.click(screen.getByText("掌握趋势"));
+    await user.click(screen.getByText("查看 2 场记录"));
+    expect(screen.getByRole("link", { name: /2026-11-10/ })).toHaveAttribute(
+      "href",
+      "/interviews/old/report",
+    );
+    expect(screen.getByRole("checkbox", { name: "索引" })).toBeChecked();
+    await user.click(screen.getByRole("checkbox", { name: "执行计划" }));
+    await user.click(screen.getByText("保存面后记录"));
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith({
+        asked_topics: ["db.index", "db.plan"],
+        notes: "面试官问到查询性能",
+      }),
+    );
+  });
+  it("演示数据不提供写入真实记忆的面后清单", async () => {
+    vi.stubGlobal("fetch", async () =>
+      ok({
+        ...audioReport,
+        source_reliability: 0,
+        report: { ...audioReport.report, is_demo: true },
+      }),
+    );
+    render(<InterviewReport />);
+    expect(await screen.findByText(/演示转写/)).toBeVisible();
+    expect(screen.queryByText("保存面后记录")).toBeNull();
+  });
+});

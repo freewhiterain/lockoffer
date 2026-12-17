@@ -1,60 +1,205 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import * as echarts from "echarts";
+import { useState } from "react";
+import Link from "next/link";
 import type { InterviewReportPayload } from "@/lib/types";
+import s from "./practice.module.css";
 
-type Report = InterviewReportPayload["report"];
-function Chart({ option, height = 280 }: { option: echarts.EChartsOption; height?: number }) {
-  const element = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!element.current) return;
-    const chart = echarts.init(element.current, undefined, { renderer: "canvas" });
-    chart.setOption(option);
-    const resize = new ResizeObserver(() => chart.resize()); resize.observe(element.current);
-    return () => { resize.disconnect(); chart.dispose(); };
-  }, [option]);
-  return <div ref={element} style={{ height }} role="img" aria-label="面试表现图表"/>;
+type ReportData = InterviewReportPayload["report"];
+type TrendPoint = { date: string; score: number; session_id?: string | null };
+export type Breakdown = {
+  topic_radar?: ReportData["topic_radar"];
+  mastery_trend?: TrendPoint[];
+  general_abilities?: {
+    dimensions: string[];
+    current: (number | null)[];
+    historical_avg: (number | null)[];
+    evidence_turns?: Record<string, number[]>;
+  };
+};
+
+function ScoreTrack({ score, marker }: { score: number | null; marker?: number | null }) {
+  return (
+    <span className={s.track} aria-hidden="true">
+      {score != null && <i style={{ width: score + "%" }} />}
+      {marker != null && <b style={{ left: marker + "%" }} />}
+    </span>
+  );
 }
 
-export default function ReportCharts({ report }: { report: Report }) {
-  const [showTrend, setShowTrend] = useState(false);
-  const topics = report.topic_radar ?? [];
-  const trend = report.mastery_trend ?? [];
-  const radar = report.general_abilities ?? {
-    dimensions: ["表达清晰", "结构化思考", "分析判断", "专业深度", "协作影响", "反思学习"],
-    current: [0, 0, 0, 0, 0, 0],
-    historical_avg: [0, 0, 0, 0, 0, 0],
-  };
-  const topicOption: echarts.EChartsOption = {
-    grid: { top: 24, left: 12, right: 14, bottom: 62, containLabel: true },
-    tooltip: { trigger: "axis", axisPointer: { type: "shadow" } },
-    legend: { bottom: 0, textStyle: { color: "#64748b", fontSize: 11 }, data: ["本次得分", "参考线"] },
-    xAxis: { type: "category", data: topics.map((item) => item.topic_label), axisLabel: { color: "#64748b", fontSize: 10, interval: 0, rotate: topics.length > 3 ? 18 : 0 }, axisLine: { lineStyle: { color: "#e2e8f0" } } },
-    yAxis: { type: "value", min: 0, max: 100, splitLine: { lineStyle: { color: "#f1f5f9" } }, axisLabel: { color: "#94a3b8" } },
-    series: [
-      { name: "本次得分", type: "bar", data: topics.map((item) => item.score), barMaxWidth: 30, itemStyle: { color: "#0f766e", borderRadius: [5, 5, 0, 0] } },
-      { name: "参考线", type: "line", data: topics.map((item) => item.target_score), symbol: "none", lineStyle: { color: "#d6a64f", type: "dashed", width: 2 } },
-    ],
-  };
-  const trendOption: echarts.EChartsOption = {
-    grid: { top: 24, left: 12, right: 18, bottom: 34, containLabel: true },
-    tooltip: { trigger: "axis" },
-    xAxis: { type: "category", data: trend.map((item) => item.date), boundaryGap: false, axisLabel: { color: "#64748b" }, axisLine: { lineStyle: { color: "#e2e8f0" } } },
-    yAxis: { type: "value", min: 0, max: 100, splitLine: { lineStyle: { color: "#f1f5f9" } }, axisLabel: { color: "#94a3b8" } },
-    series: [{ type: "line", name: "掌握度", data: trend.map((item) => item.score), smooth: true, symbolSize: 7, lineStyle: { color: "#0f766e", width: 3 }, itemStyle: { color: "#0f766e" }, areaStyle: { color: "rgba(15,118,110,.09)" } }],
-  };
-  const radarOption: echarts.EChartsOption = {
-    tooltip: {},
-    radar: { indicator: radar.dimensions.map((name) => ({ name, max: 100 })), center: ["50%", "53%"], radius: "66%", axisName: { color: "#64748b", fontSize: 11 }, splitArea: { areaStyle: { color: ["#fff", "#f8fafc"] } }, splitLine: { lineStyle: { color: "#e2e8f0" } }, axisLine: { lineStyle: { color: "#e2e8f0" } } },
-    series: [{ type: "radar", data: [
-      { name: "本次表现", value: radar.current, areaStyle: { color: "rgba(15,118,110,.16)" }, lineStyle: { color: "#0f766e", width: 2 }, itemStyle: { color: "#0f766e" } },
-      { name: "历史均值", value: radar.historical_avg, areaStyle: { color: "rgba(214,166,79,.08)" }, lineStyle: { color: "#d6a64f", type: "dashed" }, itemStyle: { color: "#d6a64f" } },
-    ] }],
-  };
-  return <section className="grid gap-4 xl:grid-cols-2">
-    <article className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm xl:col-span-2"><div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="text-sm font-semibold text-slate-900">主题掌握度</h2><p className="mt-1 text-xs text-slate-500">本次得分与建议达标线</p></div><div className="flex rounded-lg bg-slate-100 p-1"><button onClick={() => setShowTrend(false)} className={`rounded-md px-3 py-1.5 text-xs ${!showTrend ? "bg-white font-medium text-teal-800 shadow-sm" : "text-slate-500"}`}>主题得分</button><button onClick={() => setShowTrend(true)} className={`rounded-md px-3 py-1.5 text-xs ${showTrend ? "bg-white font-medium text-teal-800 shadow-sm" : "text-slate-500"}`}>掌握趋势</button></div></div><Chart option={showTrend ? trendOption : topicOption} height={300}/></article>
-    <article className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"><div><h2 className="text-sm font-semibold text-slate-900">综合能力画像</h2><p className="mt-1 text-xs text-slate-500">六项能力与个人历史均值对照</p></div><Chart option={radarOption} height={310}/></article>
-    <article className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"><h2 className="text-sm font-semibold text-slate-900">表现摘要</h2><div className="mt-4 space-y-3">{topics.map((item) => <div key={`${item.turn_index}-${item.topic_key}`}><div className="flex items-center justify-between gap-3 text-xs"><span className="truncate text-slate-600">{item.topic_label}</span><span className={`font-semibold ${item.passed ? "text-teal-800" : "text-amber-700"}`}>{item.score} 分</span></div><div className="mt-1.5 h-1.5 rounded-full bg-slate-100"><div className={`h-full rounded-full ${item.passed ? "bg-teal-600" : "bg-amber-500"}`} style={{ width: `${Math.max(0, Math.min(100, item.score))}%` }}/></div></div>)}{!topics.length && <p className="py-8 text-center text-sm text-slate-400">暂无主题评分数据</p>}</div></article>
-  </section>;
+function Trend({ points }: { points: TrendPoint[] }) {
+  if (!points.length) return <p className="muted">还没有可比较的练习。</p>;
+  const x = (index: number) => (points.length < 2 ? 200 : 12 + (index / (points.length - 1)) * 376);
+  const y = (score: number) => 115 - score;
+  return (
+    <div className="stack">
+      <svg
+        viewBox="0 0 400 130"
+        role="img"
+        aria-label={"历次得分 " + points.map((p) => p.score).join("、")}
+      >
+        {[0, 25, 50, 75, 100].map((score) => (
+          <line
+            key={score}
+            x1="0"
+            x2="400"
+            y1={y(score)}
+            y2={y(score)}
+            stroke="#dce9e5"
+            strokeDasharray="4 4"
+          />
+        ))}
+        <polyline
+          points={points.map(({ score }, i) => x(i) + "," + y(score)).join(" ")}
+          stroke="#08776e"
+          strokeWidth="2.5"
+          fill="none"
+        />
+        {points.map(({ score, date }, i) => (
+          <g key={i}>
+            <circle cx={x(i)} cy={y(score)} r={4} fill="#fff" stroke="#08776e" strokeWidth={2}>
+              <title>
+                {date} · {score} 分
+              </title>
+            </circle>
+            <text
+              x={x(i)}
+              y={y(score) + (score > 85 ? 16 : -9)}
+              fontSize={11}
+              fill="#0f3d3e"
+              textAnchor="middle"
+            >
+              {score}
+            </text>
+          </g>
+        ))}
+      </svg>
+      <div className="between muted">
+        <span>{points[0].date}</span>
+        <span>本场 · {points.at(-1)?.date}</span>
+      </div>
+      <details>
+        <summary>查看 {points.length} 场记录</summary>
+        <div className={s.rows}>
+          {points.map(({ date, score, session_id }, i) => (
+            <div className={s.lineItem} key={i}>
+              {session_id && i < points.length - 1 ? (
+                <Link className={s.link} href={"/interviews/" + session_id + "/report"}>
+                  {date} · 查看报告
+                </Link>
+              ) : (
+                date
+              )}
+              <strong>{score} 分</strong>
+            </div>
+          ))}
+        </div>
+      </details>
+    </div>
+  );
+}
+
+export default function ReportCharts({
+  report,
+  onSelect,
+}: {
+  report: Breakdown;
+  onSelect: (turn: number) => void;
+}) {
+  const [trend, setTrend] = useState(false);
+  const {
+    topic_radar: topics = [],
+    general_abilities: abilities,
+    mastery_trend: points = [],
+  } = report;
+  return (
+    <div className={s.pair}>
+      <section className="panel stack">
+        <div className="between">
+          <h2>主题掌握度</h2>
+          <div className="row">
+            <button
+              className={"button " + (trend ? "ghost" : "secondary")}
+              aria-pressed={!trend}
+              onClick={() => setTrend(false)}
+            >
+              主题得分
+            </button>
+            <button
+              className={"button " + (trend ? "secondary" : "ghost")}
+              aria-pressed={trend}
+              onClick={() => setTrend(true)}
+            >
+              掌握趋势
+            </button>
+          </div>
+        </div>
+        {trend ? (
+          <Trend points={points} />
+        ) : !topics.length ? (
+          <p className="muted">本场没有主题评分。</p>
+        ) : (
+          <>
+            <small className="muted">
+              金线为达标分 {topics[0].target_score}。选择考点可以回看原题。
+            </small>
+            <div className={s.chart}>
+              {topics.map((t) => (
+                <button
+                  key={t.turn_index}
+                  aria-label={
+                    "回看第 " + t.turn_index + " 题，" + t.topic_label + " " + t.score + " 分"
+                  }
+                  className={s.chartLine}
+                  onClick={() => onSelect(t.turn_index)}
+                >
+                  <span>
+                    <span className={s.number}>{String(t.turn_index).padStart(2, "0")}　</span>
+                    {t.topic_label}
+                  </span>
+                  <ScoreTrack score={t.score} marker={t.target_score} />
+                  <strong className={t.passed ? s.score : s.warn}>{t.score}</strong>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+      </section>
+      <section className="panel stack">
+        <h2>综合能力画像</h2>
+        <small className="muted">
+          绿色表示本场分数，金线表示个人历史均值。没有足够依据的维度留空。
+        </small>
+        <div className={s.chart}>
+          {abilities?.dimensions.map((name, i) => {
+            const score = abilities.current[i],
+              history = abilities.historical_avg[i];
+            const evidence = abilities.evidence_turns?.[name];
+            return (
+              <div key={name} className={s.chartLine}>
+                <span>
+                  {name}
+                  <small className={s.history}>{history != null ? " · " + history : ""}</small>
+                </span>
+                <ScoreTrack score={score} marker={history} />
+                <strong className={s.score}>{score ?? "—"}</strong>
+                {!!evidence?.length && (
+                  <details className={s.evidence}>
+                    <summary>查看依据（{evidence.length} 题）</summary>
+                    <div className="row">
+                      {evidence.map((index) => (
+                        <button key={index} className={s.link} onClick={() => onSelect(index)}>
+                          {index} 题
+                        </button>
+                      ))}
+                    </div>
+                  </details>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    </div>
+  );
 }

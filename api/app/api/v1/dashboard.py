@@ -25,17 +25,10 @@ from app.models import (
     Resume,
 )
 from app.services.memory_engine.corrections import public_evidence_ids
+from app.services.memory_engine.gate import STATUS_LABELS
 
 router = APIRouter()
 Database = Annotated[AsyncSession, Depends(get_db_session)]
-
-_STATUS_LABELS = {
-    "mastered": "熟练",
-    "proficient": "掌握",
-    "at_risk": "薄弱",
-    "gap": "待补强",
-    "unassessed": "待评估",
-}
 
 
 def _success(request: Request, data: Any) -> dict[str, Any]:
@@ -249,7 +242,7 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
             (state for state in states if state.status in {"gap", "at_risk"}),
             max(states, key=lambda item: item.mastery_score),
         )
-        status_label = _STATUS_LABELS.get(priority_state.status, "待评估")
+        status_label = STATUS_LABELS.get(priority_state.status, "待评估")
         open_gap_count = sum(state.status in {"gap", "at_risk"} for state in states)
         headline = {
             "title": (
@@ -327,7 +320,7 @@ async def get_graph(request: Request, user: CurrentUser, db: Database) -> dict[s
         ).all()
         if edge.source_key in topic_keys and edge.target_key in topic_keys
     ]
-    counts = dict.fromkeys(_STATUS_LABELS, 0)
+    counts = dict.fromkeys(STATUS_LABELS, 0)
     for state in states:
         if state.status in counts:
             counts[state.status] += 1

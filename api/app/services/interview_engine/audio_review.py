@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import html
 import json
 import re
@@ -37,68 +36,21 @@ from app.schemas.reviews import (
     SpeechStats,
     TopicRadarItem,
 )
+from app.services.interview_engine.audio_files import (
+    MAX_AUDIO_BYTES,
+    SUPPORTED_AUDIO_EXTENSIONS,
+    probe_duration_seconds,
+    valid_audio_signature,
+)
 from app.services.interview_engine.reporting import ABILITY_DIMENSIONS, compare_sessions
+from app.services.memory_engine.gate import STATUS_LABELS
 from app.services.memory_engine.quotes import verify_quote
 from app.services.memory_engine.recompute import recompute_user_memory
 from app.services.memory_engine.source import upsert_source
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_term, normalize_topic
 
 ProgressCallback = Callable[[int], Awaitable[None]]
-MAX_AUDIO_BYTES = 150 * 1024 * 1024
-SUPPORTED_AUDIO_EXTENSIONS = {".mp3", ".m4a", ".wav", ".ogg", ".webm"}
-STATUS_LABELS = {
-    "unassessed": "未评估",
-    "gap": "存在缺口",
-    "at_risk": "待加强",
-    "proficient": "熟练",
-    "mastered": "掌握",
-}
 _WORD_RE = re.compile(r"[A-Za-z0-9]+|[\u3400-\u9fff]")
-
-
-def _valid_audio_signature(extension: str, content: bytes) -> bool:
-    if extension == ".mp3":
-        return content.startswith(b"ID3") or (
-            len(content) >= 2 and content[0] == 0xFF and content[1] & 0xE0 == 0xE0
-        )
-    if extension == ".m4a":
-        return len(content) >= 12 and content[4:8] == b"ftyp"
-    if extension == ".wav":
-        return len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WAVE"
-    if extension == ".ogg":
-        return content.startswith(b"OggS")
-    if extension == ".webm":
-        return content.startswith(b"\x1a\x45\xdf\xa3")
-    return False
-
-
-async def _probe_duration_seconds(audio: bytes) -> float | None:
-    if get_settings().speech_provider == "mock":
-        return None
-    process = None
-    try:
-        process = await asyncio.create_subprocess_exec(
-            "ffprobe",
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-            "-i",
-            "pipe:0",
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        output, _ = await asyncio.wait_for(process.communicate(audio), timeout=10)
-        duration = float(output.decode("ascii", errors="ignore").strip())
-        return duration if duration > 0 else None
-    except (OSError, ValueError, TimeoutError):
-        if process is not None and process.returncode is None:
-            process.kill()
-            await process.wait()
-        return None
 
 
 def _transcript_text(segments: Sequence[TranscriptSegment]) -> str:
@@ -409,116 +361,48 @@ def _verdict(score: int, weak_count: int) -> tuple[str, str]:
     return "needs_focus", "建议优先补强失分考点并准备项目证据"
 
 
-async def process_audio_review(
-    db: AsyncSession,
-    *,
-    session_id: UUID,
-    user_id: UUID,
-    storage: StorageProvider | None = None,
-    speech_provider: SpeechProvider | None = None,
-    llm_provider: LLMProvider | None = None,
-    progress_callback: ProgressCallback | None = None,
-) -> dict[str, Any]:
-    session = await db.scalar(
-        select(InterviewSession).where(
-            InterviewSession.id == session_id,
-            InterviewSession.user_id == user_id,
-            InterviewSession.session_kind == "real_audio_review",
-        )
-    )
-    if session is None or not session.audio_file_url:
-        raise ValueError("audio review session is unavailable")
-    if session.status == "completed" and isinstance(session.report_json, dict):
-        if progress_callback is not None:
-            await progress_callback(100)
-        return {"session_id": str(session.id), "report": session.report_json}
+async def _recording_speech_provider(db: AsyncSession, user_id: UUID) -> SpeechProvider:
+    user = await db.get(User, user_id)
+    config = resolve_user_speech_config(user) if user is not None else {}
+    if config.get("asr_provider") in {"openai_compatible", "dashscope", "local_sensevoice"}:
+        return create_user_asr_provider(user)
+    return create_speech_provider()
 
-    storage = storage or create_storage_provider()
-    if speech_provider is None:
-        user = await db.get(User, user_id)
-        speech_config = resolve_user_speech_config(user) if user is not None else {}
-        if speech_config.get("asr_provider") in {
-            "openai_compatible",
-            "dashscope",
-            "local_sensevoice",
-        }:
-            speech_provider = create_user_asr_provider(user)
-        else:
-            speech_provider = create_speech_provider()
-    is_demo = isinstance(speech_provider, MockSpeechProvider)
-    llm_provider = llm_provider or create_llm_provider()
-    extension = PurePosixPath(session.audio_file_url).suffix.lower()
-    if extension not in SUPPORTED_AUDIO_EXTENSIONS:
-        raise ValueError("stored audio format is unsupported")
-    audio = await storage.get(session.audio_file_url)
-    if not audio or len(audio) > MAX_AUDIO_BYTES or not _valid_audio_signature(extension, audio):
-        raise ValueError("stored audio failed format or size validation")
 
-    duration = await _probe_duration_seconds(audio)
-    if isinstance(session.blueprint_json, dict):
-        metadata = dict(session.blueprint_json)
-    else:
-        metadata = {}
-    metadata["audio_meta"] = {"duration_seconds": duration}
-    session.blueprint_json = metadata
-    await db.flush()
-    if progress_callback is not None:
-        await progress_callback(15)
-
+async def _transcribe(
+    audio: bytes, extension: str, speech_provider: SpeechProvider
+) -> list[TranscriptSegment]:
     raw_segments = await speech_provider.transcribe(audio, filename=f"recording{extension}")
+    parsed = [TranscriptSegment.model_validate(item) for item in raw_segments]
     segments = sorted(
         [
-            item if isinstance(item, TranscriptSegment) else TranscriptSegment.model_validate(item)
-            for item in raw_segments
+            item
+            for item in parsed
             if item.text.strip() and item.speaker.strip() and item.end_seconds >= item.start_seconds
         ],
         key=lambda item: (item.start_seconds, item.end_seconds),
     )
-    if not segments or not _transcript_text(segments).strip():
+    if not segments:
         raise ValueError("audio transcription returned no usable transcript")
     if len({segment.speaker.strip() for segment in segments}) < 2:
         raise ValueError("audio transcript is missing interviewer/candidate diarization")
-    transcript_duration = max(segment.end_seconds for segment in segments)
-    duration = duration if duration and duration > 0 else max(transcript_duration, 1.0)
+    return segments
+
+
+def _speaking_rate(segments: Sequence[TranscriptSegment]) -> int | None:
     candidate_segments = [
         segment for segment in segments if _explicit_role(segment.speaker) == "candidate"
     ]
     speaking_seconds = sum(s.end_seconds - s.start_seconds for s in candidate_segments)
     spoken_words = _word_count(_transcript_text(candidate_segments))
-    words_per_minute = (
-        max(1, round(spoken_words * 60 / speaking_seconds))
-        if not is_demo and speaking_seconds > 0 and spoken_words
-        else None
-    )
-    metadata["audio_meta"] = {"duration_seconds": duration}
-    session.blueprint_json = metadata
-    await db.flush()
-    if progress_callback is not None:
-        await progress_callback(45)
+    if speaking_seconds <= 0 or not spoken_words:
+        return None
+    return max(1, round(spoken_words * 60 / speaking_seconds))
 
-    segmented_turns = await _segment_transcript(segments, provider=llm_provider)
-    await db.execute(InterviewTurn.__table__.delete().where(InterviewTurn.session_id == session.id))
-    turns: list[InterviewTurn] = []
-    for index, turn in enumerate(segmented_turns, start=1):
-        row = InterviewTurn(
-            session_id=session.id,
-            turn_index=index,
-            quota_type="real_audio",
-            topic_key="unclassified",
-            difficulty_level=2,
-            question_text=turn["question_text"],
-            followups_json=[{"question": item, "answer": ""} for item in turn["followups"]],
-            answer_text=turn["answer_text"],
-            # The duration belongs to the recording, not to each individual answer.
-            audio_duration_sec=None,
-        )
-        db.add(row)
-        turns.append(row)
-    await db.flush()
-    if progress_callback is not None:
-        await progress_callback(70)
 
-    scored_turns, ability_scores = await _score_turns(segmented_turns, provider=llm_provider)
+def _apply_scores(
+    turns: list[InterviewTurn], scored_turns: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[AudioReviewTurnReport], list[TopicRadarItem]]:
     topic_observation_count = Counter(
         item["topic_key"] for item in scored_turns if item["topic_key"] in TAXONOMY
     )
@@ -565,98 +449,161 @@ async def process_audio_review(
                 passed=item["score"] >= 65,
             )
         )
+    return memory_observations, report_turns, radar
+
+
+async def _update_memory(
+    db: AsyncSession,
+    session: InterviewSession,
+    segments: list[TranscriptSegment],
+    memory_observations: list[dict[str, Any]],
+) -> list[MemoryUpdate]:
+    user_id = session.user_id
+    updated_topics = sorted({item["topic_key"] for item in memory_observations})
+    states = select(KnowledgeState.topic_key, KnowledgeState.status).where(
+        KnowledgeState.user_id == user_id, KnowledgeState.topic_key.in_(updated_topics)
+    )
+    before_states = dict((await db.execute(states)).all())
+    content_text = json.dumps(
+        {
+            "observations": memory_observations,
+            "session_id": str(session.id),
+            "transcript_hash": sha256(_transcript_text(segments).encode("utf-8")).hexdigest(),
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    previous = await db.scalar(
+        select(MemorySource)
+        .where(
+            MemorySource.user_id == user_id,
+            MemorySource.source_type == "real_interview",
+            MemorySource.ref_id == session.id,
+        )
+        .order_by(MemorySource.version.desc())
+        .limit(1)
+    )
+    occurred_at = session.created_at or datetime.now(UTC)
+    version = 1
+    if previous:
+        changed = previous.content_text != content_text or previous.occurred_at != occurred_at
+        version = previous.version + int(changed)
+    await upsert_source(
+        db,
+        user_id=user_id,
+        source_type="real_interview",
+        ref_id=session.id,
+        version=version,
+        occurred_at=occurred_at,
+        content_text=content_text,
+    )
+    await recompute_user_memory(db, user_id=user_id)
+    after_states = dict((await db.execute(states)).all())
+    memory_updates = []
+    for topic_key in updated_topics:
+        before_status = before_states.get(topic_key, "unassessed")
+        after_status = after_states.get(topic_key)
+        if after_status is None:
+            continue
+        before_label = STATUS_LABELS.get(before_status, before_status)
+        after_label = STATUS_LABELS.get(after_status, after_status)
+        delta = (
+            f"从「{before_label}」调整为「{after_label}」"
+            if before_status != after_status
+            else f"新增真实面试证据，状态保持「{after_label}」"
+        )
+        memory_updates.append(
+            MemoryUpdate(
+                topic_key=topic_key,
+                topic_label=TAXONOMY[topic_key].topic_label,
+                before=before_status,
+                after=after_status,
+                delta_text=delta,
+            )
+        )
+
+    return memory_updates
+
+
+async def process_audio_review(
+    db: AsyncSession,
+    *,
+    session_id: UUID,
+    user_id: UUID,
+    storage: StorageProvider | None = None,
+    speech_provider: SpeechProvider | None = None,
+    llm_provider: LLMProvider | None = None,
+    progress_callback: ProgressCallback | None = None,
+) -> dict[str, Any]:
+    async def report_progress(percent: int) -> None:
+        if progress_callback is not None:
+            await progress_callback(percent)
+
+    session = await db.scalar(
+        select(InterviewSession).where(
+            InterviewSession.id == session_id,
+            InterviewSession.user_id == user_id,
+            InterviewSession.session_kind == "real_audio_review",
+        )
+    )
+    if session is None or not session.audio_file_url:
+        raise ValueError("audio review session is unavailable")
+    if session.status == "completed" and isinstance(session.report_json, dict):
+        await report_progress(100)
+        return {"session_id": str(session.id), "report": session.report_json}
+
+    storage = storage or create_storage_provider()
+    speech_provider = speech_provider or await _recording_speech_provider(db, user_id)
+    is_demo = isinstance(speech_provider, MockSpeechProvider)
+    llm_provider = llm_provider or create_llm_provider()
+    extension = PurePosixPath(session.audio_file_url).suffix.lower()
+    if extension not in SUPPORTED_AUDIO_EXTENSIONS:
+        raise ValueError("stored audio format is unsupported")
+    audio = await storage.get(session.audio_file_url)
+    if not audio or len(audio) > MAX_AUDIO_BYTES or not valid_audio_signature(extension, audio):
+        raise ValueError("stored audio failed format or size validation")
+
+    duration = await probe_duration_seconds(audio)
+    await report_progress(15)
+    segments = await _transcribe(audio, extension, speech_provider)
+    duration = duration or max(1.0, max(item.end_seconds for item in segments))
+    words_per_minute = None if is_demo else _speaking_rate(segments)
+    await report_progress(45)
+
+    segmented_turns = await _segment_transcript(segments, provider=llm_provider)
+    await db.execute(InterviewTurn.__table__.delete().where(InterviewTurn.session_id == session.id))
+    turns: list[InterviewTurn] = []
+    for index, turn in enumerate(segmented_turns, start=1):
+        row = InterviewTurn(
+            session_id=session.id,
+            turn_index=index,
+            quota_type="real_audio",
+            topic_key="unclassified",
+            difficulty_level=2,
+            question_text=turn["question_text"],
+            followups_json=[{"question": item, "answer": ""} for item in turn["followups"]],
+            answer_text=turn["answer_text"],
+            # The duration belongs to the recording, not to each individual answer.
+            audio_duration_sec=None,
+        )
+        db.add(row)
+        turns.append(row)
     await db.flush()
+    await report_progress(70)
+
+    scored_turns, ability_scores = await _score_turns(segmented_turns, provider=llm_provider)
+    memory_observations, report_turns, radar = _apply_scores(turns, scored_turns)
 
     session.total_score = round(sum(item["score"] for item in scored_turns) / len(scored_turns))
     session.verdict, verdict_label = _verdict(
         session.total_score,
         sum(not item.passed for item in radar),
     )
-    if progress_callback is not None:
-        await progress_callback(88)
+    await report_progress(88)
 
-    before_states = {
-        state.topic_key: state.status
-        for state in (
-            await db.scalars(select(KnowledgeState).where(KnowledgeState.user_id == user_id))
-        ).all()
-    }
-    memory_updates: list[MemoryUpdate] = []
+    memory_updates = []
     if memory_observations and not is_demo:
-        content_text = json.dumps(
-            {
-                "observations": memory_observations,
-                "session_id": str(session.id),
-                "transcript_hash": sha256(_transcript_text(segments).encode("utf-8")).hexdigest(),
-            },
-            ensure_ascii=False,
-            sort_keys=True,
-        )
-        prior_sources = list(
-            (
-                await db.scalars(
-                    select(MemorySource)
-                    .where(
-                        MemorySource.user_id == user_id,
-                        MemorySource.source_type == "real_interview",
-                        MemorySource.ref_id == session.id,
-                    )
-                    .order_by(MemorySource.version)
-                )
-            ).all()
-        )
-        occurred_at = session.created_at or datetime.now(UTC)
-        version = (
-            prior_sources[-1].version
-            if prior_sources
-            and prior_sources[-1].content_text == content_text
-            and prior_sources[-1].occurred_at == occurred_at
-            else max((source.version for source in prior_sources), default=0) + 1
-        )
-        await upsert_source(
-            db,
-            user_id=user_id,
-            source_type="real_interview",
-            ref_id=session.id,
-            version=version,
-            occurred_at=occurred_at,
-            content_text=content_text,
-        )
-        await recompute_user_memory(db, user_id=user_id)
-        after_states = {
-            state.topic_key: state
-            for state in (
-                await db.scalars(
-                    select(KnowledgeState)
-                    .where(KnowledgeState.user_id == user_id)
-                    .execution_options(populate_existing=True)
-                )
-            ).all()
-        }
-        updated_topics = sorted({item["topic_key"] for item in memory_observations})
-        for topic_key in updated_topics:
-            before = before_states.get(topic_key)
-            after = after_states.get(topic_key)
-            if after is None:
-                continue
-            before_status = before or "unassessed"
-            after_status = after.status
-            before_label = STATUS_LABELS.get(before_status, before_status)
-            after_label = STATUS_LABELS.get(after_status, after_status)
-            delta = (
-                f"从「{before_label}」调整为「{after_label}」"
-                if before_status != after_status
-                else f"新增真实面试证据，状态保持「{after_label}」"
-            )
-            memory_updates.append(
-                MemoryUpdate(
-                    topic_key=topic_key,
-                    topic_label=TAXONOMY[topic_key].topic_label,
-                    before=before_status,
-                    after=after_status,
-                    delta_text=delta,
-                )
-            )
+        memory_updates = await _update_memory(db, session, segments, memory_observations)
 
     session.completed_at = datetime.now(UTC)
     history = await compare_sessions(db, session, is_demo=is_demo)
@@ -699,6 +646,8 @@ async def process_audio_review(
     report_data = report.model_dump(mode="json")
     session.report_json = report_data
     session.status = "completed"
+    # Store the final metadata in a fresh JSON object so the ORM detects the change.
+    metadata = dict(session.blueprint_json) if isinstance(session.blueprint_json, dict) else {}
     metadata["audio_meta"] = {
         "duration_seconds": duration,
         "transcript_segments": len(segments),
@@ -706,6 +655,5 @@ async def process_audio_review(
     }
     session.blueprint_json = metadata
     await db.flush()
-    if progress_callback is not None:
-        await progress_callback(100)
+    await report_progress(100)
     return {"session_id": str(session.id), "report": report_data}

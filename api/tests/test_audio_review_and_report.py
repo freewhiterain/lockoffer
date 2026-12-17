@@ -387,6 +387,11 @@ async def test_audio_review_pipeline_end_to_end_mock(
     review_schema = importlib.import_module("app.schemas.reviews").AudioReviewReport
     parsed_report = review_schema.model_validate(report)
     assert parsed_report.overall_score == 78
+    assert session.blueprint_json["audio_meta"] == {
+        "duration_seconds": 20,
+        "transcript_segments": len(_TRANSCRIPT_SEGMENTS),
+        "candidate_words_per_min": report["speech_stats"]["words_per_min"],
+    }
     assert report["speech_stats"]["followup_count"] == 1
     assert report["topic_radar"][0]["target_score"] == 65
     assert report["topic_radar"][0]["passed"] is True
@@ -542,6 +547,43 @@ async def test_invalid_quote_and_missing_diarization_use_safe_fallback(
         )
         is None
     )
+
+
+@pytest.mark.parametrize(("status", "label"), [("proficient", "掌握"), ("mastered", "熟练")])
+async def test_audio_review_uses_the_same_mastery_scale_as_the_dashboard(
+    client, db_session, status, label
+):
+    from app.services.interview_engine.audio_review import process_audio_review
+
+    email = "audio-scale@example.com"
+    headers = await _register_audio_user(client, email)
+    user_id = await db_session.scalar(select(User.id).where(User.email == email))
+    db_session.add(
+        KnowledgeState(
+            user_id=user_id,
+            topic_key="redis.persistence",
+            topic_label="Redis 持久化",
+            domain_group="缓存与中间件",
+            mastery_score=90,
+            status=status,
+            prob_below_threshold=0.05,
+        )
+    )
+    storage = FakeAudioStorage()
+    session, _ = await _create_audio_job(db_session, user_id=user_id, storage=storage)
+    overview = await client.get("/api/v1/dashboard/overview", headers=headers)
+    assert f"目前{label}" in overview.json()["data"]["headline"]["title"]
+    result = await process_audio_review(
+        db_session,
+        user_id=user_id,
+        session_id=session.id,
+        storage=storage,
+        speech_provider=FakeReviewSpeechProvider(),
+        llm_provider=FakeReviewLLMProvider(),
+    )
+    [change] = result["report"]["memory_updates"]
+    assert change["before"] == status
+    assert f"「{label}」" in change["delta_text"]
 
 
 async def test_demo_transcript_cannot_become_real_evidence(client, db_session) -> None:

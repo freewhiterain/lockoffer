@@ -15,10 +15,13 @@ from app.core.responses import APIError, success_response
 from app.models import Application, AsyncJob, InterviewSession, JobDescription, Resume
 from app.providers.storage import StorageProvider, create_storage_provider
 from app.schemas.reviews import AudioReviewUploadResponse
+from app.services.interview_engine.audio_files import (
+    MAX_AUDIO_BYTES,
+    SUPPORTED_AUDIO_EXTENSIONS,
+    valid_audio_signature,
+)
 
 router = APIRouter()
-MAX_AUDIO_BYTES = 150 * 1024 * 1024
-SUPPORTED_AUDIO_EXTENSIONS = {".mp3", ".m4a", ".wav", ".ogg", ".webm"}
 ReviewJobExecutor = Callable[[UUID], Awaitable[None]]
 
 
@@ -28,22 +31,6 @@ def get_review_storage() -> StorageProvider:
 
 def get_review_job_executor() -> ReviewJobExecutor:
     return execute_async_job
-
-
-def _valid_audio_signature(extension: str, content: bytes) -> bool:
-    if extension == ".mp3":
-        return content.startswith(b"ID3") or (
-            len(content) >= 2 and content[0] == 0xFF and content[1] & 0xE0 == 0xE0
-        )
-    if extension == ".m4a":
-        return len(content) >= 12 and content[4:8] == b"ftyp"
-    if extension == ".wav":
-        return len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WAVE"
-    if extension == ".ogg":
-        return content.startswith(b"OggS")
-    if extension == ".webm":
-        return content.startswith(b"\x1a\x45\xdf\xa3")
-    return False
 
 
 async def _owned_binding(
@@ -126,7 +113,7 @@ async def upload_audio_review(
         raise APIError(413, 41301, "录音文件不能超过 150 MiB")
     if not content:
         raise APIError(422, 42201, "音频文件为空，请选择有效录音")
-    if not _valid_audio_signature(extension, content):
+    if not valid_audio_signature(extension, content):
         raise APIError(415, 41501, "音频格式与文件扩展名不匹配")
 
     application, job, resume = await _owned_binding(

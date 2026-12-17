@@ -9,6 +9,13 @@ from app.services.memory_engine.inferencer import InferenceObservation, Inferenc
 from app.services.memory_engine.taxonomy import TAXONOMY
 
 GateStatus = Literal["unassessed", "gap", "at_risk", "mastered", "proficient"]
+STATUS_LABELS = {
+    "mastered": "熟练",
+    "proficient": "掌握",
+    "at_risk": "薄弱",
+    "gap": "待补强",
+    "unassessed": "待评估",
+}
 
 _MINIMUM_DIRECT_WEIGHT = {True: 1.0, False: 2.0}
 _THRESHOLD = 0.25

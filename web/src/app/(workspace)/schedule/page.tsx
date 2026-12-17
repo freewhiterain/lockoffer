@@ -1,116 +1,499 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ApiError, apiRequest } from "@/lib/api";
-import { Button, EmptyState, Spinner, StatusAlert } from "@/components/ui/Primitives";
-import AppSelect from "@/components/ui/AppSelect";
-import Modal from "@/components/ui/Modal";
-import type { ApplicationBoard, ScheduleEvent } from "@/lib/types";
-import { CalendarDays, ChevronLeft, ChevronRight, Clock3, MapPin, Plus, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Plus, Trash2 } from "lucide-react";
+import { ApiError } from "@/lib/api";
+import { formatShortDate } from "@/lib/format";
+import type { ApplicationBoard, ApplicationCard, ScheduleEvent } from "@/lib/types";
+import { Dialog, Loading, Notice } from "@/components/kit";
+import {
+  allCards,
+  ConfirmRemoval,
+  localInput,
+  save,
+  Status,
+  useAction,
+  useResource,
+} from "@/components/career/workflow";
+import css from "@/components/career/career.module.css";
 
-type Draft = { id?: string; application_id: string; title: string; event_type: ScheduleEvent["event_type"]; start_at: string; end_at: string; location_or_link: string };
-const TYPES = [{ value: "interview", label: "面试" }, { value: "written_test", label: "笔试 / 测评" }, { value: "deadline", label: "截止 / 结果" }, { value: "other", label: "其他" }];
-const blankDraft = (applicationId = ""): Draft => ({ application_id: applicationId, title: "", event_type: "interview", start_at: "", end_at: "", location_or_link: "" });
-const pad = (value: number) => String(value).padStart(2, "0");
-const localInput = (date: Date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-const dateKey = (date: Date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-const titleDate = (date: Date) => new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long" }).format(date);
-const EVENT_TONE: Record<ScheduleEvent["event_type"], string> = { interview: "border-teal-200 bg-teal-50 text-teal-900", written_test: "border-amber-200 bg-amber-50 text-amber-900", deadline: "border-emerald-200 bg-emerald-50 text-emerald-900", other: "border-slate-200 bg-slate-100 text-slate-700" };
-const EVENT_LABEL: Record<ScheduleEvent["event_type"], string> = { interview: "面试", written_test: "笔试 / 测评", deadline: "截止 / 结果", other: "其他" };
-const weekdays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+const types = { interview: "面试", written_test: "笔试 / 测评", result_notice: "结果通知" };
+const states: Record<string, string> = { upcoming: "待参加", completed: "已完成", cancelled: "已取消" };
+type Slot = { start_at: string; end_at: string };
+type Conflict = { conflicting_events: (Slot & { id: string; title: string })[]; next_available: Slot };
+type Meeting = Omit<ScheduleEvent, "event_type"> & { event_type: keyof typeof types };
+type Draft = Pick<Meeting, "title" | "status" | "event_type" | "application_id" | "location_or_link"> &
+  Slot & { id?: string };
+
+function dayKey(date: Date) {
+  return localInput(date).slice(0, 10);
+}
+function offset(day: Date, days: number) {
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate() + days);
+}
+function blank(day: Date, id = ""): Draft {
+  const start = offset(day, 0);
+  start.setHours(10);
+  if (start < new Date() && dayKey(start) === dayKey(new Date())) {
+    start.setHours(new Date().getHours() + 1);
+  }
+  return {
+    title: "",
+    application_id: id,
+    status: "upcoming",
+    event_type: "interview",
+    location_or_link: "",
+    start_at: localInput(start),
+    end_at: localInput(new Date(start.getTime() + 3600000)),
+  };
+}
+
+function Editor({
+  initial,
+  cards,
+  close,
+  updated,
+  remove,
+}: {
+  initial: Draft;
+  cards: ApplicationCard[];
+  close: () => void;
+  updated: (date: Date) => void;
+  remove: (id: string) => void;
+}) {
+  const [draft, setDraft] = useState(initial);
+  const [conflict, setConflict] = useState<Conflict>();
+  const action = useAction();
+  function patch(fields: Partial<Draft>) {
+    setDraft({ ...draft, ...fields });
+    setConflict(undefined);
+    action.clear();
+  }
+  function submit(force = false) {
+    void action.run(async () => {
+      if (!draft.title.trim()) throw new Error("请填写日程标题");
+      if (draft.application_id && !cards.some((card) => card.id === draft.application_id))
+        throw new Error("关联投递已不存在，请选择其他投递或独立日程");
+      const start = new Date(draft.start_at);
+      const end = new Date(draft.end_at);
+      if (!(end > start)) throw new Error("结束时间必须晚于开始时间");
+      const body = {
+        title: draft.title.trim(),
+        event_type: draft.event_type,
+        status: draft.status,
+        application_id: draft.application_id || null,
+        location_or_link: draft.location_or_link || null,
+        start_at: start.toISOString(),
+        end_at: end.toISOString(),
+        force_overlap: force,
+      };
+      try {
+        await save(draft.id ? "/schedules/" + draft.id : "/schedules", draft.id ? "PATCH" : "POST", body);
+        updated(start);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 409 && error.code === 40901 && error.data) {
+          setConflict(error.data as Conflict);
+        } else throw error;
+      }
+    });
+  }
+  return (
+    <Dialog title={draft.id ? "编辑日程" : "安排日程"} onClose={() => !action.busy && close()}>
+      <form
+        className="stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submit();
+        }}
+      >
+        <label className="field">
+          标题
+          <input
+            required
+            maxLength={160}
+            data-initial-focus
+            value={draft.title}
+            onChange={(e) => patch({ title: e.target.value })}
+            placeholder="例如 技术一面"
+          />
+        </label>
+        <label className="field">
+          关联投递
+          <select
+            value={draft.application_id ?? ""}
+            onChange={(e) => patch({ application_id: e.target.value })}
+          >
+            {draft.application_id && !cards.some((card) => card.id === draft.application_id) && (
+              <option value={draft.application_id}>投递已不存在，请重新选择</option>
+            )}
+            <option value="">独立日程</option>
+            {cards.map((card) => (
+              <option key={card.id} value={card.id}>
+                {card.company} · {card.title}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className={css.grid}>
+          <label className="field">
+            类型
+            <select
+              value={draft.event_type}
+              onChange={(e) => patch({ event_type: e.target.value as Draft["event_type"] })}
+            >
+              {Object.entries(types).map(([k, v]) => (
+                <option value={k} key={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            状态
+            <select value={draft.status} onChange={(e) => patch({ status: e.target.value })}>
+              {Object.entries(states).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            开始时间
+            <input
+              required
+              type="datetime-local"
+              value={draft.start_at}
+              onChange={(e) => {
+                const start_at = e.target.value;
+                const duration = Date.parse(draft.end_at) - Date.parse(draft.start_at);
+                patch(
+                  start_at && duration > 0
+                    ? { start_at, end_at: localInput(new Date(Date.parse(start_at) + duration)) }
+                    : { start_at },
+                );
+              }}
+            />
+          </label>
+          <label className="field">
+            结束时间
+            <input
+              required
+              type="datetime-local"
+              value={draft.end_at}
+              onChange={(e) => patch({ end_at: e.target.value })}
+            />
+          </label>
+        </div>
+        <label className="field">
+          地点或会议链接
+          <input
+            maxLength={1000}
+            value={draft.location_or_link ?? ""}
+            onChange={(e) => patch({ location_or_link: e.target.value })}
+          />
+        </label>
+        {action.error && <Notice>{action.error}</Notice>}
+        {conflict && (
+          <div role="alert" className={css.warning}>
+            <strong>时间冲突</strong>
+            {conflict.conflicting_events.map((event) => (
+              <p key={event.id}>
+                {event.title} · {formatShortDate(event.start_at)} 至 {formatShortDate(event.end_at)}
+              </p>
+            ))}
+            <div className="row">
+              <button
+                className="button secondary"
+                type="button"
+                onClick={() =>
+                  patch({
+                    start_at: localInput(conflict.next_available.start_at),
+                    end_at: localInput(conflict.next_available.end_at),
+                  })
+                }
+              >
+                改到 {formatShortDate(conflict.next_available.start_at)}
+              </button>
+              <button
+                className="button ghost"
+                type="button"
+                onClick={() => submit(true)}
+                disabled={action.busy}
+              >
+                仍按原时间保存
+              </button>
+            </div>
+          </div>
+        )}
+        <div className={css.actions}>
+          {draft.id && (
+            <button
+              className="button ghost"
+              type="button"
+              onClick={() => remove(draft.id!)}
+              disabled={action.busy}
+            >
+              <Trash2 size={16} />
+              删除日程
+            </button>
+          )}
+          <button className="button" disabled={action.busy || !!conflict}>
+            {action.busy ? "保存中…" : "保存日程"}
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
 
 export default function SchedulePage() {
   const [cursor, setCursor] = useState(() => new Date());
-  const [view, setView] = useState<"month" | "week">("month");
-  const [events, setEvents] = useState<ScheduleEvent[]>([]);
-  const [applications, setApplications] = useState<ApplicationBoard["columns"][number]["items"]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const [selected, setSelected] = useState<ScheduleEvent | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [conflict, setConflict] = useState<{ data: unknown; payload: Draft } | null>(null);
-
-  const bounds = useMemo(() => {
-    const start = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
-    const mondayOffset = (start.getDay() + 6) % 7;
-    start.setDate(start.getDate() - mondayOffset);
-    const end = new Date(start); end.setDate(end.getDate() + 41); end.setHours(23, 59, 59, 999);
-    if (view === "week") {
-      const weekStart = new Date(cursor); weekStart.setDate(cursor.getDate() - ((cursor.getDay() + 6) % 7)); weekStart.setHours(0, 0, 0, 0);
-      const weekEnd = new Date(weekStart); weekEnd.setDate(weekEnd.getDate() + 6); weekEnd.setHours(23, 59, 59, 999);
-      return { from: weekStart, to: weekEnd };
-    }
-    return { from: start, to: end };
-  }, [cursor, view]);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [schedulePayload, board] = await Promise.all([
-        apiRequest<ScheduleEvent[]>(`/schedules?from=${encodeURIComponent(bounds.from.toISOString())}&to=${encodeURIComponent(bounds.to.toISOString())}`),
-        apiRequest<ApplicationBoard>("/applications/board"),
-      ]);
-      setEvents(Array.isArray(schedulePayload) ? schedulePayload : []);
-      setApplications(board.columns.flatMap((column) => column.items)); setError("");
-    } catch (err) { setError(err instanceof Error ? err.message : "日程暂时无法加载"); }
-    finally { setLoading(false); }
-  }, [bounds]);
-  useEffect(() => { void load(); }, [load]);
-
+  const [week, setWeek] = useState(false);
+  const [draft, setDraft] = useState<Draft>();
+  const [removing, setRemoving] = useState<string>();
+  const [status, setStatus] = useState("");
+  const board = useResource<ApplicationBoard>("/applications/board");
+  const cards = allCards(board.data);
+  const first = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
+  const anchor = week ? cursor : first;
+  const start = offset(anchor, -((anchor.getDay() + 6) % 7));
+  const days = Array.from({ length: week ? 7 : 42 }, (_, i) => offset(start, i));
+  const end = offset(start, days.length);
+  const params = new URLSearchParams({ from: start.toISOString(), to: end.toISOString() });
+  const events = useResource<Meeting[]>("/schedules?" + params);
+  const within = (day: Date) =>
+    events.data?.filter(
+      (item) => new Date(item.start_at) < offset(day, 1) && new Date(item.end_at) > offset(day, 0),
+    ) ?? [];
+  const [selected, setSelected] = useState(false);
+  const [now, setNow] = useState<Date>();
+  const upcoming = (events.data ?? []).filter((event) => {
+    const begins = new Date(event.start_at);
+    return (
+      week ||
+      (begins < new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1) &&
+        new Date(event.end_at) > first)
+    );
+  });
+  const visible = selected ? within(cursor) : upcoming;
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const applicationId = params.get("application_id");
-    if (!applicationId) return;
-    const start = new Date(); start.setMinutes(0, 0, 0); start.setHours(start.getHours() + 1);
-    const end = new Date(start); end.setHours(end.getHours() + 1);
-    setDraft({ ...blankDraft(applicationId), title: "面试安排", start_at: localInput(start), end_at: localInput(end) });
+    setNow(new Date());
+    const id = new URLSearchParams(window.location.search).get("application_id");
+    if (id) setDraft(blank(new Date(), id));
   }, []);
-
-  const monthDays = useMemo(() => Array.from({ length: 42 }, (_, index) => { const date = new Date(bounds.from); date.setDate(date.getDate() + index); return date; }), [bounds.from]);
-  const visibleDays = view === "month" ? monthDays : Array.from({ length: 7 }, (_, index) => { const date = new Date(bounds.from); date.setDate(date.getDate() + index); return date; });
-  const eventsFor = (date: Date) => events.filter((event) => dateKey(new Date(event.start_at)) === dateKey(date)).sort((a, b) => a.start_at.localeCompare(b.start_at));
-  const go = (delta: number) => setCursor((current) => { const next = new Date(current); if (view === "month") next.setMonth(next.getMonth() + delta); else next.setDate(next.getDate() + delta * 7); return next; });
-  const openEdit = (event: ScheduleEvent) => { setSelected(event); setDraft({ id: event.id, application_id: event.application_id ?? "", title: event.title, event_type: event.event_type, start_at: localInput(new Date(event.start_at)), end_at: localInput(new Date(event.end_at)), location_or_link: event.location_or_link ?? "" }); };
-
-  async function save(payload: Draft, force = false) {
-    if (!payload.title.trim() || !payload.start_at || !payload.end_at) return;
-    const body = { application_id: payload.application_id || null, title: payload.title, event_type: payload.event_type, start_at: new Date(payload.start_at).toISOString(), end_at: new Date(payload.end_at).toISOString(), location_or_link: payload.location_or_link || null, ...(force ? { force_overlap: true } : {}) };
-    setBusy(true); setError("");
-    try {
-      await apiRequest(payload.id ? `/schedules/${payload.id}` : "/schedules", { method: payload.id ? "PATCH" : "POST", body: JSON.stringify(body) });
-      setDraft(null); setSelected(null); setConflict(null); await load();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 409) setConflict({ data: err.data, payload });
-      else setError(err instanceof Error ? err.message : "保存日程失败");
-    } finally { setBusy(false); }
+  function shift(delta: number) {
+    setSelected(false);
+    setCursor(
+      week ? offset(cursor, delta * 7) : new Date(cursor.getFullYear(), cursor.getMonth() + delta, 1),
+    );
   }
-
-  async function remove(event: ScheduleEvent) {
-    setBusy(true);
-    try { await apiRequest(`/schedules/${event.id}`, { method: "DELETE" }); setSelected(null); setDraft(null); await load(); }
-    catch (err) { setError(err instanceof Error ? err.message : "删除日程失败"); }
-    finally { setBusy(false); }
-  }
-
-  const conflictEvent = (conflict?.data && typeof conflict.data === "object" ? conflict.data as Record<string, unknown> : {}) as Record<string, unknown>;
-  const conflicting = (conflictEvent.conflict ?? conflictEvent.event ?? conflictEvent.conflicting_event) as Partial<ScheduleEvent> | undefined;
-  const appOptions = [{ value: "", label: "不关联投递" }, ...applications.map((app) => ({ value: app.id, label: `${app.company} · ${app.title}` }))];
-
-  return <main className="mx-auto max-w-[1440px] space-y-5 px-4 py-6 sm:px-6 lg:px-8">
-    <header className="flex flex-wrap items-end justify-between gap-4"><div><p className="text-sm font-medium text-teal-700">关键节点，一目了然</p><h1 className="mt-1 text-3xl font-semibold tracking-tight text-slate-950">面试日程</h1></div><Button onClick={() => { setSelected(null); setDraft(blankDraft()); }} variant="brand"><Plus size={16}/>新增日程</Button></header>
-    {error && <StatusAlert>{error}</StatusAlert>}
-    <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3 sm:px-4"><div className="flex items-center gap-1"><Button aria-label="上一个" onClick={() => go(-1)} size="sm" variant="ghost"><ChevronLeft size={17}/></Button><Button onClick={() => setCursor(new Date())} size="sm" variant="secondary">今天</Button><Button aria-label="下一个" onClick={() => go(1)} size="sm" variant="ghost"><ChevronRight size={17}/></Button><h2 className="ml-2 text-base font-semibold text-slate-900">{view === "month" ? titleDate(cursor) : `${new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric" }).format(bounds.from)} – ${new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric" }).format(bounds.to)}`}</h2></div><div className="inline-flex rounded-xl bg-slate-100 p-1" role="tablist" aria-label="日程视图">{[{ id: "month", label: "月视图" }, { id: "week", label: "周视图" }].map((item) => <button aria-selected={view === item.id} className={`rounded-lg px-3 py-1.5 text-sm ${view === item.id ? "bg-white font-medium text-teal-900 shadow-sm" : "text-slate-500"}`} key={item.id} onClick={() => setView(item.id as "month" | "week")} role="tab" type="button">{item.label}</button>)}</div></section>
-    {loading ? <Spinner label="正在读取日程"/> : <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white"><div className="grid grid-cols-7 border-b border-slate-200 bg-slate-50/80">{weekdays.map((day) => <div className="px-2 py-3 text-center text-xs font-medium text-slate-500 sm:px-3" key={day}>{day}</div>)}</div><div className={`grid grid-cols-7 ${view === "month" ? "auto-rows-[minmax(112px,1fr)]" : "auto-rows-[minmax(420px,1fr)]"}`}>{visibleDays.map((date) => { const today = dateKey(date) === dateKey(new Date()); const inMonth = date.getMonth() === cursor.getMonth(); return <div className={`min-w-0 border-b border-r border-slate-100 p-1.5 sm:p-2 ${view === "month" && !inMonth ? "bg-slate-50/60" : ""}`} key={date.toISOString()}><div className="mb-1.5 flex items-center justify-between"><span className={`flex h-7 min-w-7 items-center justify-center rounded-full px-1 text-xs font-medium ${today ? "bg-teal-800 text-white" : inMonth || view === "week" ? "text-slate-700" : "text-slate-300"}`}>{date.getDate()}</span>{today && <span className="hidden text-[10px] text-teal-700 sm:block">今天</span>}</div><div className="space-y-1">{eventsFor(date).map((event) => <button className={`block w-full truncate rounded-md border px-1.5 py-1 text-left text-[10px] leading-4 sm:px-2 sm:text-xs ${EVENT_TONE[event.event_type]}`} key={event.id} onClick={() => openEdit(event)} type="button"><span className="font-medium">{new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" }).format(new Date(event.start_at))}</span> {event.title}</button>)}</div></div>; })}</div>{events.length === 0 && <div className="p-4 text-center text-xs text-slate-400">这个时间范围还没有安排</div>}</section>}
-    <div className="flex flex-wrap gap-x-4 gap-y-2 text-xs text-slate-500">{Object.entries(EVENT_LABEL).filter(([type]) => type !== "other").map(([type, label]) => <span className="inline-flex items-center gap-1.5" key={type}><i className={`h-2.5 w-2.5 rounded-sm ${type === "interview" ? "bg-teal-500" : type === "written_test" ? "bg-amber-500" : "bg-emerald-500"}`}/>{label}</span>)}</div>
-
-    <Modal open={Boolean(draft)} title={selected ? "日程详情与编辑" : "新增日程"} subtitle={selected ? `${selected.company ?? "未关联公司"} · ${selected.job_title ?? "自定义日程"}` : "安排时间、地点与关联岗位。"} onClose={() => { setDraft(null); setSelected(null); }} maxWidthClass="max-w-xl" footer={<>{selected && <Button className="mr-auto" disabled={busy} onClick={() => void remove(selected)} variant="danger"><Trash2 size={14}/>删除日程</Button>}<Button onClick={() => { setDraft(null); setSelected(null); }} variant="secondary">取消</Button><Button disabled={busy || !draft?.title.trim() || !draft.start_at || !draft.end_at} onClick={() => draft && void save(draft)} variant="brand">{busy ? "保存中…" : "保存日程"}</Button></>}>
-      {draft && <div className="grid gap-4 sm:grid-cols-2"><label className="space-y-1.5 text-xs font-medium text-slate-600 sm:col-span-2">日程标题<input className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-teal-600" onChange={(e) => setDraft({ ...draft, title: e.target.value })} value={draft.title} placeholder="例如：技术一面"/></label><label className="space-y-1.5 text-xs font-medium text-slate-600">日程类型<AppSelect ariaLabel="日程类型" onChange={(value) => setDraft({ ...draft, event_type: value as Draft["event_type"] })} options={TYPES} value={draft.event_type}/></label><label className="space-y-1.5 text-xs font-medium text-slate-600">关联投递<AppSelect ariaLabel="关联投递" onChange={(value) => setDraft({ ...draft, application_id: value })} options={appOptions} value={draft.application_id}/></label><label className="space-y-1.5 text-xs font-medium text-slate-600">开始时间<input className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900" onChange={(e) => setDraft({ ...draft, start_at: e.target.value })} type="datetime-local" value={draft.start_at}/></label><label className="space-y-1.5 text-xs font-medium text-slate-600">结束时间<input className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900" onChange={(e) => setDraft({ ...draft, end_at: e.target.value })} type="datetime-local" value={draft.end_at}/></label><label className="space-y-1.5 text-xs font-medium text-slate-600 sm:col-span-2">地点或会议链接<input className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm text-slate-900" onChange={(e) => setDraft({ ...draft, location_or_link: e.target.value })} placeholder="线上会议链接或办公地点" value={draft.location_or_link}/></label>{selected && <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600 sm:col-span-2"><p className="flex items-center gap-1.5"><Clock3 size={14}/>{new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(selected.start_at))}</p>{selected.location_or_link && <p className="mt-1 flex items-center gap-1.5"><MapPin size={14}/>{selected.location_or_link}</p>}{selected.has_sprint_pack && selected.application_id && <Link className="mt-2 inline-flex font-medium text-teal-800 hover:underline" href={`/sprint/${selected.application_id}`}>打开冲刺准备包</Link>}</div>}</div>}
-    </Modal>
-
-    <Modal open={Boolean(conflict)} title="时间安排有重叠" subtitle="这个时间段已存在其他安排，请核对后再保存。" onClose={() => setConflict(null)} maxWidthClass="max-w-lg" footer={<><Button onClick={() => setConflict(null)} variant="secondary">返回调整</Button><Button disabled={busy} onClick={() => conflict && void save(conflict.payload, true)} variant="brand">仍然强制保存</Button></>}>
-      <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950"><p className="font-semibold">{conflicting?.title || (typeof conflictEvent.title === "string" ? conflictEvent.title : "已有安排")}</p><p className="mt-1 text-xs text-amber-800">{conflicting?.start_at ? new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(conflicting.start_at)) : "冲突日程时间待确认"}{conflicting?.end_at ? ` – ${new Intl.DateTimeFormat("zh-CN", { timeStyle: "short" }).format(new Date(conflicting.end_at))}` : ""}</p><p className="mt-3 text-xs leading-5 text-amber-800">如果两件事可以同时进行，仍可强制保存；否则请返回调整时间。</p></div>
-    </Modal>
-  </main>;
+  return (
+    <div className="page">
+      <header className="heading">
+        <h1>面试日程</h1>
+        <button className="button" disabled={!!board.error} onClick={() => setDraft(blank(cursor))}>
+          <Plus size={17} />
+          安排日程
+        </button>
+      </header>
+      {board.error && <Notice retry={board.reload}>{board.error}</Notice>}
+      {events.error && <Notice retry={events.reload}>{events.error}</Notice>}
+      <Status text={status} />
+      {now && (
+        <div className={css.agenda}>
+          <section className="panel stack">
+            <div className="row between">
+              <h2>
+                {cursor.getFullYear()} 年 {cursor.getMonth() + 1} 月
+              </h2>
+              <div className="row">
+                <div className={"tabs " + css.modes} role="group" aria-label="日历视图">
+                  <button
+                    aria-pressed={!week}
+                    onClick={() => {
+                      setWeek(false);
+                      setSelected(false);
+                    }}
+                  >
+                    月
+                  </button>
+                  <button
+                    aria-pressed={week}
+                    onClick={() => {
+                      setWeek(true);
+                      setSelected(false);
+                    }}
+                  >
+                    周
+                  </button>
+                </div>
+                <button className="button ghost" aria-label="上一期" onClick={() => shift(-1)}>
+                  <ChevronLeft size={17} />
+                </button>
+                <button
+                  className="button secondary"
+                  onClick={() => {
+                    setCursor(new Date());
+                    setSelected(true);
+                  }}
+                >
+                  今天
+                </button>
+                <button className="button ghost" aria-label="下一期" onClick={() => shift(1)}>
+                  <ChevronRight size={17} />
+                </button>
+              </div>
+            </div>
+            <div className={css.calendar}>
+              {"一二三四五六日".split("").map((label) => (
+                <span key={label}>{label}</span>
+              ))}
+              {days.map((day) => {
+                const items = within(day);
+                return (
+                  <button
+                    key={dayKey(day)}
+                    data-out={!week && day.getMonth() !== cursor.getMonth()}
+                    aria-current={dayKey(day) === dayKey(now) ? "date" : undefined}
+                    aria-pressed={selected && dayKey(day) === dayKey(cursor)}
+                    onClick={() => {
+                      setCursor(day);
+                      setSelected(true);
+                    }}
+                    aria-label={dayKey(day) + "，" + items.length + " 项日程"}
+                  >
+                    <strong>{day.getDate()}</strong>
+                    <span>
+                      {items.slice(0, 4).map((event) => (
+                        <i key={event.id} data-kind={event.event_type} data-state={event.status} />
+                      ))}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className={css.legend}>
+              {Object.entries(types).map(([k, label]) => (
+                <span key={k}>
+                  <i data-kind={k} />
+                  {label}
+                </span>
+              ))}
+            </div>
+          </section>
+          <section className="stack">
+            <div className="row between">
+              <h2>
+                {selected
+                  ? cursor.getMonth() + 1 + " 月 " + cursor.getDate() + " 日"
+                  : week
+                    ? "本周安排"
+                    : "本月安排"}
+              </h2>
+              {selected && (
+                <button className="button ghost" onClick={() => setSelected(false)}>
+                  查看全部
+                </button>
+              )}
+            </div>
+            {events.pending && !events.data && <Loading />}
+            {events.data && !visible.length && (
+              <div className={"panel empty " + css.empty}>
+                <p>这段时间没有安排</p>
+                <button
+                  className="button secondary"
+                  disabled={!!board.error}
+                  onClick={() => setDraft(blank(cursor))}
+                >
+                  新建日程
+                </button>
+              </div>
+            )}
+            {visible.map((event) => (
+              <article
+                key={event.id}
+                className={css.meeting}
+                data-kind={event.event_type}
+                data-state={event.status}
+              >
+                <button
+                  disabled={!!board.error}
+                  onClick={() =>
+                    setDraft({
+                      ...event,
+                      start_at: localInput(event.start_at),
+                      end_at: localInput(event.end_at),
+                    })
+                  }
+                >
+                  <small>
+                    {types[event.event_type]} · {states[event.status]}
+                  </small>
+                  <strong>{event.title}</strong>
+                  <span>
+                    {formatShortDate(event.start_at)} 至 {formatShortDate(event.end_at)}
+                  </span>
+                  {event.company && (
+                    <small>
+                      {event.company} · {event.job_title}
+                    </small>
+                  )}
+                  {event.location_or_link && <small>{event.location_or_link}</small>}
+                </button>
+                <div className="row">
+                  {event.application_id && (
+                    <Link href={"/sprint/" + event.application_id}>
+                      {event.has_sprint_pack ? "查看冲刺包" : "准备冲刺包"}
+                    </Link>
+                  )}
+                  {event.application_id &&
+                    event.event_type === "interview" &&
+                    event.status === "upcoming" && (
+                      <Link href={"/interviews?application_id=" + event.application_id}>模拟面试</Link>
+                    )}
+                  {event.location_or_link && /^https?:\/\//i.test(event.location_or_link) && (
+                    <a href={event.location_or_link} target="_blank" rel="noreferrer">
+                      打开会议
+                    </a>
+                  )}
+                </div>
+              </article>
+            ))}
+          </section>
+        </div>
+      )}
+      {draft && board.data && (
+        <Editor
+          initial={draft}
+          cards={cards}
+          close={() => setDraft(undefined)}
+          remove={setRemoving}
+          updated={(startDate) => {
+            setCursor(startDate);
+            setSelected(true);
+            setDraft(undefined);
+            setStatus("日程已保存");
+            events.reload();
+          }}
+        />
+      )}
+      {draft && board.pending && <Loading />}
+      {removing && (
+        <ConfirmRemoval
+          title="删除日程？"
+          detail="删除后无法恢复，关联的投递记录仍会保留。"
+          close={() => setRemoving(undefined)}
+          remove={async () => {
+            await save("/schedules/" + removing, "DELETE");
+            setDraft(undefined);
+            setRemoving(undefined);
+            events.reload();
+            setStatus("日程已删除");
+          }}
+        />
+      )}
+    </div>
+  );
 }

@@ -3,6 +3,9 @@ import type { ReactNode } from "react";
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import SchedulePage from "@/app/(workspace)/schedule/page";
+import OffersPage from "@/app/(workspace)/offers/page";
+import SprintPage from "@/app/(workspace)/sprint/[applicationId]/page";
 import JobsPage from "@/app/(workspace)/jobs/page";
 import BoardPage from "@/app/(workspace)/board/page";
 
@@ -170,4 +173,189 @@ it("投递卡保存所用简历、备注和带时区的截止时间", async () =
     notes: "已联系",
     deadline_at: new Date("2027-08-04T10:30").toISOString(),
   });
+});
+
+const interval = { start_at: "2027-09-01T04:00:00.000Z", end_at: "2027-09-01T05:00:00.000Z" };
+it.each([true, false])("日程冲突后，按用户选择保存并明确是否允许重叠 %s", async (force) => {
+  window.history.replaceState(null, "", "/schedule?application_id=app1");
+  let attempts = 0;
+  const requests = mockApi((path, method) => {
+    if (path === "/applications/board") return response(board);
+    if (method === "GET") return response([]);
+    if (!attempts++)
+      return response(
+        { conflicting_events: [{ id: "old", title: "青山二面", ...interval }], next_available: interval },
+        409,
+        40901,
+        "时间冲突",
+      );
+    return response({}, 201);
+  });
+  render(<SchedulePage />);
+  await screen.findByRole("dialog", { name: "安排日程" });
+  expect(screen.getByLabelText("关联投递")).toHaveValue("app1");
+  fill("标题", "产品初面");
+  click("保存日程");
+  expect(await screen.findByRole("alert")).toHaveTextContent("青山二面");
+  if (force) click("仍按原时间保存");
+  else {
+    fireEvent.click(screen.getByRole("button", { name: /改到/ }));
+    click("保存日程");
+  }
+  await screen.findByText("日程已保存");
+  const writes = requests.filter((r) => r.method === "POST");
+  expect(writes).toHaveLength(2);
+  expect(writes[0].data).toMatchObject({
+    application_id: "app1",
+    force_overlap: false,
+    title: "产品初面",
+  });
+  expect(writes[1].data).toEqual({
+    ...(writes[0].data as object),
+    ...(force ? {} : interval),
+    force_overlap: force,
+  });
+});
+
+it("周视图请求七天，日程编辑可以清空投递关联", async () => {
+  const requests = mockApi((path) =>
+    path === "/applications/board"
+      ? response(board)
+      : response([
+          {
+            ...interval,
+            id: "e1",
+            application_id: "app1",
+            title: "会议",
+            event_type: "interview",
+            status: "upcoming",
+            location_or_link: "https://example.org",
+          },
+        ]),
+  );
+  render(<SchedulePage />);
+  click("周");
+  await screen.findByText("会议");
+  const range = new URL(
+    requests.filter((r) => r.path.startsWith("/schedules?")).at(-1)!.path,
+    "https://example.org",
+  ).searchParams;
+  const from = new Date(range.get("from")!);
+  from.setDate(from.getDate() + 7);
+  expect(from.toISOString()).toBe(range.get("to"));
+  expect(screen.getByText("模拟面试")).toHaveAttribute("href", "/interviews?application_id=app1");
+  fireEvent.click(screen.getByText("会议"));
+  fill("关联投递", "");
+  fill("状态", "completed");
+  click("保存日程");
+  await screen.findByText("日程已保存");
+  expect(requests.find((r) => r.method === "PATCH")).toMatchObject({
+    path: "/schedules/e1",
+    data: { status: "completed", application_id: null },
+  });
+});
+
+const weights = { compensation: 35, growth: 25, wlb: 20, team: 10, brand: 10 };
+it("保存月薪、薪资月数与主观评分时使用数值", async () => {
+  const requests = mockApi(() => response({ items: [], weights }));
+  render(<OffersPage />);
+  click("录入 Offer");
+  fill("公司", "青山");
+  fill("职位", "工程师");
+  fill("月薪（千元）", "24.5");
+  fill("薪资月数", "13");
+  fill("成长空间", "82");
+  click("保存 Offer");
+  await screen.findByText("已录入 Offer");
+  expect(requests.find((r) => r.method === "POST")).toMatchObject({
+    path: "/offers",
+    data: { company: "青山", base_monthly_k: 24.5, months: 13, growth_score: 82 },
+  });
+});
+
+it("分析使用未保存的权重，保留规则测算标记，确认后持久化", async () => {
+  const item = {
+    id: "a",
+    role: "产品设计",
+    company: "青山",
+    base_monthly_k: 20,
+    months: 12,
+    sign_on_k: 0,
+    equity_annual_k: 0,
+    annual_cash_k: 240,
+    first_year_total_k: 240,
+    weighted_score: 90,
+  };
+  const requests = mockApi((path) =>
+    path.endsWith("compare-ai")
+      ? response({
+          used_fallback: true,
+          recommended_company: "青山",
+          summary: "根据权重计算",
+          tradeoffs: ["核对绩效"],
+          negotiation_tips: ["确认签字费"],
+        })
+      : response({ items: [item, { ...item, id: "b", company: "海岸" }], weights }),
+  );
+  render(<OffersPage />);
+  await screen.findByText("综合排序");
+  fill("工作节奏权重", "75");
+  fill("还有哪些顾虑？", "少加班");
+  click("按当前权重分析取舍");
+  await screen.findByText("规则测算");
+  expect(requests.find((r) => r.method === "POST")?.data).toEqual({
+    weights: { ...weights, wlb: 75 },
+    priority_note: "少加班",
+  });
+  expect(requests.some((r) => r.method === "PUT")).toBe(false);
+  click("保存权重并重新排序");
+  await screen.findByText("权重已保存，排序已更新");
+  expect(requests.find((r) => r.method === "PUT")).toMatchObject({
+    path: "/offers/weights",
+    data: { ...weights, wlb: 75 },
+  });
+});
+
+it("仅首次生成时显示入口，生成后能展开提纲和定向练习", async () => {
+  const requests = mockApi((path, method) =>
+    method === "GET"
+      ? response(null, 404, 40401, "该投递还没有生成突击包")
+      : response({
+          content: {
+            company: "青山",
+            job_title: "后端",
+            generated_at: interval.start_at,
+            top_questions: [
+              {
+                topic_label: "索引",
+                topic_key: "db.index",
+                question_text: "怎样选择索引？",
+                answer_skeleton: ["分析查询条件"],
+              },
+            ],
+            rescue_cards: [],
+            resume_metrics: [],
+            reverse_questions: ["技术栈是什么？"],
+          },
+        }),
+  );
+  render(<SprintPage />);
+  await screen.findByText("生成冲刺包");
+  expect(requests.some((r) => r.method === "POST")).toBe(false);
+  click("生成冲刺包");
+  await screen.findByText("怎样选择索引？");
+  click("展开全部提纲");
+  expect(screen.getByText("分析查询条件").closest("details")).toHaveAttribute("open");
+  expect(screen.getByText("单独练习这个考点")).toHaveAttribute(
+    "href",
+    "/interviews?application_id=app1&focus=db.index",
+  );
+  expect(requests.at(-1)?.path).toBe("/sprint/app1/generate");
+});
+
+it("无权读取投递时不会误显示生成按钮", async () => {
+  mockApi(() => response(null, 404, 40401, "投递记录不存在"));
+  render(<SprintPage />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("投递记录不存在");
+  expect(screen.queryByText("生成冲刺包")).toBeNull();
 });

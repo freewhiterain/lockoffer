@@ -126,12 +126,10 @@ def _explicit_role(speaker: str) -> str | None:
     return None
 
 
-def _fallback_segmentation(
-    segments: Sequence[TranscriptSegment],
-) -> AudioReviewSegmentation | None:
-    role_by_speaker = {segment.speaker: _explicit_role(segment.speaker) for segment in segments}
-    if not {"interviewer", "candidate"}.issubset(set(role_by_speaker.values())):
-        return None
+def _fallback_turns(
+    segments: Sequence[TranscriptSegment], role_by_speaker: dict[str, str | None]
+) -> list[dict[str, Any]]:
+    """Group explicit speaker turns, allowing one follow-up before the next question."""
     turns: list[dict[str, Any]] = []
     question_parts: list[str] = []
     followups: list[str] = []
@@ -165,6 +163,16 @@ def _fallback_segmentation(
         elif role == "candidate" and question_parts:
             answer_parts.append(text)
     finish_turn()
+    return turns
+
+
+def _fallback_segmentation(
+    segments: Sequence[TranscriptSegment],
+) -> AudioReviewSegmentation | None:
+    role_by_speaker = {segment.speaker: _explicit_role(segment.speaker) for segment in segments}
+    if not {"interviewer", "candidate"}.issubset(set(role_by_speaker.values())):
+        return None
+    turns = _fallback_turns(segments, role_by_speaker)
     if not turns:
         return None
     speakers = {

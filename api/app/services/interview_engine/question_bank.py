@@ -72,14 +72,15 @@ async def indexed_bank_values(
     return indexed
 
 
-async def upsert_question_bank_items(
-    session: AsyncSession,
-    items: Sequence[Mapping[str, Any]],
-    *,
-    embedding_provider: EmbeddingProvider | None = None,
-    batch_size: int = 32,
-) -> int:
-    """Idempotently upsert structured interview questions with pgvector + TSVECTOR."""
+def _string_list(value: Any, limit: int, *, default: tuple[str, ...] = ()) -> list[str]:
+    if not isinstance(value, list):
+        return list(default)
+    cleaned = (str(entry).strip() for entry in value)
+    return [entry for entry in cleaned if entry][:limit]
+
+
+def _normalize_import_items(items: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Keep the first eligible item per fingerprint, validating before any writes."""
     normalized: list[dict[str, Any]] = []
     seen_fps: set[str] = set()
     for index, raw in enumerate(items, 1):
@@ -110,26 +111,6 @@ async def upsert_question_bank_items(
             rubric = parse_rubric(raw.get("rubric_json"))
         except ValueError as error:
             raise ValueError(f"Question {index}: rubric_json {error}") from error
-        followups = (
-            [str(x).strip() for x in raw.get("followups_json", []) if str(x).strip()]
-            if isinstance(raw.get("followups_json"), list)
-            else []
-        )
-        pitfalls = (
-            [str(x).strip() for x in raw.get("common_pitfalls", []) if str(x).strip()]
-            if isinstance(raw.get("common_pitfalls"), list)
-            else []
-        )
-        company_tags = (
-            [str(x).strip() for x in raw.get("company_tags", []) if str(x).strip()]
-            if isinstance(raw.get("company_tags"), list)
-            else ["通用"]
-        )
-        source_refs = (
-            [str(x).strip() for x in raw.get("source_refs", []) if str(x).strip()]
-            if isinstance(raw.get("source_refs"), list)
-            else []
-        )
         normalized.append(
             {
                 "fingerprint": fp,
@@ -140,16 +121,47 @@ async def upsert_question_bank_items(
                 "difficulty_level": difficulty,
                 "question_text": question_text,
                 "rubric_json": rubric[:8],
-                "followups_json": followups[:4],
+                "followups_json": _string_list(raw.get("followups_json"), 4),
                 "reference_outline": str(raw.get("reference_outline") or "").strip()[:3000],
-                "common_pitfalls": pitfalls[:6],
-                "company_tags": company_tags[:8],
+                "common_pitfalls": _string_list(raw.get("common_pitfalls"), 6),
+                "company_tags": _string_list(raw.get("company_tags"), 8, default=("通用",)),
                 "source_type": str(raw.get("source_type") or "gpt_refined")[:40],
-                "source_refs": source_refs[:8],
+                "source_refs": _string_list(raw.get("source_refs"), 8),
                 "is_active": is_active,
             }
         )
 
+    return normalized
+
+
+async def _exclude_reviewed_items(
+    session: AsyncSession, chunk: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    # Imported rows may carry different legacy fingerprints even for identical text.
+    keys = [text_fingerprint(item["question_text"]) for item in chunk]
+    protected = set(
+        await session.scalars(
+            select(QuestionReview.fingerprint)
+            .where(QuestionReview.fingerprint.in_(keys))
+            .union_all(
+                select(QuestionReview.published_fingerprint).where(
+                    QuestionReview.published_fingerprint.in_(keys)
+                )
+            )
+        )
+    )
+    return [item for item, key in zip(chunk, keys, strict=True) if key not in protected]
+
+
+async def upsert_question_bank_items(
+    session: AsyncSession,
+    items: Sequence[Mapping[str, Any]],
+    *,
+    embedding_provider: EmbeddingProvider | None = None,
+    batch_size: int = 32,
+) -> int:
+    """Idempotently upsert structured interview questions with pgvector + TSVECTOR."""
+    normalized = _normalize_import_items(items)
     if not normalized:
         return 0
 
@@ -158,21 +170,7 @@ async def upsert_question_bank_items(
     # Serialize imports against editorial writes, leaving all discovery reads available.
     await session.execute(text("LOCK TABLE question_reviews IN ROW EXCLUSIVE MODE"))
     for start in range(0, len(normalized), batch_size):
-        chunk = normalized[start : start + batch_size]
-        # Imported rows may carry different legacy fingerprints even for identical text.
-        keys = [text_fingerprint(item["question_text"]) for item in chunk]
-        protected = set(
-            await session.scalars(
-                select(QuestionReview.fingerprint)
-                .where(QuestionReview.fingerprint.in_(keys))
-                .union_all(
-                    select(QuestionReview.published_fingerprint).where(
-                        QuestionReview.published_fingerprint.in_(keys)
-                    )
-                )
-            )
-        )
-        chunk = [item for item, key in zip(chunk, keys, strict=True) if key not in protected]
+        chunk = await _exclude_reviewed_items(session, normalized[start : start + batch_size])
         if not chunk:
             continue
         for item in await indexed_bank_values(chunk, provider):

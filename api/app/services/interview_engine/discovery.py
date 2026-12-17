@@ -1,5 +1,6 @@
 """Match literal role coverage before supplementing it with private web candidates."""
 
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -51,13 +52,24 @@ _GENERAL_ROLES = ROLES | {
 _REQUERY_AFTER = timedelta(hours=6)
 
 
-async def _local_questions(
-    db: AsyncSession, user_id: UUID, keyword: str, limit: int
-) -> tuple[dict[str, DiscoveredItem], set[str]]:
-    """Return visible items and the original web fingerprints their revisions replace."""
+@dataclass
+class _LocalMatches:
+    """First source wins, including the original fingerprints of editorial rewrites."""
+
+    limit: int
+    items: dict[str, DiscoveredItem] = field(default_factory=dict)
+    replaced: set[str] = field(default_factory=set)
+
+    @property
+    def full(self) -> bool:
+        return len(self.items) >= self.limit
+
+
+async def _fill_from_bank(
+    db: AsyncSession, keyword: str, pattern: str, matches: _LocalMatches
+) -> None:
     bank, review = QuestionBankItem, QuestionReview
     role_key = keyword.casefold()
-    pattern = keyword_pattern(keyword)
     category = match_role(keyword) if role_key in _GENERAL_ROLES else None
     match = (
         bank.role_category == category
@@ -80,14 +92,12 @@ async def _local_questions(
         .outerjoin(review, (review.bank_question_id == bank.id) & (review.decision == "approve"))
         .where(bank.is_active.is_(True), or_(match, review.role_key == role_key))
         .order_by(rank, bank.topic_key, bank.id)
-        .limit(limit * 3)
+        .limit(matches.limit * 3)
     )
-    items = {}
-    replaced: set[str] = set()
     for row in rows:
         if row.fingerprint:
-            replaced.add(row.fingerprint)
-        items.setdefault(
+            matches.replaced.add(row.fingerprint)
+        matches.items.setdefault(
             fingerprint(row.question_text),
             DiscoveredItem(
                 source_type="question_bank",
@@ -97,9 +107,13 @@ async def _local_questions(
                 topic_key=row.topic_key,
             ),
         )
-        if len(items) == limit:
-            return items, replaced
+        if matches.full:
+            return
 
+
+async def _fill_from_library(
+    db: AsyncSession, user_id: UUID, pattern: str, matches: _LocalMatches
+) -> None:
     doc, chunk = LibraryDocument, LibraryChunk
     rows = await db.execute(
         select(doc.id.label("document_id"), doc.title, chunk.id, chunk.content)
@@ -121,9 +135,9 @@ async def _local_questions(
     for row in rows:
         for question in question_lines(row.content):
             key = fingerprint(question)
-            if key in replaced:
+            if key in matches.replaced:
                 continue
-            items.setdefault(
+            matches.items.setdefault(
                 key,
                 DiscoveredItem(
                     source_type="library_doc",
@@ -133,22 +147,25 @@ async def _local_questions(
                     question_text=question,
                 ),
             )
-            if len(items) == limit:
-                return items, replaced
+            if matches.full:
+                return
 
+
+async def _fill_from_practice(db: AsyncSession, role_key: str, matches: _LocalMatches) -> None:
     # Ungraded editorial exercises fill gaps only after all higher priority
     # local sources. No voter details, raw snippets or review notes are loaded.
+    review = QuestionReview
     exercises = await db.execute(
         select(review.id, review.practice_text, review.fingerprint)
         .where(review.decision == "practice", review.role_key == role_key)
         .order_by(review.reviewed_at.desc(), review.id)
-        .limit(limit * 2)
+        .limit(matches.limit * 2)
     )
     for row in exercises:
-        if row.fingerprint in items:
+        if row.fingerprint in matches.items:
             continue
-        replaced.add(row.fingerprint)
-        items.setdefault(
+        matches.replaced.add(row.fingerprint)
+        matches.items.setdefault(
             fingerprint(row.practice_text),
             DiscoveredItem(
                 source_type="reviewed_practice",
@@ -157,9 +174,41 @@ async def _local_questions(
                 question_text=row.practice_text,
             ),
         )
-        if len(items) == limit:
+        if matches.full:
             break
-    return items, replaced
+
+
+async def _local_questions(
+    db: AsyncSession, user_id: UUID, keyword: str, limit: int
+) -> tuple[dict[str, DiscoveredItem], set[str]]:
+    """Return visible items and the original web fingerprints their revisions replace."""
+    matches = _LocalMatches(limit)
+    pattern = keyword_pattern(keyword)
+    await _fill_from_bank(db, keyword, pattern, matches)
+    if not matches.full:
+        await _fill_from_library(db, user_id, pattern, matches)
+    if not matches.full:
+        await _fill_from_practice(db, keyword.casefold(), matches)
+    return matches.items, matches.replaced
+
+
+async def _visible_candidates(
+    db: AsyncSession, user_id: UUID, role_key: str, now: datetime, excluded: set[str]
+) -> list[DiscoveredItem]:
+    rows = await list_candidates(db, user_id=user_id, role_key=role_key, now=now)
+    return [
+        DiscoveredItem(
+            source_type="web",
+            source_id=row.id,
+            title=row.source_title,
+            question_text=row.question_text,
+            url=row.source_url,
+            fetched_at=row.fetched_at,
+            feedback=row.feedback,
+        )
+        for row in rows
+        if row.fingerprint not in excluded
+    ]
 
 
 async def discover_questions(
@@ -183,23 +232,7 @@ async def discover_questions(
 
     excluded = replaced.union(local)
 
-    async def visible_candidates() -> list[DiscoveredItem]:
-        rows = await list_candidates(db, user_id=user_id, role_key=role_key, now=now)
-        return [
-            DiscoveredItem(
-                source_type="web",
-                source_id=row.id,
-                title=row.source_title,
-                question_text=row.question_text,
-                url=row.source_url,
-                fetched_at=row.fetched_at,
-                feedback=row.feedback,
-            )
-            for row in rows
-            if row.fingerprint not in excluded
-        ]
-
-    cached = await visible_candidates()
+    cached = await _visible_candidates(db, user_id, role_key, now, excluded)
     if len(local) + len(cached) >= body.limit:
         return result("cached", "已复用个人候选题。", cached)
     if not body.allow_web:
@@ -222,7 +255,7 @@ async def discover_questions(
         return result("no_match", "搜索摘要里没有找到更多相关的完整问句。", cached)
 
     await save_candidates(db, user_id=user_id, role_key=role_key, candidates=fresh, now=now)
-    current = await visible_candidates()
+    current = await _visible_candidates(db, user_id, role_key, now, excluded)
     if not current:
         return result("no_match", "检索到的题目已被你标记为不相关或有误。")
     return result("searched", "联网题来自公开搜索摘要，未经核实，仅供练习。", current)

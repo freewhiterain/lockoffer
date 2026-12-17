@@ -51,6 +51,37 @@ def search_log(monkeypatch):
     return calls
 
 
+async def test_private_inventory_and_explicit_consent_are_owner_only(client, search_log):
+    a, b = await account(client), await account(client)
+    index = BASE + "/candidates"
+    assert (await client.get(index)).status_code == 401
+    await client.post(DISCOVER, headers=a, json=ROLE)
+    page = (await client.get(index + "?page_size=1", headers=a)).json()["data"]
+    assert page["total"] == 3
+    [item] = page["items"]
+    assert not item["shared"] and "user_id" not in item
+    url = f"{index}/{item['source_id']}"
+    share = url + "/contribution"
+    assert (await client.put(share, headers=b, json={"enabled": True})).status_code == 404
+    assert (await client.put(share, headers=a, json={"enabled": True})).status_code == 409
+    for body in ({"enabled": 1}, {"enabled": True, "text": "伪造题目"}):
+        assert (await client.put(share, headers=a, json=body)).status_code == 400
+    await client.put(url + "/feedback", headers=a, json={"feedback": "incorrect"})
+    resp = await client.put(share, headers=a, json={"enabled": True})
+    assert resp.json()["data"]["shared"]
+
+    async def total(headers):
+        return (await client.get(index + "?shared_only=true", headers=headers)).json()["data"][
+            "total"
+        ]
+
+    assert await total(a) == 1 and await total(b) == 0
+    await client.put(share, headers=a, json={"enabled": False})
+    assert await total(a) == 0
+    negative = (await client.get(index + "?feedback=incorrect", headers=a)).json()["data"]
+    assert negative["items"][0]["source_id"] == item["source_id"]
+
+
 async def test_discovery_requires_authenticated_opt_in_and_protects_other_users(
     client, db_session, search_log
 ):

@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import and_, case, func, or_, select, update
@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.responses import APIError
 from app.models import QuestionCandidate, User
 from app.providers.question_search import WebQuestion
+from app.schemas.question_search import Feedback
 
 UNRATED_LIFETIME = timedelta(days=7)
 
@@ -145,6 +146,54 @@ async def set_contribution(
         row.shared_at = None
     await db.flush()
     return row
+
+
+async def personal_inventory(
+    db: AsyncSession,
+    *,
+    user_id: UUID,
+    feedback: Feedback | None,
+    shared_only: bool,
+    page: int,
+    page_size: int,
+) -> dict:
+    """Unlike discovery, include hidden votes so the owner can undo them later."""
+    q = QuestionCandidate
+    filters = [
+        q.user_id == user_id,
+        or_(q.feedback.is_not(None), q.fetched_at > datetime.now(UTC) - UNRATED_LIFETIME),
+    ]
+    if shared_only:
+        filters.append(q.shared_at.is_not(None))
+    if feedback:
+        filters.append(q.feedback == feedback)
+    total = await db.scalar(select(func.count(q.id)).where(*filters))
+    rows = await db.scalars(
+        select(q)
+        .where(*filters)
+        .order_by(q.fetched_at.desc(), q.id)
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    return {
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "items": [
+            {
+                "source_id": row.id,
+                "role_key": row.role_key,
+                "question_text": row.question_text,
+                "title": row.source_title,
+                "url": row.source_url,
+                "fetched_at": row.fetched_at,
+                "last_drawn_at": row.last_drawn_at,
+                "feedback": row.feedback,
+                "shared": row.shared_at is not None,
+            }
+            for row in rows
+        ],
+    }
 
 
 async def last_fetch(db: AsyncSession, *, user_id: UUID, role_key: str) -> datetime | None:

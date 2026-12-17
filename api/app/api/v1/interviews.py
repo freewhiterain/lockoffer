@@ -32,9 +32,18 @@ from app.models import (
 from app.providers.llm import resolve_user_llm
 from app.providers.speech import MockSpeechProvider, SpeechProvider, create_speech_provider
 from app.schemas.interviews import InterviewAnswerBody, InterviewSessionCreateBody
-from app.schemas.question_search import CandidateFeedback, QuestionDiscovery
+from app.schemas.question_search import (
+    CandidateContribution,
+    CandidateFeedback,
+    Feedback,
+    QuestionDiscovery,
+)
 from app.schemas.reviews import AudioReviewReport, PostInterviewChecklistBody
-from app.services.interview_engine.candidate_store import set_feedback
+from app.services.interview_engine.candidate_store import (
+    personal_inventory,
+    set_contribution,
+    set_feedback,
+)
 from app.services.interview_engine.discovery import discover_questions
 from app.services.interview_engine.mistakes import MistakeStatus, list_mistakes
 from app.services.interview_engine.practice_report import PracticeReport, build_practice_report
@@ -478,6 +487,44 @@ async def discover_role_questions(
     return _success(request, result.model_dump(mode="json", exclude_none=False))
 
 
+@router.get("/question-bank/candidates")
+async def my_candidates(
+    request: Request,
+    user: CurrentUser,
+    db: Database,
+    feedback: Feedback | None = None,
+    shared_only: bool = False,
+    page: Annotated[int, Query(ge=1, le=1_000_000)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> dict[str, Any]:
+    """查看个人联网题库，包括曾经隐藏和贡献过的题。"""
+    data = await personal_inventory(
+        db,
+        user_id=user.id,
+        feedback=feedback,
+        shared_only=shared_only,
+        page=page,
+        page_size=page_size,
+    )
+    return _success(request, data)
+
+
+@router.put("/question-bank/candidates/{candidate_id}/contribution")
+async def contribute_candidate(
+    candidate_id: UUID,
+    body: CandidateContribution,
+    request: Request,
+    user: CurrentUser,
+    db: Database,
+) -> dict[str, Any]:
+    """单独授权汇总当前评价。撤回不删除个人评价和已独立编写的正式题。"""
+    row = await set_contribution(
+        db, user_id=user.id, candidate_id=candidate_id, enabled=body.enabled
+    )
+    await db.commit()
+    return _success(request, {"source_id": str(row.id), "shared": row.shared_at is not None})
+
+
 @router.put("/question-bank/candidates/{candidate_id}/feedback")
 async def rate_candidate(
     candidate_id: UUID,
@@ -486,7 +533,7 @@ async def rate_candidate(
     user: CurrentUser,
     db: Database,
 ) -> dict[str, Any]:
-    """反馈只影响当前用户的候选题，传 null 可以撤销。"""
+    """默认私有，传 null 撤销。修改或撤销时一并撤回之前的贡献。"""
     row = await set_feedback(db, user_id=user.id, candidate_id=candidate_id, feedback=body.feedback)
     if row is None:
         raise APIError(404, 40401, "候选题不存在")

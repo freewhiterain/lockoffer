@@ -92,6 +92,28 @@ async def test_chat_shares_candidates_and_replays_origins_without_trusting_web_t
     )
 
 
+async def test_contribution_commands_use_cited_numbers_and_preserve_private_feedback(
+    client, conversation, db_session
+):
+    headers, url, _, llm = conversation
+
+    async def send(command):
+        return await client.post(url, headers=headers, json={"content": command})
+
+    events(await send("/联网找题 芯片验证"))
+    assert (await send("/贡献 1")).status_code == 409
+    events(await send("/有用 1"))
+    item = await db_session.scalar(select(QuestionCandidate))
+    assert item.shared_at is None
+    assert (await send("/贡献 2")).status_code == 400
+    shared = events(await send("/贡献 1"))
+    assert shared[-1][1]["contribution"] == {"source_id": str(item.id), "shared": True}
+    assert item.shared_at is not None
+    events(await send("/撤回贡献 1"))
+    assert item.shared_at is None and item.feedback == "useful"
+    assert not llm.requests
+
+
 async def test_direct_replies_keep_their_order_on_a_coarse_clock(client, conversation, monkeypatch):
     headers, url, *_ = conversation
 

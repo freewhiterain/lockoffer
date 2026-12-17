@@ -14,10 +14,16 @@ from app.models import ChatMessage, ChatThread
 from app.providers.question_search import role_keyword
 from app.schemas.chat import ChatMessageCreateBody
 from app.schemas.question_search import DiscoveryResult, QuestionDiscovery
-from app.services.interview_engine.candidate_store import draw_useful, set_feedback
+from app.services.interview_engine.candidate_store import (
+    draw_useful,
+    set_contribution,
+    set_feedback,
+)
 from app.services.interview_engine.discovery import discover_questions
 
 _RATINGS = {"有用": "useful", "不相关": "irrelevant", "有误": "incorrect", "撤销反馈": None}
+_SHARING = {"贡献": True, "撤回贡献": False}
+_ACTIONS = {**_RATINGS, **_SHARING}
 
 
 @dataclass
@@ -84,6 +90,22 @@ async def _rate(
         raise APIError(400, 40001, "当前回复里没有这道题，请先查题并核对题号")
     if match.get("source_type") != "web":
         raise APIError(400, 40001, "该题来自本地，仅联网候选题可标记反馈")
+    if action in _SHARING:
+        row = await set_contribution(
+            db,
+            user_id=thread.user_id,
+            candidate_id=UUID(match["source_id"]),
+            enabled=_SHARING[action],
+        )
+        shared = row.shared_at is not None
+        text = (
+            f"第 {index} 题已加入汇总审核，可发 /撤回贡献 {index}。"
+            if shared
+            else f"已撤回第 {index} 题的贡献，保留个人评价。"
+        )
+        return QuestionReply(
+            "feedback", text, {"contribution": {"source_id": str(row.id), "shared": shared}}
+        )
     value = _RATINGS[action]
     row = await set_feedback(
         db,
@@ -98,6 +120,12 @@ async def _rate(
     )
     if value == "useful":
         message += "发送 /抽题 开始练习。"
+    if row.shared_at:
+        message += f"发送 /撤回贡献 {index} 可停止贡献。"
+    elif value:
+        message += f"评价仅自己可见。发送 /贡献 {index} 可提交题目、来源域名和评价供汇总审核。"
+    else:
+        message += "如有贡献，已一并撤回。"
     return QuestionReply(
         "feedback",
         message,
@@ -155,11 +183,11 @@ async def question_reply(
 ) -> QuestionReply | None:
     if body.content.startswith("/抽题"):
         return await _practice(db, thread, body)
-    if body.content.startswith(tuple("/" + key for key in _RATINGS)):
+    if body.content.startswith(tuple("/" + key for key in _ACTIONS)):
         command = re.fullmatch(r"/(\S+)[ \t]+(10|[1-9])", body.content)
         if (
             not command
-            or command[1] not in _RATINGS
+            or command[1] not in _ACTIONS
             or body.question_search
             or body.referenced_doc_ids
         ):

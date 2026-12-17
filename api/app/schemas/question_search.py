@@ -50,6 +50,11 @@ class CandidateFeedback(BaseModel):
     feedback: Feedback | None = Field(description="有用、不相关或有误，传 null 撤销")
 
 
+class CandidateContribution(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool = Field(description="贡献该题、来源域名和当前评价供汇总审核，可撤回")
+
+
 class DiscoveredItem(BaseModel):
     source_type: Literal["question_bank", "library_doc", "web"]
     source_id: UUID

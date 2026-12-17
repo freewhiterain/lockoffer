@@ -26,6 +26,7 @@ EXPECTED_TABLES = {
     "interview_sessions",
     "interview_turns",
     "question_bank",
+    "question_candidates",
     "sprint_packs",
     "library_documents",
     "library_chunks",
@@ -104,6 +105,19 @@ async def test_initial_migration_round_trip_creates_schema_and_vector_index() ->
             qb_index_def = qb_index.scalar_one().lower()
             assert "using hnsw" in qb_index_def
             assert "vector_cosine_ops" in qb_index_def
+
+            candidate_indexes = await connection.scalars(
+                text(
+                    "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' "
+                    "AND tablename = 'question_candidates'"
+                )
+            )
+            indexes = [definition.lower() for definition in candidate_indexes]
+            assert any(
+                "unique index" in ddl and "(user_id, role_key, fingerprint)" in ddl
+                for ddl in indexes
+            )
+            assert any("(user_id, role_key, fetched_at)" in ddl for ddl in indexes)
     finally:
         await engine.dispose()
 

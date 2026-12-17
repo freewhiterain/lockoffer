@@ -69,7 +69,7 @@ async def list_library_documents(
     page: int = 1,
     page_size: int = 20,
 ) -> dict:
-    if page < 1 or not 1 <= page_size <= 100:
+    if not 1 <= page <= 1_000_000 or not 1 <= page_size <= 100:
         raise APIError(400, 40001, "分页参数无效")
     data = await list_documents(
         db,

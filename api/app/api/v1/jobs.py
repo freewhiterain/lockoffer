@@ -147,7 +147,7 @@ async def list_jobs(
     rows = list(
         (
             await db.scalars(
-                statement.order_by(JobDescription.created_at.desc())
+                statement.order_by(JobDescription.created_at.desc(), JobDescription.id)
                 .offset((page - 1) * page_size)
                 .limit(page_size)
             )

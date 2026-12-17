@@ -667,12 +667,15 @@ async def seed_demo(
                     "resume_id": spec["resume_id"],
                     "interview_type": spec["interview_type"],
                     "days_until_interview": spec["days_until_interview"],
-                    "blueprint_json": {"question_count": 2, "mode": "balanced"},
+                    "blueprint_json": {
+                        "question_count": 2, "mode": "balanced", "demo_transcript": True,
+                    },
                     "audio_file_url": None,
                     "status": "completed",
                     "total_score": spec["total_score"],
                     "verdict": spec["verdict"],
                     "report_json": {
+                        "is_demo": True,
                         "summary": "回答结构清晰，继续补充证据和方案取舍。",
                         "strengths": ["项目边界清楚", "表达有条理"],
                         "improvements": ["补足边界条件", "说明备选方案"],

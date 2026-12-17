@@ -26,6 +26,7 @@ from app.models import (
 from app.providers.embedding import MockEmbeddingProvider
 from app.providers.storage import LocalStorageProvider
 from app.seeds.demo_seed import DEMO_EMAIL, DEMO_PASSWORD, seed_demo
+from app.services.interview_engine.mistakes import list_mistakes
 
 API_ROOT = Path(__file__).resolve().parents[1]
 
@@ -85,6 +86,10 @@ async def test_demo_seed_is_complete_and_idempotent(tmp_path: Path) -> None:
                 return int(await session.scalar(statement) or 0)
 
             assert await count(Resume, Resume.user_id == user.id) == 2
+            notebook = await list_mistakes(
+                session, user_id=user.id, status=None, topic_key=None, page=1, page_size=20
+            )
+            assert notebook["total"] == 0
             assert await count(JobDescription, JobDescription.user_id == user.id) == 3
             assert await count(Application, Application.user_id == user.id) == 3
             assert await count(

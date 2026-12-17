@@ -1,107 +1,473 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useState, type ReactNode, type FormEvent } from "react";
+import {
+  DndContext,
+  DragOverlay,
+  PointerSensor,
+  KeyboardSensor,
+  closestCenter,
+  pointerWithin,
+  useDraggable,
+  useDroppable,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
+import { employment } from "@/components/career/JobEditor";
 import Link from "next/link";
-import { DndContext, PointerSensor, closestCorners, useDroppable, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
-import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
-import { CalendarClock, GripVertical, Plus, Timer } from "lucide-react";
-import AppSelect from "@/components/ui/AppSelect";
-import CircleBadge from "@/components/ui/CircleBadge";
-import Modal from "@/components/ui/Modal";
-import { Button, EmptyState, Spinner, StatusAlert } from "@/components/ui/Primitives";
-import { apiRequest } from "@/lib/api";
-import { formatShortDate, STAGE_OPTIONS } from "@/lib/format";
-import type { ApplicationBoard, ApplicationCard, BoardColumn } from "@/lib/types";
+import {
+  ArrowDown,
+  ArrowUp,
+  CalendarDays,
+  ChevronDown,
+  FileText,
+  GripVertical,
+  Plus,
+  Search,
+  Trash2,
+} from "lucide-react";
+import { Dialog, Notice, Loading } from "@/components/kit";
+import { STAGE_OPTIONS, formatShortDate } from "@/lib/format";
+import type { ApplicationBoard, ApplicationCard as Card } from "@/lib/types";
+import {
+  allCards,
+  ConfirmRemoval,
+  localInput,
+  save,
+  stageName,
+  Status,
+  useAction,
+  useResource,
+} from "@/components/career/workflow";
+import css from "@/components/career/career.module.css";
 
-const GROUPS = [
-  { id: "wishlist", title: "待投递", stages: ["wishlist"], tone: "slate" as const },
-  { id: "applied_screening", title: "已投递", stages: ["applied", "screening"], tone: "sky" as const },
-  { id: "written_test", title: "笔试测评", stages: ["written_test"], tone: "indigo" as const },
-  { id: "interview_1", title: "一面", stages: ["interview_1"], tone: "teal" as const },
-  { id: "interview_2_3", title: "后续面试", stages: ["interview_2", "interview_3"], tone: "emerald" as const },
-  { id: "hr", title: "HR 面", stages: ["hr"], tone: "amber" as const },
-  { id: "offer_archived", title: "Offer / 归档", stages: ["offer", "rejected", "archived"], tone: "gold" as const },
-];
-const stageLabel = (stage: string) => STAGE_OPTIONS.find((option) => option.value === stage)?.label ?? stage;
-const isUrgent = (date: string | null) => !!date && new Date(date).getTime() - Date.now() < 48 * 60 * 60 * 1000;
+function CardEditor({
+  card,
+  close,
+  updated,
+  remove,
+}: {
+  card: Card;
+  close: () => void;
+  updated: () => void;
+  remove: () => void;
+}) {
+  const resumes = useResource<{ id: string; title: string; version: number }[]>("/resumes");
+  const action = useAction();
+  function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!resumes.data) return;
+    const fields = new FormData(e.currentTarget);
+    const deadline = String(fields.get("deadline") || "");
+    void action.run(async () => {
+      await save("/applications/" + card.id, "PATCH", {
+        resume_id: fields.get("resume") || null,
+        deadline_at: deadline ? new Date(deadline).toISOString() : null,
+        notes: fields.get("notes") || null,
+      });
+      updated();
+    });
+  }
+  return (
+    <Dialog title={card.company + " · " + card.title} onClose={() => !action.busy && close()}>
+      <form className="stack" onSubmit={submit}>
+        <div className="row">
+          <Link className="button secondary" href={"/interviews?application_id=" + card.id}>
+            模拟面试
+          </Link>
+          <Link className="button secondary" href={"/schedule?application_id=" + card.id}>
+            安排日程
+          </Link>
+          <Link className="button secondary" href={"/sprint/" + card.id}>
+            冲刺包
+          </Link>
+          <Link className="button secondary" href={"/resumes?job_id=" + card.job_id}>
+            定制简历
+          </Link>
+        </div>
+        {resumes.pending && <Loading />}
+        {resumes.error && <Notice retry={resumes.reload}>{resumes.error}</Notice>}
+        {resumes.data && (
+          <label className="field">
+            投递简历
+            <select data-initial-focus name="resume" defaultValue={card.resume_id ?? ""}>
+              <option value="">暂不关联</option>
+              {resumes.data.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.title} · v{r.version}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label className="field">
+          截止时间
+          <input
+            name="deadline"
+            type="datetime-local"
+            defaultValue={card.deadline_at ? localInput(card.deadline_at) : ""}
+          />
+        </label>
+        <label className="field">
+          跟进记录
+          <textarea
+            name="notes"
+            rows={4}
+            maxLength={2000}
+            placeholder="联系人、反馈或下一步安排"
+            defaultValue={card.notes ?? ""}
+          />
+        </label>
+        {action.error && <Notice>{action.error}</Notice>}
+        <div className="row between">
+          <button type="button" disabled={action.busy} onClick={remove} className="button ghost">
+            <Trash2 size={16} />
+            移除投递
+          </button>
+          <button disabled={action.busy || !resumes.data} className="button">
+            保存记录
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+function Lane({
+  id,
+  title,
+  count,
+  children,
+}: {
+  id: string;
+  title: string;
+  count: number;
+  children: ReactNode;
+}) {
+  const { setNodeRef, isOver } = useDroppable({ id });
+  return (
+    <section ref={setNodeRef} className={css.lane} data-target={isOver}>
+      <h2>
+        {title} <small>{count}</small>
+      </h2>
+      {children}
+    </section>
+  );
+}
+
+function Ticket({
+  card,
+  group,
+  disabled,
+  move,
+  edit,
+  now,
+}: {
+  card: Card;
+  group: Card[];
+  disabled: boolean;
+  move: (card: Card, stage: string, order?: number) => void;
+  edit: () => void;
+  now: number;
+}) {
+  const drag = useDraggable({ id: card.id, disabled });
+  const drop = useDroppable({ id: card.id });
+  const index = group.indexOf(card);
+  const hours = card.next_interview_at
+    ? Math.ceil((Date.parse(card.next_interview_at) - now) / 3600000)
+    : 0;
+  const deadline = card.deadline_at ? Math.ceil((Date.parse(card.deadline_at) - now) / 3600000) : 0;
+  return (
+    <article
+      ref={drop.setNodeRef}
+      className={css.ticket}
+      data-target={drop.isOver}
+      data-dragging={drag.isDragging}
+    >
+      <div ref={drag.setNodeRef} className={css.cardBody}>
+        <div className={css.cardHead}>
+          <button className={css.ticketTitle} onClick={() => edit()} disabled={disabled}>
+            <span>
+              <strong>{card.company}</strong>
+              <small>{card.title}</small>
+            </span>
+          </button>
+          <button
+            ref={drag.setActivatorNodeRef}
+            {...drag.listeners}
+            {...drag.attributes}
+            aria-label={"拖动" + card.company}
+            className={css.grip}
+          >
+            <GripVertical size={17} />
+          </button>
+        </div>
+        <div className={css.meta}>
+          <div className="row">
+            {card.employment_type !== "unspecified" && (
+              <span className="badge">{employment[card.employment_type] ?? card.employment_type}</span>
+            )}
+            {hours > 0 && hours <= 48 && (
+              <Link className={css.urgent} href={"/sprint/" + card.id}>
+                距面试 {hours} 小时 · 冲刺包
+              </Link>
+            )}
+          </div>
+          {card.resume_title && (
+            <span>
+              <FileText size={14} />
+              {card.resume_title} · v{card.resume_version}
+            </span>
+          )}
+          <Link href={"/schedule?application_id=" + card.id}>
+            <CalendarDays size={14} />
+            {card.next_interview_at ? "面试 " + formatShortDate(card.next_interview_at) : "安排日程"}
+          </Link>
+          {card.deadline_at && (
+            <span className={deadline > 0 && deadline <= 48 ? css.urgent : undefined}>
+              截止 {formatShortDate(card.deadline_at)}
+            </span>
+          )}
+          {card.notes && <small>{card.notes}</small>}
+        </div>
+        <div className={css.mover}>
+          <label>
+            <select
+              aria-label={card.company + " 投递阶段"}
+              value={card.stage}
+              disabled={disabled}
+              onChange={(e) => move(card, e.target.value)}
+            >
+              {STAGE_OPTIONS.map((s) => (
+                <option key={s.value} value={s.value}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={13} />
+          </label>
+          <button
+            disabled={disabled || index <= 0}
+            aria-label={"上移" + card.company}
+            onClick={() => move(card, card.stage, index - 1)}
+          >
+            <ArrowUp size={15} />
+          </button>
+          <button
+            disabled={disabled || index >= group.length - 1}
+            aria-label={"下移" + card.company}
+            onClick={() => move(card, card.stage, index + 1)}
+          >
+            <ArrowDown size={15} />
+          </button>
+        </div>
+      </div>
+    </article>
+  );
+}
 
 export default function BoardPage() {
-  const [data, setData] = useState<ApplicationBoard | null>(null);
-  const [busyId, setBusyId] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [scheduleSuggestion, setScheduleSuggestion] = useState<ApplicationCard | null>(null);
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try { setData(await apiRequest<ApplicationBoard>("/applications/board")); setError(""); }
-    catch (err) { setError(err instanceof Error ? err.message : "看板暂时无法加载"); }
-    finally { setLoading(false); }
+  const board = useResource<ApplicationBoard>("/applications/board");
+  const [editing, setEditing] = useState<Card>();
+  const [removing, setRemoving] = useState<Card>();
+  const [schedule, setSchedule] = useState<Card>();
+  const [status, setStatus] = useState("");
+  const [query, setQuery] = useState("");
+  const [mode, setMode] = useState<"board" | "list">("board");
+  const [dragged, setDragged] = useState<string>();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60000);
+    return () => clearInterval(timer);
   }, []);
-  useEffect(() => { void load(); }, [load]);
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+  const action = useAction();
+  const cards = allCards(board.data);
+  const metrics = board.data?.metrics;
+  const moving = cards.find((card) => card.id === dragged);
+  const visible = (item: Card) =>
+    [item.title, item.company, item.notes].join(" ").toLowerCase().includes(query.trim().toLowerCase());
 
-  const columns = useMemo<BoardColumn[]>(() => GROUPS.map((group) => ({
-    id: group.id, title: group.title, stages: group.stages,
-    items: (data?.columns ?? []).flatMap((column) => column.items).filter((item) => group.stages.includes(item.stage)),
-  })), [data]);
-
-  async function move(item: ApplicationCard, stage: string, targetOrder = 0) {
-    setBusyId(item.id); setError("");
-    try {
-      const result = await apiRequest<{ suggest_schedule?: boolean }>(`/applications/${item.id}/move`, { method: "PATCH", body: JSON.stringify({ target_stage: stage, target_order: targetOrder }) });
-      await load();
-      if (result?.suggest_schedule && ["written_test", "interview_1", "interview_2", "interview_3", "hr"].includes(stage)) setScheduleSuggestion(item);
-    } catch (err) { setError(err instanceof Error ? err.message : "移动投递阶段失败"); }
-    finally { setBusyId(""); }
+  function changed(text: string) {
+    setStatus(text);
+    setEditing(undefined);
+    setRemoving(undefined);
+    board.reload();
   }
-
-  async function onDragEnd(event: DragEndEvent) {
-    const { active, over } = event;
-    if (!over) return;
-    const item = (data?.columns ?? []).flatMap((column) => column.items).find((card) => card.id === active.id);
-    if (!item) return;
-    const overId = String(over.id);
-    const destination = columns.find((column) => column.id === overId || column.items.some((card) => card.id === overId));
-    if (!destination) return;
-    if (!destination.stages.includes(item.stage)) await move(item, destination.stages[0], destination.items.length);
+  function move(item: Card, stage: string, order = 0) {
+    if (item.stage === stage && order === cards.filter((card) => card.stage === stage).indexOf(item))
+      return;
+    setStatus("");
+    void action.run(async () => {
+      const result = await save<Card & { suggest_schedule: boolean }>(
+        "/applications/" + item.id + "/move",
+        "PATCH",
+        {
+          target_stage: stage,
+          target_order: order,
+        },
+      );
+      changed(item.company + " · 已更新至" + stageName(stage));
+      if (result.suggest_schedule && item.stage !== stage) setSchedule(item);
+    });
   }
-
-  const metrics = data?.metrics;
-  const metricCards = [
-    { label: "投递总数", value: metrics?.total ?? 0, note: "所有岗位" },
-    { label: "进行中", value: metrics?.active ?? 0, note: "持续推进" },
-    { label: "已进面", value: metrics?.interviewed ?? 0, note: `进面率 ${metrics?.interview_rate ?? 0}%` },
-    { label: "Offer", value: metrics?.offers ?? 0, note: "阶段性成果" },
-  ];
-
-  return <main className="mx-auto max-w-[1680px] space-y-5 px-4 py-6 sm:px-6 lg:px-8">
-    <header className="flex flex-wrap items-end justify-between gap-4"><div><p className="text-sm font-medium text-teal-700">求职进度</p><h1 className="mt-1 text-3xl font-semibold tracking-tight text-slate-950">投递漏斗</h1><p className="mt-2 text-sm text-slate-500">让每个机会都有明确的下一步。</p></div><Link href="/jobs"><Button variant="brand"><Plus size={16}/>添加岗位</Button></Link></header>
-    {error && <StatusAlert>{error}</StatusAlert>}
-    <section className="grid grid-cols-2 gap-3 xl:grid-cols-4">{metricCards.map((metric, index) => <div className="rounded-2xl border border-slate-200 bg-white px-4 py-4" key={metric.label}><div className="flex items-center justify-between"><p className="text-sm text-slate-500">{metric.label}</p><CircleBadge value={metric.value} tone={["slate", "sky", "teal", "gold"][index] as "slate" | "sky" | "teal" | "gold"}/></div><p className="mt-2 text-2xl font-semibold tabular-nums text-slate-950">{metric.value}</p><p className="mt-1 text-xs text-slate-400">{metric.note}</p></div>)}</section>
-    {loading ? <Spinner label="正在整理投递进度"/> : <DndContext collisionDetection={closestCorners} onDragEnd={(event) => void onDragEnd(event)} sensors={sensors}><section className="-mx-4 overflow-x-auto px-4 pb-3 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8 xl:mx-0 xl:overflow-visible xl:px-0"><div className="grid min-w-[1120px] grid-cols-4 gap-2.5 xl:min-w-0 xl:grid-cols-7">{columns.map((column) => <BoardLane key={column.id} column={column} onMove={move} busyId={busyId}/>)}</div></section></DndContext>}
-    <Modal open={Boolean(scheduleSuggestion)} title="为下一轮做好安排" subtitle="阶段已更新，接下来可以把面试或测评加入日程。" onClose={() => setScheduleSuggestion(null)} footer={<><Button onClick={() => setScheduleSuggestion(null)} variant="secondary">稍后安排</Button><Link href={`/schedule?application_id=${scheduleSuggestion?.id ?? ""}`}><Button variant="brand"><CalendarClock size={15}/>前往面试日程</Button></Link></>}><div className="rounded-xl border border-teal-100 bg-teal-50/70 p-4"><p className="font-medium text-slate-900">{scheduleSuggestion?.company} · {scheduleSuggestion?.title}</p><p className="mt-1 text-sm text-slate-600">记录时间后，提醒和冲刺准备会更容易衔接。</p></div></Modal>
-  </main>;
-}
-
-function BoardLane({ column, onMove, busyId }: { column: BoardColumn; onMove: (card: ApplicationCard, stage: string, order?: number) => void; busyId: string }) {
-  const group = GROUPS.find((item) => item.id === column.id)!;
-  const { setNodeRef, isOver } = useDroppable({ id: column.id });
-  return <section className={`min-h-[360px] rounded-2xl border p-2.5 transition-colors ${isOver ? "border-teal-300 bg-teal-50/50" : "border-slate-200/80 bg-slate-50/70"}`} ref={setNodeRef}>
-    <header className="mb-2.5 flex items-center justify-between gap-1.5 px-0.5"><h2 className="truncate text-xs font-semibold text-slate-700">{column.title}</h2><CircleBadge value={column.items.length} tone={group.tone}/></header>
-    <SortableContext items={column.items.map((item) => item.id)} strategy={verticalListSortingStrategy}><div className="space-y-2">{column.items.map((item) => <SortableApplicationCard key={item.id} item={item} busy={busyId === item.id} onMove={onMove}/>)}</div></SortableContext>
-    {column.items.length === 0 && <p className="px-1 py-6 text-center text-[11px] text-slate-400">拖入岗位以更新阶段</p>}
-  </section>;
-}
-
-function SortableApplicationCard({ item, busy, onMove }: { item: ApplicationCard; busy: boolean; onMove: (card: ApplicationCard, stage: string, order?: number) => void }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: item.id });
-  const style = { transform: CSS.Transform.toString(transform), transition };
-  return <article className={`rounded-xl border border-slate-200 bg-white p-3 shadow-sm shadow-slate-900/[0.025] ${isDragging ? "z-10 opacity-50" : ""}`} ref={setNodeRef} style={style}>
-    <div className="flex items-start justify-between gap-1"><span className="rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-medium text-teal-800">{item.employment_type === "campus" ? "校招" : "全职"}</span><button aria-label="拖动岗位卡片" className="-mr-1 -mt-1 rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700" {...attributes} {...listeners} type="button"><GripVertical size={15}/></button></div>
-    <p className="mt-2.5 truncate text-sm font-semibold text-slate-900" title={item.company}>{item.company}</p><p className="mt-0.5 line-clamp-2 min-h-8 text-xs leading-4 text-slate-600">{item.title}</p>
-    <div className="mt-2 border-t border-slate-100 pt-2 text-[10px] leading-4 text-slate-500"><p className="truncate">简历：{item.resume_title ? `${item.resume_title}${item.resume_version ? ` · v${item.resume_version}` : ""}` : "尚未绑定"}</p>{item.deadline_at && <p className={`mt-1 flex items-center gap-1 ${isUrgent(item.deadline_at) ? "font-medium text-amber-700" : ""}`}><Timer size={11}/>截止 {formatShortDate(item.deadline_at)}</p>}{item.next_interview_at && <p className="mt-1 flex items-center gap-1"><CalendarClock size={11}/>面试 {formatShortDate(item.next_interview_at)}</p>}</div>
-    <div className="mt-2.5"><AppSelect ariaLabel="移动投递阶段" className="w-full" disabled={busy} onChange={(stage) => onMove(item, stage)} options={STAGE_OPTIONS} size="sm" value={item.stage}/></div>
-  </article>;
+  function drop({ active, over }: DragEndEvent) {
+    setDragged(undefined);
+    const item = cards.find((card) => card.id === active.id);
+    if (!over || !item || over.id === active.id) return;
+    const target = cards.find((card) => card.id === over.id);
+    const column = board.data?.columns.find((column) => column.id === over.id);
+    const stage = target?.stage ?? (column?.stages.includes(item.stage) ? item.stage : column?.stages[0]);
+    if (!stage) return;
+    const peers = cards.filter((card) => card.stage === stage && card.id !== item.id);
+    const rect = active.rect.current.translated;
+    const after = rect && rect.top + rect.height / 2 > over.rect.top + over.rect.height / 2;
+    const order = target ? peers.indexOf(target) + (after ? 1 : 0) : peers.length;
+    move(item, stage, order);
+  }
+  return (
+    <div className="page">
+      <header className="heading">
+        <h1>投递看板</h1>
+        <Link className="button" href="/jobs">
+          <Plus size={17} />
+          从岗位添加
+        </Link>
+      </header>
+      {board.pending && !board.data && <Loading />}
+      {board.error && <Notice retry={board.reload}>{board.error}</Notice>}
+      {action.error && <Notice>{action.error}</Notice>}
+      <Status text={status} />
+      {metrics &&
+        (metrics.total === 0 ? (
+          <div className={"panel empty " + css.empty}>
+            <h2>把第一个机会加到看板</h2>
+            <p>收藏岗位后，选择“加入看板”即可记录投递进度。</p>
+            <Link href="/jobs" className="button">
+              去收藏岗位
+            </Link>
+          </div>
+        ) : (
+          <>
+            <div className={css.summary}>
+              <strong>{metrics.active} 个进行中</strong>
+              <span>共记录 {metrics.total}</span>
+              <span>进入面试 {metrics.interviewed}</span>
+              <span>面试率 {metrics.interview_rate}%</span>
+              <span>已获 Offer {metrics.offers}</span>
+            </div>
+            <div className="row between">
+              <label className={css.search}>
+                <Search size={17} />
+                <input
+                  type="search"
+                  aria-label="搜索投递"
+                  placeholder="搜索公司、职位或备注"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </label>
+              <div className={"tabs " + css.modes} role="group" aria-label="显示方式">
+                <button aria-pressed={mode === "board"} onClick={() => setMode("board")}>
+                  看板
+                </button>
+                <button aria-pressed={mode === "list"} onClick={() => setMode("list")}>
+                  列表
+                </button>
+              </div>
+            </div>
+            {!cards.some(visible) && <p className="empty">没有符合条件的记录</p>}
+            <DndContext
+              sensors={sensors}
+              collisionDetection={(args) => {
+                if (!args.pointerCoordinates) return closestCenter(args);
+                const hits = pointerWithin(args);
+                const card = hits.find((hit) => cards.some((card) => card.id === hit.id));
+                return card ? [card] : hits;
+              }}
+              onDragStart={({ active }) => setDragged(String(active.id))}
+              onDragCancel={() => setDragged(undefined)}
+              onDragEnd={drop}
+            >
+              <div
+                className={mode === "board" ? css.board : css.list}
+                role="region"
+                aria-label="投递阶段"
+                tabIndex={0}
+                aria-busy={board.pending}
+              >
+                {board.data?.columns.map((column) => {
+                  const filtered = column.items.filter(visible);
+                  if (mode === "list" && !filtered.length) return null;
+                  return (
+                    <Lane key={column.id} id={column.id} title={column.title} count={filtered.length}>
+                      {filtered.map((card) => (
+                        <Ticket
+                          key={card.id}
+                          card={card}
+                          group={column.items.filter((item) => item.stage === card.stage)}
+                          move={move}
+                          edit={() => setEditing(card)}
+                          disabled={action.busy || board.pending}
+                          now={now}
+                        />
+                      ))}
+                    </Lane>
+                  );
+                })}
+              </div>
+              <DragOverlay>
+                {moving && (
+                  <div className={css.ticket}>
+                    <strong>{moving.company}</strong>
+                    <small>{moving.title}</small>
+                  </div>
+                )}
+              </DragOverlay>
+            </DndContext>
+          </>
+        ))}
+      {editing && (
+        <CardEditor
+          card={editing}
+          close={() => setEditing(undefined)}
+          updated={() => changed("已保存投递记录")}
+          remove={() => setRemoving(editing)}
+        />
+      )}
+      {removing && (
+        <ConfirmRemoval
+          title={"移除 " + removing.company + " 的投递？"}
+          detail="关联日程与冲刺包也会移除，保留岗位、面试报告与聊天记录。"
+          close={() => setRemoving(undefined)}
+          remove={async () => {
+            await save("/applications/" + removing.id, "DELETE");
+            changed("已移除投递");
+          }}
+        />
+      )}
+      {schedule && (
+        <Dialog title="安排下一场面试" onClose={() => setSchedule(undefined)}>
+          <div className="stack">
+            <p>
+              {schedule.company} · {schedule.title} 的阶段已更新，要把时间记到日程里吗？
+            </p>
+            <div className={css.actions}>
+              <button className="button secondary" onClick={() => setSchedule(undefined)}>
+                稍后
+              </button>
+              <Link className="button" href={"/schedule?application_id=" + schedule.id}>
+                安排日程
+              </Link>
+            </div>
+          </div>
+        </Dialog>
+      )}
+    </div>
+  );
 }

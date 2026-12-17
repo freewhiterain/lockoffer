@@ -1,36 +1,210 @@
-import React from "react";
-import type { ResumeContent } from "@/lib/types";
-import { RESUME_TEMPLATES, SAMPLE_RESUME_CONTENT, type ResumeTemplateId } from "./templates";
+import React, { type CSSProperties, type ReactNode } from "react";
+import type { ResumeStyleConfig } from "@/lib/types";
+import {
+  defaults,
+  order,
+  sections,
+  type Bullet,
+  type DocumentContent,
+  type Entries,
+  type Section,
+} from "./templates";
+import css from "./paper.module.css";
 
-type PaperContent = ResumeContent & { education: Array<Record<string, any>>; internships: Array<Record<string, any>>; projects: Array<Record<string, any>>; skills: Array<Record<string, any>>; awards: Array<Record<string, any>> };
-type Props = { content: ResumeContent | Record<string, any>; paperId?: string; styleConfig?: Partial<{ font_family: string; font_size_pt: number; line_height: number; page_margin_mm: number; accent_color: string }>; templateId?: string; onSelectBullet?: (path: string, text: string) => void; selectedBulletPath?: string };
-const LABELS: Record<string, string> = { education: "教育经历", internships: "实习经历", projects: "项目经历", skills: "专业技能", awards: "荣誉奖项" };
-const sectionKeys = ["education", "internships", "projects", "skills", "awards"];
+// Imported drafts may omit sections and store outcomes as plain strings.
+type PaperExperience<T> = Omit<Partial<T>, "bullets"> & {
+  bullets?: (Bullet | string)[];
+};
+type PaperContent = Partial<
+  Pick<DocumentContent, "section_order" | "education" | "awards" | "skills">
+> & {
+  basics?: Partial<DocumentContent["basics"]>;
+  projects?: PaperExperience<Entries["projects"]>[];
+  internships?: PaperExperience<Entries["internships"]>[];
+};
 
-export default function ResumePaper({ content, paperId = "resume-paper", styleConfig = {}, templateId = "atelier-clean", onSelectBullet, selectedBulletPath }: Props) {
-  const data = { ...SAMPLE_RESUME_CONTENT, ...(content as object) } as PaperContent;
-  data.basics = { ...SAMPLE_RESUME_CONTENT.basics, ...(data.basics ?? {}) };
-  const accent = styleConfig.accent_color ?? "#0F3D3E";
-  const order = [...(data.section_order ?? sectionKeys)].filter((key) => sectionKeys.includes(key));
-  const template = RESUME_TEMPLATES.find((item) => item.id === templateId)?.id ?? "atelier-clean";
-  const serif = template === "academic-minimal" || styleConfig.font_family === "noto-serif";
-  const margin = styleConfig.page_margin_mm ?? 14;
-  const style = { "--resume-gap": "14px", "--resume-line-height": String(styleConfig.line_height ?? 1.42), "--resume-margin": `${margin}mm`, "--resume-font-size": `${styleConfig.font_size_pt ?? 10}pt`, "--resume-accent": accent, fontFamily: serif ? "Georgia, 'Songti SC', 'SimSun', serif" : "'Inter Variable', 'PingFang SC', 'Microsoft YaHei', sans-serif" } as React.CSSProperties;
-  const bullet = (path: string, text: string, index: number) => <button key={`${path}-${index}`} type="button" onClick={() => onSelectBullet?.(path, text)} className={`group flex w-full items-start gap-2 rounded px-1 py-0.5 text-left leading-[var(--resume-line-height)] transition-colors ${onSelectBullet ? "cursor-pointer hover:bg-emerald-50" : "cursor-text"} ${selectedBulletPath === path ? "bg-amber-100 ring-1 ring-amber-300" : ""}`}><span className="mt-[0.55em] h-1 w-1 shrink-0 rounded-full bg-[var(--resume-accent)]"/><span>{text}</span></button>;
-  const date = (item: Record<string, any>) => <span className="whitespace-nowrap text-[0.88em] text-slate-500">{item.start_date ?? item.start ?? ""}{(item.end_date ?? item.end) ? ` — ${item.end_date ?? item.end}` : ""}</span>;
-  const entry = (key: string, item: Record<string, any>, index: number) => {
-    if (key === "education") return <article key={item.id ?? index} className="mb-3"><div className="flex items-baseline justify-between gap-4"><strong>{item.school || "院校名称"}</strong>{date(item)}</div><div className="mt-0.5 text-slate-600">{[item.degree, item.major].filter(Boolean).join(" · ")}{item.gpa ? ` · GPA ${item.gpa}` : ""}</div>{(item.highlights ?? []).map((text: string, bi: number) => bullet(`education.${index}.highlights.${bi}`, text, bi))}</article>;
-    if (key === "internships" || key === "projects") {
-      const heading = key === "projects" ? item.name : item.company;
-      const path = `${key}.${index}.bullets`;
-      return <article key={item.id ?? index} className="mb-3"><div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1"><div><strong>{heading || (key === "projects" ? "项目名称" : "公司名称")}</strong>{item.role && <span className="ml-2 text-slate-600">{item.role}</span>}</div>{date(item)}</div>{template === "compact-tech" && item.tech_stack?.length > 0 && <div className="mt-1 flex flex-wrap gap-1">{item.tech_stack.map((tag: string) => <span key={tag} className="rounded-full bg-emerald-50 px-2 py-0.5 text-[0.78em] text-emerald-900">{tag}</span>)}</div>}{(item.bullets ?? []).map((b: any, bi: number) => bullet(`${path}.${bi}`, typeof b === "string" ? b : b.text, bi))}</article>;
-    }
-    if (key === "skills") return <div key={item.id ?? index} className="mb-1.5"><strong>{item.category || item.group || "技能"}：</strong><span>{Array.isArray(item.items) ? item.items.join("、") : item.items}</span></div>;
-    return <div key={item.id ?? index} className="mb-1.5"><strong>{item.title || "荣誉奖项"}</strong><span className="ml-2 text-slate-500">{item.date}</span>{item.detail && <span className="ml-2 text-slate-600">{item.detail}</span>}</div>;
-  };
-  const section = (key: string) => <section key={key} className="mb-[var(--resume-gap)] break-inside-avoid"><h2 className="mb-2 flex items-center gap-2 border-b border-slate-200 pb-1.5 text-[1.08em] font-semibold tracking-wide text-[var(--resume-accent)]"><span>{LABELS[key]}</span>{template === "atelier-clean" && <span className="h-px flex-1 bg-emerald-100"/>}</h2>{(data[key as keyof PaperContent] as Array<Record<string, any>> ?? []).map((item, index) => entry(key, item, index))}</section>;
-  const header = <header className={`mb-[var(--resume-gap)] ${template === "pine-banner" ? "-mx-[var(--resume-margin)] -mt-[var(--resume-margin)] bg-[#0f3d3e] px-[var(--resume-margin)] py-8 text-white" : "border-b-2 pb-4"}`} style={template === "pine-banner" ? undefined : { borderColor: accent }}><div className="flex items-start justify-between gap-5"><div><h1 className="text-[2.1em] font-bold leading-tight tracking-wide">{data.basics.name || "姓名"}</h1><p className={`mt-1 text-[1.12em] ${template === "pine-banner" ? "text-emerald-100" : "text-slate-600"}`}>{data.basics.headline || "求职方向"}</p></div><div className={`pt-1 text-right text-[0.88em] leading-[1.8] ${template === "pine-banner" ? "text-white/85" : "text-slate-500"}`}>{[data.basics.city, data.basics.phone, data.basics.email, ...(data.basics.links ?? []).map((x) => x.label || x.url)].filter(Boolean).join("  ·  ")}</div></div></header>;
-  return <article id={paperId} data-resume-ready="true" data-template={template} style={style} className={`relative box-border w-[794px] min-h-[1122px] bg-white px-[var(--resume-margin)] py-[var(--resume-margin)] text-[var(--resume-font-size)] text-slate-900 shadow-sm ${serif ? "font-serif" : "font-sans"}`}>
-    {template === "executive-split" ? <><div className="grid grid-cols-[235px_1fr] gap-8"> <aside className="-ml-[var(--resume-margin)] -mt-[var(--resume-margin)] min-h-[1122px] bg-[#eef3f0] px-7 pb-8 pt-9"><h1 className="text-3xl font-semibold text-[#0f3d3e]">{data.basics.name || "姓名"}</h1><p className="mt-2 text-sm text-slate-600">{data.basics.headline || "求职方向"}</p><div className="my-6 h-px bg-emerald-200"/><p className="text-xs leading-7 text-slate-600">{[data.basics.city, data.basics.phone, data.basics.email].filter(Boolean).join("\n")}</p>{section("skills")}{section("awards")}</aside><div className="pt-2">{order.filter((key) => !["skills", "awards"].includes(key)).map(section)}</div></div></> : template === "swiss-editorial" ? <>{header}{order.map((key) => <section key={key} className="mb-[var(--resume-gap)] grid grid-cols-[94px_1fr] gap-4"><h2 className="border-t border-slate-300 pt-2 text-xs font-semibold tracking-wider text-[var(--resume-accent)]">{LABELS[key]}</h2><div className="border-t border-slate-300 pt-2">{(data[key as keyof PaperContent] as Array<Record<string, any>> ?? []).map((item, index) => entry(key, item, index))}</div></section>)}</> : <>{header}{order.map(section)}</>}
-  </article>;
+export type PaperProps = {
+  content: PaperContent;
+  paperId?: string;
+  templateId?: string;
+  styleConfig?: Partial<ResumeStyleConfig>;
+  selectedBulletPath?: string;
+  onSelectBullet?: (path: string, text: string) => void;
+};
+
+function Entry({
+  time,
+  title,
+  children,
+}: {
+  time: string;
+  title: string;
+  children?: ReactNode;
+}) {
+  return (
+    <div className={css.entry}>
+      {time && <time>{time}</time>}
+      <div className={css.details}>
+        <strong>{title}</strong>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function join(...items: (string | undefined)[]) {
+  return items.filter(Boolean).join(" · ");
+}
+
+export default function ResumePaper({
+  content,
+  paperId = "resume-paper",
+  templateId = "atelier-clean",
+  styleConfig,
+  selectedBulletPath,
+  onSelectBullet,
+}: PaperProps) {
+  const style = { ...defaults, ...styleConfig };
+  const basics = content.basics ?? {};
+  const contacts = [basics.phone, basics.email, basics.city].filter(Boolean);
+  const header = (
+    <div className={css.identity}>
+      <strong>{basics.name || "姓名"}</strong>
+      {basics.headline && <div>{basics.headline}</div>}
+      <div className={css.contact}>
+        {contacts.map((value, index) => (
+          <span key={index}>{value}</span>
+        ))}
+        {basics.links
+          ?.filter((link) => /^https?:\/\//i.test(link.url))
+          .map((link, index) => (
+            <a key={index} href={link.url} target="_blank" rel="noreferrer">
+              {link.label || link.url}
+            </a>
+          ))}
+      </div>
+    </div>
+  );
+
+  function entries(section: Section) {
+    if (section === "skills")
+      return content.skills?.map((item) => (
+        <div key={item.id}>
+          <strong>{item.category}</strong> {item.items}
+        </div>
+      ));
+    if (section === "awards")
+      return content.awards?.map((item) => (
+        <Entry key={item.id} title={item.title} time={item.date}>
+          {" "}
+          {item.detail}
+        </Entry>
+      ));
+    if (section === "education")
+      return content.education?.map((item) => (
+        <Entry
+          key={item.id}
+          title={join(item.school, item.degree)}
+          time={range(item)}
+        >
+          {item.gpa && <div>GPA {item.gpa}</div>}
+          {item.highlights.map((line, index) => (
+            <div key={index}>{line}</div>
+          ))}
+        </Entry>
+      ));
+    return content[section]?.map((item, index) => {
+      const title =
+        "company" in item
+          ? join(item.company, item.role, item.city)
+          : join("name" in item ? item.name : "", item.role);
+      return (
+        <Entry key={item.id ?? index} title={title} time={range(item)}>
+          {"tech_stack" in item && item.tech_stack && (
+            <div className={css.tech}>
+              {item.tech_stack.map((tech, i) => (
+                <span key={i}>{tech}</span>
+              ))}
+            </div>
+          )}
+          <ul>
+            {item.bullets?.map((value, i) => {
+              const path = `${section}.${index}.bullets.${i}`;
+              const bullet =
+                typeof value === "string" ? { id: path, text: value } : value;
+              return (
+                bullet.text && (
+                  <li key={bullet.id}>
+                    {onSelectBullet ? (
+                      <button
+                        type="button"
+                        aria-pressed={selectedBulletPath === path}
+                        onClick={() => onSelectBullet(path, bullet.text)}
+                      >
+                        {bullet.text}
+                      </button>
+                    ) : (
+                      bullet.text
+                    )}
+                  </li>
+                )
+              );
+            })}
+          </ul>
+        </Entry>
+      );
+    });
+  }
+  function group(section: Section) {
+    if (!content[section]?.length) return null;
+    return (
+      <section key={section} className={css.group}>
+        <h2>{sections[section]}</h2>
+        {entries(section)}
+      </section>
+    );
+  }
+  const variables = {
+    "--resume-gap": "16px",
+    "--resume-margin": `${style.page_margin_mm}mm`,
+    "--resume-font-size": `${style.font_size_pt}pt`,
+    "--resume-line-height": style.line_height,
+    "--accent": style.accent_color,
+    fontFamily:
+      style.font_family === "noto-serif"
+        ? '"Noto Serif CJK SC", "Songti SC", SimSun, serif'
+        : '"Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif',
+  } as CSSProperties;
+  const side: Section[] = ["education", "skills"];
+  const sequence = content.section_order ?? order;
+  return (
+    <article
+      id={paperId}
+      data-resume-ready="true"
+      data-template={templateId}
+      className={css.paper}
+      style={variables}
+    >
+      {templateId === "executive-split" ? (
+        <>
+          <div>
+            {header}
+            {sequence.filter((part) => side.includes(part)).map(group)}
+          </div>
+          <div>
+            {sequence.filter((part) => !side.includes(part)).map(group)}
+          </div>
+        </>
+      ) : (
+        <>
+          {header}
+          {sequence.map(group)}
+        </>
+      )}
+    </article>
+  );
+}
+
+function range(item: { start_date?: string; end_date?: string }) {
+  return [item.start_date, item.end_date].filter(Boolean).join(" – ");
 }

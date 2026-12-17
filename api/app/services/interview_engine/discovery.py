@@ -18,6 +18,7 @@ from app.providers.question_search import (
     role_keyword,
 )
 from app.schemas.question_search import DiscoveredItem, DiscoveryResult, QuestionDiscovery
+from app.services.interview_engine.candidate_ranking import rank_web_candidates
 from app.services.interview_engine.candidate_store import (
     last_fetch,
     list_candidates,
@@ -196,7 +197,7 @@ async def _visible_candidates(
     db: AsyncSession, user_id: UUID, role_key: str, now: datetime, excluded: set[str]
 ) -> list[DiscoveredItem]:
     rows = await list_candidates(db, user_id=user_id, role_key=role_key, now=now)
-    return [
+    visible = [
         DiscoveredItem(
             source_type="web",
             source_id=row.id,
@@ -209,6 +210,7 @@ async def _visible_candidates(
         for row in rows
         if row.fingerprint not in excluded
     ]
+    return rank_web_candidates(role_key, visible)
 
 
 async def discover_questions(

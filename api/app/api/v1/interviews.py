@@ -24,7 +24,10 @@ from app.models import (
 from app.providers.llm import resolve_user_llm
 from app.providers.speech import MockSpeechProvider, SpeechProvider, create_speech_provider
 from app.schemas.interviews import InterviewAnswerBody, InterviewSessionCreateBody
+from app.schemas.question_search import CandidateFeedback, QuestionDiscovery
 from app.schemas.reviews import AudioReviewReport, PostInterviewChecklistBody
+from app.services.interview_engine.candidate_store import set_feedback
+from app.services.interview_engine.discovery import discover_questions
 from app.services.interview_engine.practice_report import PracticeReport, build_practice_report
 from app.services.interview_engine.question_bank import search_question_bank
 from app.services.interview_engine.retry import start_retry_question, submit_retry_answer
@@ -434,6 +437,35 @@ async def submit_interview_retry(
         background_tasks=background_tasks,
     )
     return _success(request, result)
+
+
+@router.post("/question-bank/discover")
+async def discover_role_questions(
+    body: QuestionDiscovery,
+    request: Request,
+    user: CurrentUser,
+    db: Database,
+) -> dict[str, Any]:
+    """按岗位找题，本地缺题时可选择联网补充个人练习题。"""
+    result = await discover_questions(db, user_id=user.id, body=body)
+    await db.commit()
+    return _success(request, result.model_dump(mode="json", exclude_none=False))
+
+
+@router.put("/question-bank/candidates/{candidate_id}/feedback")
+async def rate_candidate(
+    candidate_id: UUID,
+    body: CandidateFeedback,
+    request: Request,
+    user: CurrentUser,
+    db: Database,
+) -> dict[str, Any]:
+    """反馈只影响当前用户的候选题，传 null 可以撤销。"""
+    row = await set_feedback(db, user_id=user.id, candidate_id=candidate_id, feedback=body.feedback)
+    if row is None:
+        raise APIError(404, 40401, "候选题不存在")
+    await db.commit()
+    return _success(request, {"source_id": str(row.id), "feedback": row.feedback})
 
 
 @router.get("/question-bank")

@@ -2,6 +2,9 @@
 
 import re
 import unicodedata
+from datetime import datetime
+from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
@@ -31,3 +34,32 @@ class QuestionDiscovery(BaseModel):
         ):
             raise ValueError("请仅填写公开岗位名称")
         return " ".join(label.split())
+
+
+Feedback = Literal["useful", "irrelevant", "incorrect"]
+
+
+class CandidateFeedback(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    feedback: Feedback | None = Field(description="有用、不相关或有误，传 null 撤销")
+
+
+class DiscoveredItem(BaseModel):
+    source_type: Literal["question_bank", "library_doc", "web"]
+    source_id: UUID
+    title: str
+    question_text: str
+    document_id: UUID | None = None
+    topic_key: str | None = None
+    url: str | None = None
+    fetched_at: datetime | None = None
+    feedback: Feedback | None = None
+
+
+class DiscoveryResult(BaseModel):
+    role_title: str
+    items: list[DiscoveredItem]
+    web_status: Literal[
+        "covered", "cached", "not_requested", "disabled", "searched", "no_match", "unavailable"
+    ]
+    note: str

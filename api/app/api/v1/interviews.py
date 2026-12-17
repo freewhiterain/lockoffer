@@ -177,6 +177,19 @@ def get_interview_speech_provider() -> SpeechProvider:
     return create_speech_provider()
 
 
+def _session_summary(session: InterviewSession) -> dict[str, Any]:
+    return {
+        "id": str(session.id),
+        "session_kind": session.source_kind,
+        "status": session.status,
+        "interview_type": session.interview_type,
+        "total_score": session.total_score,
+        "verdict": session.verdict,
+        "created_at": session.created_at,
+        "completed_at": session.completed_at,
+    }
+
+
 @router.get("")
 async def interview_home(
     request: Request,
@@ -188,7 +201,9 @@ async def interview_home(
             await db.scalars(
                 select(InterviewSession)
                 .where(InterviewSession.user_id == user.id)
-                .order_by(InterviewSession.created_at.desc())
+                .order_by(
+                    InterviewSession.created_at.desc().nullslast(), InterviewSession.id.desc()
+                )
                 .limit(20)
             )
         ).all()
@@ -209,7 +224,7 @@ async def interview_home(
             )
         ).all()
     )
-    latest = sessions[0] if sessions else None
+    latest = next((item for item in sessions if item.status == "active"), None)
     recent_failure = next(
         (item for item in sessions if item.report_json and item.report_json.get("weak_topics")),
         None,
@@ -261,19 +276,12 @@ async def interview_home(
             ],
             "continue_session": (
                 {"id": str(latest.id), "status": latest.status}
-                if latest and latest.status == "active"
+                if latest
                 else None
             ),
             "recommended_topic": _format_recommended_topic(),
             "sessions": [
-                {
-                    "id": str(session.id),
-                    "status": session.status,
-                    "interview_type": session.interview_type,
-                    "total_score": session.total_score,
-                    "verdict": session.verdict,
-                    "created_at": session.created_at,
-                }
+                _session_summary(session)
                 for session in sessions
             ],
         },
@@ -291,7 +299,9 @@ async def list_interview_sessions(
             await db.scalars(
                 select(InterviewSession)
                 .where(InterviewSession.user_id == user.id)
-                .order_by(InterviewSession.created_at.desc())
+                .order_by(
+                    InterviewSession.created_at.desc().nullslast(), InterviewSession.id.desc()
+                )
             )
         ).all()
     )
@@ -299,14 +309,7 @@ async def list_interview_sessions(
         request,
         {
             "items": [
-                {
-                    "id": str(session.id),
-                    "status": session.status,
-                    "interview_type": session.interview_type,
-                    "total_score": session.total_score,
-                    "verdict": session.verdict,
-                    "created_at": session.created_at,
-                }
+                _session_summary(session)
                 for session in sessions
             ],
             "total": len(sessions),
@@ -354,17 +357,10 @@ async def get_interview_session_report(
         request,
         {
             "session": {
-                "id": str(session.id),
-                "session_kind": session.session_kind,
-                "interview_type": session.interview_type,
-                "status": session.status,
+                **_session_summary(session),
                 "application_id": str(session.application_id) if session.application_id else None,
                 "job_id": str(session.job_id) if session.job_id else None,
                 "resume_id": str(session.resume_id) if session.resume_id else None,
-                "total_score": session.total_score,
-                "verdict": session.verdict,
-                "created_at": session.created_at,
-                "completed_at": session.completed_at,
             },
             "source_reliability": 1.0 if session.session_kind == "real_audio_review" else 0.8,
             "report": report.model_dump(mode="json"),

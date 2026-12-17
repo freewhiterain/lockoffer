@@ -134,6 +134,8 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
                 )
                 .order_by(
                     desc(func.coalesce(InterviewSession.completed_at, InterviewSession.created_at))
+                    .nullslast(),
+                    InterviewSession.id.desc(),
                 )
                 .limit(5)
             )
@@ -143,13 +145,13 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
         {
             "id": str(session.id),
             "occurred_at": session.completed_at or session.created_at,
-            "kind": "mock_interview" if session.session_kind == "mock" else "real_interview",
+            "kind": session.source_kind,
             "title": (
                 f"模拟面试 · {session.total_score} 分"
-                if session.session_kind == "mock" and session.total_score is not None
+                if session.is_mock and session.total_score is not None
                 else "面试复盘已完成"
             ),
-            "detail": "复盘结果已写入能力图谱。",
+            "detail": "查看本场回答、得分与改进建议。",
             "href": f"/interviews/{session.id}/report",
         }
         for session in sessions
@@ -191,10 +193,11 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
             InterviewSession.user_id == user.id,
             InterviewSession.status == "completed",
             InterviewSession.total_score.is_not(None),
-            InterviewSession.total_score > 0,
         )
         .order_by(
             desc(func.coalesce(InterviewSession.completed_at, InterviewSession.created_at))
+            .nullslast(),
+            InterviewSession.id.desc(),
         )
         .limit(1)
     )

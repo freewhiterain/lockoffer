@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -30,8 +30,19 @@ class InterviewSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     verdict: Mapped[str | None] = mapped_column(String(30), nullable=True)
     report_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     post_checklist: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
-    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Keep historical rows with unknown dates intact. All new sessions start on creation.
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=lambda: datetime.now(UTC)
+    )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    @property
+    def is_mock(self) -> bool:
+        return self.session_kind in {"mock", "mock_interview"}
+
+    @property
+    def source_kind(self) -> str:
+        return "mock_interview" if self.is_mock else self.session_kind
 
 
 class InterviewTurn(UUIDPrimaryKeyMixin, TimestampMixin, Base):

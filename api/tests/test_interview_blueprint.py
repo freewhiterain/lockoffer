@@ -189,6 +189,7 @@ async def test_interview_session_lifecycle_followups_and_memory_writeback(
     session = created.json()["data"]["session"]
     turn = created.json()["data"]["turns"][0]
     assert session["status"] == "active"
+    assert datetime.fromisoformat(session["created_at"]).tzinfo is not None
     assert turn["topic_key"]
 
     private = await client.get(
@@ -220,6 +221,17 @@ async def test_interview_session_lifecycle_followups_and_memory_writeback(
     report = finished.json()["data"]["report"]
     assert 0 <= report["total_score"] <= 100
     assert report["topic_radar"][0]["topic_key"] == turn["topic_key"]
+    listed = await client.get("/api/v1/interviews/sessions", headers=owner_headers)
+    row = listed.json()["data"]["items"][0]
+    assert row["id"] == session["id"]
+    assert row["session_kind"] == "mock_interview"
+    assert row["created_at"] == session["created_at"]
+    assert row["completed_at"] >= row["created_at"]
+    overview = await client.get("/api/v1/dashboard/overview", headers=owner_headers)
+    event = overview.json()["data"]["timeline"][0]
+    assert event["id"] == session["id"]
+    assert event["kind"] == row["session_kind"]
+    assert "模拟面试" in event["title"]
     source = await db_session.scalar(
         select(MemorySource).where(
             MemorySource.source_type == "mock_interview",

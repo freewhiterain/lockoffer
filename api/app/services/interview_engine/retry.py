@@ -64,6 +64,7 @@ async def _record_retry(
     session: InterviewSession,
     turn: InterviewTurn,
     background_tasks: BackgroundTasks,
+    submitted_at: datetime,
 ) -> UUID | None:
     answer = turn.retry_answer_text or ""
     quote = _memory_quote(answer)
@@ -101,6 +102,7 @@ async def _record_retry(
                     turns=await load_session_turns(db, session.id),
                     user_id=session.user_id,
                     background_tasks=background_tasks,
+                    original_at=latest.occurred_at,
                 )
 
     evidence = {
@@ -125,7 +127,7 @@ async def _record_retry(
         source_type="mock_interview",
         ref_id=ref_id,
         version=version,
-        occurred_at=datetime.now(UTC),
+        occurred_at=submitted_at,
         content_text=json.dumps(evidence, ensure_ascii=False),
     )
     job = await request_memory_recalculation(db, session.user_id, background_tasks=background_tasks)
@@ -318,13 +320,15 @@ async def submit_retry_answer(
         )
     diff_summary += evaluation["improvements"][0]
     initial_evaluation = dict(turn.evaluation_json or {})
+    submitted_at = datetime.now(UTC)
     turn.retry_diff_summary = diff_summary
     turn.evaluation_json = {
         **(turn.evaluation_json or {}),
         "retry_evaluation": evaluation,
         "retry_score_delta": delta,
+        "retry_submitted_at": submitted_at.isoformat(),
     }
-    memory_job = await _record_retry(db, session, turn, background_tasks)
+    memory_job = await _record_retry(db, session, turn, background_tasks, submitted_at)
     await db.commit()
     return {
         "comparison": {

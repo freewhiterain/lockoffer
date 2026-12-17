@@ -638,6 +638,7 @@ async def persist_mock_interview_memory(
     turns: list[InterviewTurn],
     user_id: UUID,
     background_tasks: BackgroundTasks,
+    original_at: datetime | None = None,
 ) -> UUID | None:
     if (session.report_json or {}).get("is_demo"):
         return None
@@ -675,6 +676,9 @@ async def persist_mock_interview_memory(
                         "quote": retry_quote,
                     }
                 )
+                # Rebuilding a session after another retry must keep each attempt's date.
+                if submitted_at := (turn.evaluation_json or {}).get("retry_submitted_at"):
+                    observations[-1]["retry_submitted_at"] = submitted_at
             retry_scores.append(
                 {
                     "turn_id": str(turn.id),
@@ -710,7 +714,7 @@ async def persist_mock_interview_memory(
         source_type="mock_interview",
         ref_id=session.id,
         version=version,
-        occurred_at=session.completed_at or datetime.now(UTC),
+        occurred_at=original_at or session.completed_at or datetime.now(UTC),
         content_text=content_text,
     )
     job = await request_memory_recalculation(db, user_id, background_tasks=background_tasks)

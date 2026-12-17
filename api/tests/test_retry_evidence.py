@@ -1,11 +1,15 @@
 import json
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import pytest
+from fastapi import BackgroundTasks
 from sqlalchemy import select
 
-from app.models import InterviewSession, InterviewTurn, MemorySource, User
+from app.models import InterviewSession, InterviewTurn, KnowledgeState, MemorySource, User
+from app.services.interview_engine.sessions import persist_mock_interview_memory
 from app.services.memory_engine.observer import observe_source
+from app.services.memory_engine.recompute import recompute_user_memory
 from app.services.memory_engine.source import upsert_source
 
 
@@ -131,3 +135,122 @@ async def test_deleted_mock_source_does_not_return_on_another_retry(client, db_s
     assert len(active) == 2
     assert all("原始录音" not in row.content_text for row in active)
     assert all(len(json.loads(row.content_text)["observations"]) == 1 for row in active)
+
+
+async def _save_mock(db, session, turns):
+    session.session_kind = "mock_interview"
+    await persist_mock_interview_memory(
+        db,
+        session=session,
+        turns=turns,
+        user_id=session.user_id,
+        background_tasks=BackgroundTasks(),
+    )
+    await db.commit()
+
+
+async def _states(db, user_id):
+    await recompute_user_memory(db, user_id=user_id)
+    rows = await db.scalars(select(KnowledgeState).where(KnowledgeState.user_id == user_id))
+    return {row.topic_key: row for row in rows if row.direct_question_count_180d}
+
+
+async def test_delayed_mock_retries_retain_their_own_dates_and_original_weight(
+    client, db_session, review
+):
+    headers, session, turns = review
+    await _save_mock(db_session, session, turns)
+    first, second = turns
+    initial = await _states(db_session, session.user_id)
+    assert initial[first.topic_key].next_review_at < datetime.now(UTC)
+
+    # Neither a client-supplied timestamp nor repeating the exact initial quote
+    # should confuse which answer was submitted on the later date.
+    path = f"/api/v1/interviews/turns/{first.id}/retry/submit"
+    forged = await client.post(
+        path,
+        headers=headers,
+        json={"answer_text": first.answer_text, "retry_submitted_at": "2020-01-01T00:00:00Z"},
+    )
+    assert forged.status_code == 400
+    start = datetime.now(UTC)
+    await _practice(client, headers, first, first.answer_text)
+    stop = datetime.now(UTC)
+    after_first = await _states(db_session, session.user_id)
+    state = after_first[first.topic_key]
+    submitted = state.last_assessed_at
+    assert start <= submitted <= stop
+    assert state.next_review_at == submitted + timedelta(days=1)
+    assert state.spans_multiple_days and state.direct_question_count_180d == pytest.approx(0.4)
+    assert after_first[second.topic_key].last_assessed_at == session.completed_at
+
+    await _practice(client, headers, second, "再结合实际查询条件选择覆盖索引。")
+    after_second = await _states(db_session, session.user_id)
+    assert after_second[first.topic_key].last_assessed_at == submitted
+    assert after_second[second.topic_key].last_assessed_at >= stop
+    sources = list(await db_session.scalars(select(MemorySource).order_by(MemorySource.version)))
+    assert [source.is_superseded for source in sources] == [True, True, False]
+    assert all(source.occurred_at == session.completed_at for source in sources)
+    deleted = await client.delete(f"/api/v1/memory/sources/{sources[-1].id}", headers=headers)
+    assert deleted.status_code == 200
+    assert await _states(db_session, session.user_id) == {}
+
+
+async def test_unstamped_historical_retries_keep_the_original_source_date(
+    client, db_session, review
+):
+    headers, session, turns = review
+    first, second = turns
+    first.retry_answer_text = "老记录里没有单独的二刷时间。"
+    first.retry_score = 71
+    await _save_mock(db_session, session, turns)
+    original = session.completed_at
+    session.completed_at = None
+    await db_session.commit()
+
+    await _practice(client, headers, second, "通过回表次数评估查询成本。")
+    states = await _states(db_session, session.user_id)
+    assert states[first.topic_key].last_assessed_at == original
+    assert not states[first.topic_key].spans_multiple_days
+    assert states[first.topic_key].direct_question_count_180d == pytest.approx(0.4)
+    assert states[second.topic_key].last_assessed_at > original
+
+
+async def test_retry_of_an_expired_mock_only_counts_the_recent_attempt(client, db_session, review):
+    headers, session, turns = review
+    session.completed_at = datetime.now(UTC) - timedelta(days=181)
+    await _save_mock(db_session, session, turns)
+    assert await _states(db_session, session.user_id) == {}
+    await _practice(client, headers, turns[0], "按业务恢复窗口选择日志刷盘策略。")
+    states = await _states(db_session, session.user_id)
+    assert list(states) == [turns[0].topic_key]
+    only = states[turns[0].topic_key]
+    assert not only.spans_multiple_days
+    assert only.direct_question_count_180d == pytest.approx(0.2)
+
+
+async def test_retry_dates_require_stamped_mock_answers_with_explicit_evidence(db_session, review):
+    _, session, turns = review
+    item = {
+        "topic_key": turns[0].topic_key,
+        "score_normalized": 0.8,
+        "retry_submitted_at": datetime.now(UTC).isoformat(),
+        "quote": "这段回答来自面试。",
+    }
+    for kind, answer in [
+        ("real_interview", item),
+        ("mock_interview", {**item, "quote": ""}),
+        ("mock_interview", {**item, "retry_submitted_at": "2026-01-02T00:00:00"}),
+        ("mock_interview", {**item, "retry_submitted_at": "2000-01-01T00:00:00Z"}),
+    ]:
+        ref_id = uuid4()
+        source = await upsert_source(
+            db_session,
+            user_id=session.user_id,
+            source_type=kind,
+            ref_id=ref_id,
+            version=1,
+            occurred_at=session.completed_at,
+            content_text=json.dumps({"session_id": str(ref_id), "observations": [answer]}),
+        )
+        assert await observe_source(db_session, source) == []

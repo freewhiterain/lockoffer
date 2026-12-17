@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from hashlib import sha256
 from typing import Any
 
+from pydantic import AwareDatetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +26,12 @@ _SOURCE_OBSERVATION_TYPE = {
     "jd_target": {"jd_requirement"},
     "library_doc": set(),
 }
+
+
+class _StoredMockRetry(MemoryObservationDraft):
+    """Only the server's structured mock session can stamp an individual retry."""
+
+    retry_submitted_at: AwareDatetime
 
 
 def _escape_untrusted(text: str) -> str:
@@ -86,16 +94,24 @@ def _rule_based_candidates(source: MemorySource) -> list[MemoryObservationDraft]
             raw_items = [payload]
         if not isinstance(raw_items, list):
             return None
+        mock_session = (
+            source.source_type == "mock_interview"
+            and payload.get("session_id") == str(source.ref_id)
+            and not payload.get("retry_only")
+        )
         candidates: list[MemoryObservationDraft] = []
         for item in raw_items:
             if not isinstance(item, dict):
                 continue
             candidate = dict(item)
             candidate.setdefault("observation_type", "answer_eval")
-            if not candidate.get("quote"):
-                candidate["quote"] = source.content_text
             try:
-                candidates.append(MemoryObservationDraft.model_validate(candidate))
+                if mock_session and "retry_submitted_at" in candidate:
+                    candidates.append(_StoredMockRetry.model_validate(candidate))
+                else:
+                    if not candidate.get("quote"):
+                        candidate["quote"] = source.content_text
+                    candidates.append(MemoryObservationDraft.model_validate(candidate))
             except ValueError:
                 continue
         return candidates
@@ -135,21 +151,26 @@ def _rule_based_candidates(source: MemorySource) -> list[MemoryObservationDraft]
 
 def _validate_candidates(
     candidates: list[MemoryObservationDraft], source: MemorySource
-) -> list[tuple[MemoryObservationDraft, Topic]]:
+) -> list[tuple[MemoryObservationDraft, Topic, datetime]]:
     allowed_types = _SOURCE_OBSERVATION_TYPE.get(source.source_type, set())
-    validated: list[tuple[MemoryObservationDraft, Topic]] = []
-    seen: set[tuple[str, str, str]] = set()
+    validated: list[tuple[MemoryObservationDraft, Topic, datetime]] = []
+    seen: set[tuple[str, str, str, datetime]] = set()
     for candidate in candidates:
         if candidate.observation_type not in allowed_types:
             continue
         topic = normalize_topic(candidate.topic_key)
         if topic is None or not verify_quote(candidate.quote, source.content_text):
             continue
-        identity = (topic.topic_key, candidate.observation_type, candidate.quote)
+        observed_at = source.occurred_at
+        if isinstance(candidate, _StoredMockRetry):
+            observed_at = candidate.retry_submitted_at
+            if observed_at < source.occurred_at or candidate.observation_type != "answer_eval":
+                continue
+        identity = (topic.topic_key, candidate.observation_type, candidate.quote, observed_at)
         if identity in seen:
             continue
         seen.add(identity)
-        validated.append((candidate, topic))
+        validated.append((candidate, topic, observed_at))
     return validated
 
 
@@ -199,7 +220,7 @@ async def observe_source(
         candidates = result.observations
 
     rows: list[MemoryObservation] = []
-    for candidate, topic in _validate_candidates(candidates, locked_source):
+    for candidate, topic, observed_at in _validate_candidates(candidates, locked_source):
         row = MemoryObservation(
             user_id=locked_source.user_id,
             source_id=locked_source.id,
@@ -213,7 +234,7 @@ async def observe_source(
             difficulty_level=candidate.difficulty_level,
             weight_fraction=candidate.weight_fraction,
             quote=candidate.quote,
-            observed_at=locked_source.occurred_at,
+            observed_at=observed_at,
         )
         db.add(row)
         rows.append(row)

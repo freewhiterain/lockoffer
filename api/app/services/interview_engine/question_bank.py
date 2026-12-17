@@ -194,14 +194,18 @@ async def pick_bank_questions_for_slots(
     picked: dict[int, QuestionBankItem] = {}
 
     for slot in slots:
-        pool = [item for item in by_topic.get(slot.topic_key, []) if item.id not in chosen_ids]
+        # A missing level should use a generated prompt at the requested level.
+        pool = [
+            item
+            for item in by_topic.get(slot.topic_key, [])
+            if item.id not in chosen_ids and item.difficulty_level == slot.difficulty_level
+        ]
         if not pool:
             continue
-        # Prefer unseen questions, exact difficulty match, then closest difficulty.
+        # Prefer unseen questions of the requested difficulty.
         pool.sort(
             key=lambda item: (
                 1 if item.question_text.strip() in excluded else 0,
-                abs(item.difficulty_level - slot.difficulty_level),
                 0 if item.source_type == "gpt_refined" else 1,
                 str(item.id),
             )

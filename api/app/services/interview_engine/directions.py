@@ -1,0 +1,55 @@
+"""Resolve a practice direction independently of question allocation."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from app.services.memory_engine.taxonomy import TAXONOMY
+
+ROLES = frozenset(topic.role_category for topic in TAXONOMY.values())
+# Test specific job names first, e.g. AI 产品经理 and AI Agent 后端研发.
+_ROLE_PATTERNS = {
+    "pm": r"产品经理|产品策划|product manager|\bpm\b",
+    "ops": r"运营|operations|growth marketing",
+    "design": r"设计师|交互设计|视觉设计|designer|\b(ui|ux)\b",
+    "algorithm": r"算法|机器学习|大模型|智能体|人工智能|algorithm|machine learning|"
+    r"\b(ai|llm|agent|rag|ml|nlp)\b",
+    "frontend": r"前端|front ?end|\b(react|vue|javascript|typescript)\b",
+    "data": r"数据分析|数据科学|数据工程|大数据|数仓|数据开发|\b(data|bi)\b",
+    "backend": r"后端|服务端|后臺|后台开发|基础架构|back ?end|\b(java|python|golang|server)\b",
+    "behavior": r"行为面|人力资源|\bhr\b",
+}
+
+
+def match_role(label: str | None) -> str | None:
+    value = re.sub(r"[_\s-]+", " ", (label or "").casefold()).strip()
+    if value in ROLES:
+        return value
+    for role, pattern in _ROLE_PATTERNS.items():
+        if re.search(pattern, value, re.ASCII):
+            return role
+    return None
+
+
+@dataclass(frozen=True)
+class Direction:
+    category: str
+    source: str
+    note: str | None = None
+
+
+def resolve_direction(
+    *,
+    job_category: str | None,
+    job_title: str | None,
+    target_role: str | None,
+) -> Direction:
+    job_role = match_role(job_category) or match_role(job_title)
+    if job_role:
+        return Direction(job_role, "job")
+    profile_role = match_role(target_role)
+    if profile_role:
+        note = "未识别关联岗位，已采用个人求职方向。" if job_category or job_title else None
+        return Direction(profile_role, "profile", note)
+    return Direction("behavior", "general", "未匹配到岗位方向，本场采用通用行为题。")

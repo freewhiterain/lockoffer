@@ -59,6 +59,8 @@ class BlueprintCandidate(BaseModel):
 
 class BlueprintSlot(BlueprintCandidate):
     order: int = Field(ge=1)
+    variant: int = Field(default=0, ge=0, le=11)
+    selection_reason: str = ""
 
 
 class InterviewBlueprint(BaseModel):
@@ -138,7 +140,7 @@ def clamp_difficulty(
     quota_type: str,
 ) -> int:
     del quota_type
-    if employment_type in {"intern", "campus"}:
+    if employment_type in {"intern", "internship", "campus"}:
         return 1
     if employment_type == "junior":
         return 2
@@ -190,26 +192,47 @@ def _coerce_candidates(
     return result
 
 
+_REASONS = {
+    "memory": "复测近期薄弱考点",
+    "jd": "关联岗位明确要求",
+    "foundation": "覆盖目标岗位的专业基础",
+    "resume": "结合简历经历追问",
+    "behavior": "考察经历表达、协作和岗位匹配",
+}
+
+
+def _round_weights(interview_type: str, strategy: InterviewStrategy) -> dict[str, float]:
+    if interview_type == "hr":
+        return dict.fromkeys(QUOTA_TYPES, 0.0) | {"behavior": 1.0}
+    if strategy.mode == "sprint":
+        weights = SPRINT_WEIGHTS
+    elif interview_type == "tech_2":
+        weights = DEFAULT_WEIGHTS | {"foundation": 0.10, "resume": 0.30}
+    else:
+        weights = DEFAULT_WEIGHTS
+    if interview_type == "comprehensive":
+        return weights | {
+            "foundation": weights["foundation"] * 0.4,
+            "behavior": weights["behavior"] + weights["foundation"] * 0.6,
+        }
+    return weights
+
+
 def _baseline_candidates(role_category: str) -> dict[str, list[BlueprintCandidate]]:
-    role = (
-        role_category
-        if role_category in {topic.role_category for topic in TAXONOMY.values()}
-        else "backend"
-    )
-    foundation = [
-        topic for topic in TAXONOMY.values() if topic.role_category == role and topic.technical
-    ]
-    behavior = [topic for topic in TAXONOMY.values() if topic.role_category == "behavior"]
-    return {
-        "foundation": [
-            BlueprintCandidate(topic_key=topic.topic_key, quota_type="foundation")
-            for topic in foundation
-        ],
-        "behavior": [
-            BlueprintCandidate(topic_key=topic.topic_key, quota_type="behavior")
-            for topic in behavior
-        ],
-    }
+    pools: dict[str, list[BlueprintCandidate]] = {"foundation": [], "behavior": []}
+    for topic in TAXONOMY.values():
+        if topic.role_category not in {role_category, "behavior"}:
+            continue
+        bucket = "behavior" if topic.role_category == "behavior" else "foundation"
+        pools[bucket].append(
+            BlueprintCandidate(
+                topic_key=topic.topic_key,
+                topic_label=topic.topic_label,
+                domain_group=topic.domain_group,
+                quota_type=bucket,
+            )
+        )
+    return pools
 
 
 def plan_blueprint(
@@ -220,104 +243,91 @@ def plan_blueprint(
     interview_type: str = "tech_1",
     employment_type: str = "campus",
     role_category: str = "backend",
+    recent_topics: Sequence[str] = (),
 ) -> InterviewBlueprint:
     if not 1 <= total_questions <= 12:
         raise ValueError("interview question count must be from 1 to 12")
     strategy = InterviewStrategy.model_validate(compute_strategy(days_until))
-    quotas = allocate_quotas(
-        total_questions,
-        SPRINT_WEIGHTS if strategy.mode == "sprint" else DEFAULT_WEIGHTS,
-    )
+    quotas = allocate_quotas(total_questions, _round_weights(interview_type, strategy))
+    # A short deadline changes the weighting, never the audience of an HR round.
+    subject = "behavior" if interview_type == "hr" else role_category
+    baselines = _baseline_candidates(subject)
     pools = _coerce_candidates(candidates)
-    baselines = _baseline_candidates(role_category)
+    for bucket, rows in pools.items():
+        pools[bucket] = [
+            item for item in rows if TAXONOMY[item.topic_key].role_category in {subject, "behavior"}
+        ]
     for bucket, rows in baselines.items():
         existing = {item.topic_key for item in pools[bucket]}
         pools[bucket].extend(item for item in rows if item.topic_key not in existing)
 
     slots: list[BlueprintSlot] = []
-    used_topics: set[str] = set()
+    used_topics: Counter[str] = Counter()
     experience_counts: Counter[str] = Counter()
-    pending_seats = 0
+    domain_counts: Counter[str | None] = Counter()
+    recency = {key: index for index, key in enumerate(reversed(recent_topics), 1)}
 
-    def take(bucket: str) -> BlueprintCandidate | None:
-        for index, candidate in enumerate(pools[bucket]):
-            if candidate.topic_key in used_topics:
-                continue
-            experience = candidate.experience_id or f"topic:{candidate.topic_key}"
-            if bucket == "resume" and experience_counts[experience] >= 2:
-                continue
-            selected = pools[bucket].pop(index)
-            used_topics.add(selected.topic_key)
-            if bucket == "resume":
-                experience_counts[experience] += 1
-            return selected
-        return None
+    def add(candidate: BlueprintCandidate) -> None:
+        bucket = candidate.quota_type
+        variant = used_topics[candidate.topic_key]
+        requested = (
+            3
+            if strategy.mode == "sprint" and bucket in {"memory", "jd"}
+            else candidate.difficulty_level
+        )
+        reason = _REASONS[bucket]
+        if variant:
+            reason += "，更换情境复测"
+        slot = BlueprintSlot(
+            **candidate.model_dump(exclude={"difficulty_level"}),
+            difficulty_level=clamp_difficulty(
+                employment_type, requested=requested, quota_type=bucket
+            ),
+            order=len(slots) + 1,
+            variant=variant,
+            selection_reason=reason,
+        )
+        slots.append(slot)
+        used_topics[slot.topic_key] += 1
+        domain_counts[slot.domain_group] += 1
+        if bucket == "resume" and slot.experience_id:
+            experience_counts[slot.experience_id] += 1
+
+    def take(bucket: str) -> bool:
+        eligible = (
+            item
+            for item in pools[bucket]
+            if not used_topics[item.topic_key]
+            and (bucket != "resume" or experience_counts[item.experience_id or ""] < 2)
+        )
+        candidate = min(
+            eligible,
+            key=lambda item: (
+                experience_counts[item.experience_id or ""],
+                -item.priority,
+                recency.get(item.topic_key, 0) if bucket in baselines else 0,
+                domain_counts[item.domain_group],
+            ),
+            default=None,
+        )
+        if candidate is None:
+            return False
+        add(candidate)
+        return True
 
     for bucket in QUOTA_TYPES:
         for _ in range(quotas[bucket]):
-            candidate = take(bucket)
-            if candidate is None:
-                pending_seats += 1
-                continue
-            requested = (
-                3
-                if strategy.mode == "sprint" and bucket in {"memory", "jd"}
-                else candidate.difficulty_level
-            )
-            slot_values = candidate.model_dump()
-            slot_values.update(
-                difficulty_level=clamp_difficulty(
-                    employment_type,
-                    requested=requested,
-                    quota_type=bucket,
-                ),
-                order=1,
-            )
-            slots.append(BlueprintSlot.model_validate(slot_values))
-
-    while pending_seats:
-        candidate: BlueprintCandidate | None = None
-        for bucket in FALLBACK_CHAIN:
-            candidate = take(bucket)
-            if candidate is not None:
+            if not take(bucket):
                 break
-        if candidate is None:
-            # Last-resort controlled topics ensure a brand-new account can always start.
-            for bucket in ("foundation", "behavior"):
-                for topic in TAXONOMY.values():
-                    if (bucket == "foundation" and not topic.technical) or (
-                        bucket == "behavior" and topic.role_category != "behavior"
-                    ):
-                        continue
-                    if topic.topic_key in used_topics:
-                        continue
-                    candidate = BlueprintCandidate(
-                        topic_key=topic.topic_key,
-                        topic_label=topic.topic_label,
-                        domain_group=topic.domain_group,
-                        quota_type=bucket,
-                    )
-                    used_topics.add(topic.topic_key)
-                    break
-                if candidate is not None:
-                    break
-        if candidate is None:
-            raise ValueError("controlled taxonomy does not contain enough unique interview topics")
-        slot_values = candidate.model_dump()
-        slot_values.update(
-            difficulty_level=clamp_difficulty(
-                employment_type,
-                requested=candidate.difficulty_level,
-                quota_type=candidate.quota_type,
-            ),
-            order=1,
-        )
-        slots.append(BlueprintSlot.model_validate(slot_values))
-        pending_seats -= 1
 
-    slots.sort(key=lambda item: (QUOTA_TYPES.index(item.quota_type), item.topic_key))
-    for index, slot in enumerate(slots, start=1):
-        slot.order = index
+    while len(slots) < total_questions:
+        if any(take(bucket) for bucket in FALLBACK_CHAIN):
+            continue
+        # A small domain (e.g. five behavior topics in a twelve-question HR
+        # interview) needs a different scenario, never an unrelated profession.
+        repeats = baselines["foundation"] or baselines["behavior"]
+        add(min(repeats, key=lambda item: used_topics[item.topic_key]))
+
     return InterviewBlueprint(
         strategy=strategy,
         interview_type=interview_type,
@@ -337,15 +347,16 @@ def _fallback_question(slot: BlueprintSlot | Mapping[str, Any]) -> InterviewQues
     difficulty = max(1, min(3, int(value.get("difficulty_level", 2))))
     bank = json.loads(_FALLBACK_PATH.read_text(encoding="utf-8"))
     exact = bank.get("topics", {}).get(topic_key, {}).get(str(difficulty))
-    if exact:
+    variant = int(value.get("variant", 0))
+    if exact and not variant:
         prompt = exact
     else:
         category = topic.role_category
-        templates = bank["categories"].get(category) or bank["categories"]["backend"]
+        templates = bank["categories"][category]
         indices = {1: range(0, 3), 2: range(3, 6), 3: range(6, 10)}[difficulty]
         choices = [templates[index] for index in indices]
-        digest = hashlib.sha256(f"{topic_key}:{value.get('order', 1)}".encode()).digest()
-        prompt = choices[digest[0] % len(choices)].format(topic_label=topic.topic_label)
+        digest = hashlib.sha256(topic_key.encode()).digest()
+        prompt = choices[(digest[0] + variant) % len(choices)].format(topic_label=topic.topic_label)
     return InterviewQuestion(
         order=int(value.get("order", 1)), topic_key=topic_key, question_text=prompt
     )
@@ -405,6 +416,8 @@ async def generate_questions(
         questions = batch.questions
         expected = [(slot.order, slot.topic_key) for slot in validated_slots]
         actual = [(item.order, item.topic_key) for item in questions]
+        if len({item.question_text for item in questions}) != len(questions):
+            raise ValueError("generated questions contain duplicate prompts")
         if len(questions) != len(validated_slots) or sorted(actual) != sorted(expected):
             raise ValueError("generated questions do not match blueprint slots")
         return sorted(questions, key=lambda item: item.order)

@@ -38,6 +38,7 @@ from app.services.interview_engine.blueprint import (
     generate_questions,
     plan_blueprint,
 )
+from app.services.interview_engine.directions import resolve_direction
 from app.services.interview_engine.question_bank import pick_bank_questions_for_slots
 from app.services.memory_engine.source import upsert_source
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_term, normalize_topic
@@ -217,33 +218,6 @@ async def _candidate_pools(
                 }
             )
 
-    role_topics = [
-        topic
-        for topic in TAXONOMY.values()
-        if topic.role_category == role_category and topic.technical
-    ]
-    pools["foundation"].extend(
-        {
-            "topic_key": topic.topic_key,
-            "topic_label": topic.topic_label,
-            "domain_group": topic.domain_group,
-            "quota_type": "foundation",
-            "difficulty_level": 2,
-        }
-        for topic in role_topics
-    )
-    pools["behavior"].extend(
-        {
-            "topic_key": topic.topic_key,
-            "topic_label": topic.topic_label,
-            "domain_group": topic.domain_group,
-            "quota_type": "behavior",
-            "difficulty_level": 2,
-        }
-        for topic in TAXONOMY.values()
-        if topic.role_category == "behavior"
-    )
-
     for experience_id, excerpt in _resume_experiences(resume):
         normalized_excerpt = normalize_term(excerpt)
         for topic in TAXONOMY.values():
@@ -307,7 +281,7 @@ async def create_interview_session(
             select(Resume).where(Resume.id == resume_id, Resume.user_id == user.id)
         )
         if resume is None:
-            raise APIError(404, 40401, "所選簡歷不存在")
+            raise APIError(404, 40401, "所选简历不存在")
     if job is None and resume is not None and resume.target_job_id is not None:
         job = await db.scalar(
             select(JobDescription).where(
@@ -331,11 +305,28 @@ async def create_interview_session(
         )
         if next_interview is not None:
             days_until = max(0, (next_interview - datetime.now(UTC)).days)
-    role_category = (
-        job.role_category
-        if job and job.role_category in {topic.role_category for topic in TAXONOMY.values()}
-        else "backend"
+    direction = resolve_direction(
+        job_category=job.role_category if job else None,
+        job_title=job.title if job else None,
+        target_role=user.target_role,
     )
+    role_category = direction.category
+    recent = (
+        await db.execute(
+            select(InterviewTurn.topic_key, InterviewTurn.question_text)
+            .join(InterviewSession, InterviewTurn.session_id == InterviewSession.id)
+            .where(
+                InterviewSession.user_id == user.id,
+                InterviewSession.session_kind.in_(("mock_interview", "mock")),
+            )
+            .order_by(
+                InterviewSession.created_at.desc().nullslast(),
+                InterviewSession.id,
+                InterviewTurn.turn_index,
+            )
+            .limit(36)
+        )
+    ).all()
     pools = await _candidate_pools(
         db,
         user_id=user.id,
@@ -348,24 +339,18 @@ async def create_interview_session(
         total_questions=body.total_questions,
         days_until=days_until,
         interview_type=body.interview_type,
-        employment_type=user.target_level,
+        employment_type=(
+            job.employment_type
+            if job and job.employment_type in {"internship", "campus"}
+            else user.target_level
+        ),
+        recent_topics=[item.topic_key for item in recent],
         role_category=role_category,
-    )
-    recent_questions = set(
-        (
-            await db.scalars(
-                select(InterviewTurn.question_text)
-                .join(InterviewSession, InterviewTurn.session_id == InterviewSession.id)
-                .where(InterviewSession.user_id == user.id)
-                .order_by(InterviewSession.created_at.desc().nullslast())
-                .limit(36)
-            )
-        ).all()
     )
     bank_by_order = await pick_bank_questions_for_slots(
         db,
         plan.slots,
-        exclude_questions=recent_questions,
+        exclude_questions={item.question_text for item in recent},
     )
     unmatched_slots = [slot for slot in plan.slots if slot.order not in bank_by_order]
     has_custom_profile = _has_active_custom_profile(user)
@@ -408,6 +393,16 @@ async def create_interview_session(
     blueprint = {
         **plan.model_dump(mode="json", exclude={"slots"}),
         "role_category": role_category,
+        "role_source": direction.source,
+        "role_note": direction.note,
+        "coverage": {
+            "by_quota": {
+                bucket: sum(slot.quota_type == bucket for slot in plan.slots)
+                for bucket in plan.quotas
+            },
+            "distinct_topics": len({slot.topic_key for slot in plan.slots}),
+            "bank_questions": len(bank_by_order),
+        },
         "mode": body.mode,
         "slots": slots,
     }
@@ -470,6 +465,7 @@ def serialize_session(
     return {
         "session": {
             "id": str(session.id),
+            "session_kind": session.source_kind,
             "application_id": str(session.application_id) if session.application_id else None,
             "resume_id": str(session.resume_id) if session.resume_id else None,
             "interview_type": session.interview_type,

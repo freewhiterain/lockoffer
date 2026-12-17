@@ -244,7 +244,14 @@ async def test_duplicate_and_restore_revision(client, db_session) -> None:
     changed = sample_resume()
     changed["basics"]["headline"] = "更新后的求职方向"
     edited = await client.patch(
-        f"/api/v1/resumes/{created['id']}", headers=headers, json={"content_json": changed}
+        f"/api/v1/resumes/{created['id']}",
+        headers=headers,
+        json={
+            "content_json": changed,
+            "title": "新标题",
+            "template_id": "pine-banner",
+            "style_config": {"font_size_pt": 12.5},
+        },
     )
     assert edited.status_code == 200
 
@@ -253,10 +260,16 @@ async def test_duplicate_and_restore_revision(client, db_session) -> None:
     clone = duplicate.json()["data"]
     assert clone["id"] != created["id"]
     assert clone["content_json"] == changed
+    assert clone["style_config"]["font_size_pt"] == 12.5
+    assert clone["template_id"] == "pine-banner"
 
     history = await client.get(f"/api/v1/resumes/{created['id']}/revisions", headers=headers)
     assert history.status_code == 200
     first_revision = next(item for item in history.json()["data"] if item["version"] == 1)
+    document_fields = {"content_json", "style_config", "template_id", "title"}
+    assert set(first_revision["restores"]) == document_fields
+    assert first_revision["content_json"] == initial_content
+    assert first_revision["title"] == created["title"]
     restored = await client.post(
         f"/api/v1/resumes/{created['id']}/revisions/{first_revision['id']}/restore",
         headers=headers,
@@ -265,12 +278,44 @@ async def test_duplicate_and_restore_revision(client, db_session) -> None:
     assert restored.status_code == 200
     assert restored.json()["data"]["version"] == 3
     assert restored.json()["data"]["content_json"] == initial_content
+    for field in ("style_config", "template_id", "title"):
+        assert restored.json()["data"][field] == created[field]
     revision_versions = (
         await db_session.scalars(
             select(ResumeRevision.version).where(ResumeRevision.resume_id == created["id"])
         )
     ).all()
     assert revision_versions == [1, 2, 3]
+
+
+@pytest.mark.asyncio
+async def test_restore_legacy_content_keeps_current_presentation(client, db_session) -> None:
+    headers = await resume_auth(client)
+    created = await create_resume(client, headers)
+    path = f"/api/v1/resumes/{created['id']}"
+    old = await db_session.scalar(
+        select(ResumeRevision).where(ResumeRevision.resume_id == created["id"])
+    )
+    old.content_json = created["content_json"]
+    await db_session.commit()
+    saved = await client.patch(
+        path,
+        headers=headers,
+        json={"title": "当前标题", "content_json": {}, "template_id": "pine-banner"},
+    )
+    assert saved.status_code == 200
+    history = (await client.get(f"{path}/revisions", headers=headers)).json()["data"]
+    assert history[-1]["restores"] == ["content_json"]
+    restored = await client.post(
+        f"{path}/revisions/{old.id}/restore",
+        headers=headers,
+        json={"expected_version": 2},
+    )
+    assert restored.status_code == 200
+    result = restored.json()["data"]
+    assert result["content_json"] == created["content_json"]
+    assert result["title"] == "当前标题"
+    assert result["template_id"] == "pine-banner"
 
 
 @pytest.mark.asyncio

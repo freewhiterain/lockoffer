@@ -29,6 +29,7 @@ from app.schemas.resume import (
 )
 from app.services.memory_engine.source import upsert_source
 from app.services.memory_recalculation import request_memory_recalculation
+from app.services.resume_revisions import make_revision, restore_revision, revision_data
 
 router = APIRouter()
 
@@ -95,16 +96,6 @@ def _resume_data(resume: Resume, *, target_job: JobDescription | None = None) ->
         "is_primary": resume.is_primary,
         "created_at": resume.created_at,
         "updated_at": resume.updated_at,
-    }
-
-
-def _revision_data(revision: ResumeRevision) -> dict[str, Any]:
-    return {
-        "id": str(revision.id),
-        "version": revision.version,
-        "content_json": revision.content_json,
-        "change_summary": revision.change_summary,
-        "created_at": revision.created_at,
     }
 
 
@@ -251,14 +242,7 @@ async def create_resume(
     )
     db.add(resume)
     await db.flush()
-    db.add(
-        ResumeRevision(
-            resume_id=resume.id,
-            version=1,
-            content_json=copy.deepcopy(resume.content_json),
-            change_summary="创建简历",
-        )
-    )
+    db.add(make_revision(resume, "创建简历"))
     await db.commit()
     await db.refresh(resume)
     return _success(request, _resume_data(resume))
@@ -325,14 +309,7 @@ async def patch_resume(
         if key in changes:
             setattr(resume, key, getattr(body, key))
     resume.version += 1
-    db.add(
-        ResumeRevision(
-            resume_id=resume.id,
-            version=resume.version,
-            content_json=copy.deepcopy(resume.content_json),
-            change_summary="编辑简历",
-        )
-    )
+    db.add(make_revision(resume, "编辑简历"))
     if "content_json" in changes or "target_job_id" in changes:
         await _invalidate_resume_sources(
             db,
@@ -366,14 +343,7 @@ async def duplicate_resume(
     )
     db.add(duplicate)
     await db.flush()
-    db.add(
-        ResumeRevision(
-            resume_id=duplicate.id,
-            version=1,
-            content_json=copy.deepcopy(duplicate.content_json),
-            change_summary="从其他简历复制",
-        )
-    )
+    db.add(make_revision(duplicate, "从其他简历复制"))
     await db.commit()
     await db.refresh(duplicate)
     return _success(request, _resume_data(duplicate))
@@ -414,7 +384,7 @@ async def list_resume_revisions(
             .order_by(ResumeRevision.version.desc())
         )
     ).all()
-    return _success(request, [_revision_data(item) for item in revisions])
+    return _success(request, [revision_data(item) for item in revisions])
 
 
 @router.post("/{resume_id}/revisions/{revision_id}/restore")
@@ -437,16 +407,9 @@ async def restore_resume_revision(
     )
     if revision is None:
         raise APIError(404, 40401, "简历版本不存在")
-    resume.content_json = copy.deepcopy(revision.content_json)
+    restore_revision(resume, revision)
     resume.version += 1
-    db.add(
-        ResumeRevision(
-            resume_id=resume.id,
-            version=resume.version,
-            content_json=copy.deepcopy(resume.content_json),
-            change_summary=f"恢复至 v{revision.version}",
-        )
-    )
+    db.add(make_revision(resume, f"恢复至 v{revision.version}"))
     await _invalidate_resume_sources(
         db,
         resume.id,

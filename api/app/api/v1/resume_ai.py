@@ -27,7 +27,6 @@ from app.models import (
     MemorySource,
     Resume,
     ResumeAiSuggestion,
-    ResumeRevision,
 )
 from app.providers.llm import LLMProvider, ProfiledLLMProvider, resolve_user_llm
 from app.schemas.resume import ResumeContent, ResumeStyleConfig
@@ -54,6 +53,7 @@ from app.services.resume_ai.parser import (
     parse_resume_document,
 )
 from app.services.resume_ai.review import generate_resume_review
+from app.services.resume_revisions import make_revision
 
 router = APIRouter()
 
@@ -101,14 +101,7 @@ async def import_resume(
     )
     db.add(resume)
     await db.flush()
-    db.add(
-        ResumeRevision(
-            resume_id=resume.id,
-            version=1,
-            content_json=content.model_dump(mode="json"),
-            change_summary="从文件导入简历",
-        )
-    )
+    db.add(make_revision(resume, "从文件导入简历"))
     await db.commit()
     await db.refresh(resume)
     return _success(
@@ -288,14 +281,7 @@ async def decide_resume_suggestion(
     resume.version += 1
     suggestion.suggested_text = accepted_text
     suggestion.status = "accepted"
-    db.add(
-        ResumeRevision(
-            resume_id=resume.id,
-            version=resume.version,
-            content_json=resume.content_json,
-            change_summary="采纳 AI 简历建议",
-        )
-    )
+    db.add(make_revision(resume, "采纳 AI 简历建议"))
     await _invalidate_resume_sources(
         db,
         resume.id,
@@ -460,14 +446,7 @@ async def create_tailored_resume_copy(
     )
     db.add(duplicate)
     await db.flush()
-    db.add(
-        ResumeRevision(
-            resume_id=duplicate.id,
-            version=1,
-            content_json=duplicate.content_json,
-            change_summary="为目标岗位创建定制副本",
-        )
-    )
+    db.add(make_revision(duplicate, "为目标岗位创建定制副本"))
     clarifications = await _persist_clarification_suggestions(
         db,
         resume=duplicate,

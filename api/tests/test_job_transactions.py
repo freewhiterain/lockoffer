@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core import jobs
@@ -20,6 +20,21 @@ from app.models import (
 )
 from app.services.memory_engine.review_queue import build_review_queue
 from app.services.memory_engine.source import upsert_source
+
+
+async def test_committing_workers_use_their_own_tables_even_after_migrations(test_engine):
+    async with test_engine.connect() as db:
+        # A migration may already have installed all application tables in public.
+        for name in ("users", "async_jobs", "question_reviews", "memory_sources"):
+            schema = await db.scalar(
+                text(
+                    "SELECT n.nspname FROM pg_class c JOIN pg_namespace n "
+                    "ON n.oid = c.relnamespace WHERE c.oid = to_regclass(:name)"
+                ),
+                {"name": name},
+            )
+            assert schema == await db.scalar(select(func.current_schema()))
+            assert schema != "public"
 
 
 @pytest.fixture

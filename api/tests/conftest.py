@@ -35,7 +35,10 @@ async def test_engine():
             await connection.execute(
                 text("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public")
             )
-            await connection.run_sync(Base.metadata.create_all)
+            # Each schema is new. With checkfirst=True, PostgreSQL can resolve
+            # the same names in public after the migration or seed tests, so
+            # committed multi-connection tests would share each other's data.
+            await connection.run_sync(Base.metadata.create_all, checkfirst=False)
         yield engine
     finally:
         if engine is not None:
@@ -54,8 +57,6 @@ async def db_session(test_engine) -> AsyncIterator[AsyncSession]:
             expire_on_commit=False,
             join_transaction_mode="create_savepoint",
         )
-        await session.execute(text("TRUNCATE TABLE users CASCADE"))
-        await session.commit()
         try:
             yield session
         finally:

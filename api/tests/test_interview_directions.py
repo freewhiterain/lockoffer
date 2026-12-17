@@ -8,6 +8,7 @@ from app.models import Application, JobDescription, User
 from app.schemas.interviews import InterviewSessionCreateBody
 from app.services.interview_engine.blueprint import generate_questions, plan_blueprint
 from app.services.interview_engine.directions import match_role
+from app.services.interview_engine.question_bank import upsert_question_bank_items
 from app.services.interview_engine.sessions import create_interview_session
 from app.services.memory_engine.taxonomy import TAXONOMY
 
@@ -136,3 +137,75 @@ def test_repeat_round_rotates_recent_foundations() -> None:
     previous = {slot.topic_key for slot in plan.slots}
     next_plan = plan_blueprint(candidates={}, total_questions=5, recent_topics=list(previous))
     assert not previous.intersection(slot.topic_key for slot in next_plan.slots)
+
+
+async def test_explicit_focus_topics_are_guaranteed_and_traceable(client: AsyncClient) -> None:
+    headers = await _account(client, "产品经理")
+    requested = ["react.concurrent", "beh.motivation"]
+    response = await client.post(
+        SESSIONS,
+        headers=headers,
+        json={"total_questions": 4, "focus_topic_keys": requested},
+    )
+    assert response.status_code == 201
+    data = response.json()["data"]
+    plan = data["session"]["blueprint"]
+    assert plan["role_category"] == "frontend"
+    assert plan["role_source"] == "focus"
+    assert plan["coverage"]["focus_topic_keys"] == requested
+    assert plan["coverage"]["focus_share"] == 0.5
+    assert sum(plan["quotas"].values()) == 4
+    assert len(data["turns"]) == 4
+    assert [t["topic_key"] for t in data["turns"][:2]] == requested
+    assert [s["is_focus"] for s in plan["slots"]] == [True, True, False, False]
+    assert all(s["selection_reason"] == "本场指定考点" for s in plan["slots"][:2])
+    assert all(t["topic_key"] not in requested for t in data["turns"][2:])
+
+    explicit = await client.post(
+        SESSIONS,
+        headers=headers,
+        json={"total_questions": 1, "role_category": "data"},
+    )
+    assert explicit.status_code == 201
+    detail = explicit.json()["data"]
+    assert detail["session"]["blueprint"]["role_source"] == "explicit"
+    assert detail["turns"][0]["topic_key"].startswith("data.")
+
+
+async def test_invalid_focus_requests_are_rejected_with_explanations(client: AsyncClient) -> None:
+    headers = await _account(client, "前端工程师")
+    for body, reason in [
+        ({"focus_topic_keys": ["react.fake"]}, "有效考点"),
+        ({"focus_topic_keys": ["react.concurrent"] * 2}, "重复"),
+        ({"focus_topic_keys": ["react.testing", "react.concurrent"], "total_questions": 1}, "题数"),
+        ({"focus_topic_keys": ["react.concurrent"], "interview_type": "hr"}, "行为考点"),
+    ]:
+        response = await client.post(SESSIONS, headers=headers, json=body)
+        assert response.status_code == 400
+        assert reason in response.json()["message"]
+
+
+async def test_single_topic_practice_uses_only_matching_difficulty(
+    db_session: AsyncSession,
+) -> None:
+    user = User(
+        email="focus@example.org", name="专项训练", password_hash="hash", target_level="campus"
+    )
+    db_session.add(user)
+    await db_session.flush()
+    prompt = "React 并发渲染时，如何让用户输入保持响应，并延后次要组件的更新？"
+    item = {"topic_key": "react.concurrent", "difficulty_level": 3, "question_text": prompt}
+    await upsert_question_bank_items(db_session, [item])
+    body = InterviewSessionCreateBody(total_questions=1, focus_topic_keys=["react.concurrent"])
+    session, turns = await create_interview_session(db_session, user=user, body=body)
+    assert session.blueprint_json["coverage"]["bank_questions"] == 0
+    assert turns[0].difficulty_level == 1
+    assert turns[0].question_text != prompt
+
+    user.target_level = "senior"
+    session, turns = await create_interview_session(db_session, user=user, body=body)
+    plan = session.blueprint_json
+    assert plan["coverage"]["bank_questions"] == 1
+    assert plan["coverage"]["focus_share"] == 1
+    assert plan["slots"][0]["bank_question_id"]
+    assert turns[0].question_text == prompt

@@ -309,6 +309,8 @@ async def create_interview_session(
         job_category=job.role_category if job else None,
         job_title=job.title if job else None,
         target_role=user.target_role,
+        role_category=body.role_category,
+        focus_topic_keys=body.focus_topic_keys,
     )
     role_category = direction.category
     recent = (
@@ -345,6 +347,7 @@ async def create_interview_session(
             else user.target_level
         ),
         recent_topics=[item.topic_key for item in recent],
+        focus_topic_keys=body.focus_topic_keys,
         role_category=role_category,
     )
     bank_by_order = await pick_bank_questions_for_slots(
@@ -402,6 +405,8 @@ async def create_interview_session(
             },
             "distinct_topics": len({slot.topic_key for slot in plan.slots}),
             "bank_questions": len(bank_by_order),
+            "focus_topic_keys": [slot.topic_key for slot in plan.slots if slot.is_focus],
+            "focus_share": round(sum(s.is_focus for s in plan.slots) / len(plan.slots), 3),
         },
         "mode": body.mode,
         "slots": slots,

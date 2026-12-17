@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from app.core.config import get_settings
 from app.providers.llm import LLMProvider, StructuredOutputError, create_llm_provider
+from app.services.interview_engine.directions import validate_focus
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
 
 QuotaType = Literal["memory", "jd", "foundation", "resume", "behavior"]
@@ -61,6 +62,7 @@ class BlueprintSlot(BlueprintCandidate):
     order: int = Field(ge=1)
     variant: int = Field(default=0, ge=0, le=11)
     selection_reason: str = ""
+    is_focus: bool = False
 
 
 class InterviewBlueprint(BaseModel):
@@ -244,11 +246,15 @@ def plan_blueprint(
     employment_type: str = "campus",
     role_category: str = "backend",
     recent_topics: Sequence[str] = (),
+    focus_topic_keys: Sequence[str] = (),
 ) -> InterviewBlueprint:
     if not 1 <= total_questions <= 12:
         raise ValueError("interview question count must be from 1 to 12")
     strategy = InterviewStrategy.model_validate(compute_strategy(days_until))
-    quotas = allocate_quotas(total_questions, _round_weights(interview_type, strategy))
+    validate_focus(focus_topic_keys, count=total_questions, interview_type=interview_type)
+    quotas = allocate_quotas(
+        total_questions - len(focus_topic_keys), _round_weights(interview_type, strategy)
+    )
     # A short deadline changes the weighting, never the audience of an HR round.
     subject = "behavior" if interview_type == "hr" else role_category
     baselines = _baseline_candidates(subject)
@@ -267,7 +273,7 @@ def plan_blueprint(
     domain_counts: Counter[str | None] = Counter()
     recency = {key: index for index, key in enumerate(reversed(recent_topics), 1)}
 
-    def add(candidate: BlueprintCandidate) -> None:
+    def add(candidate: BlueprintCandidate, *, focus: bool = False) -> None:
         bucket = candidate.quota_type
         variant = used_topics[candidate.topic_key]
         requested = (
@@ -275,7 +281,7 @@ def plan_blueprint(
             if strategy.mode == "sprint" and bucket in {"memory", "jd"}
             else candidate.difficulty_level
         )
-        reason = _REASONS[bucket]
+        reason = "本场指定考点" if focus else _REASONS[bucket]
         if variant:
             reason += "，更换情境复测"
         slot = BlueprintSlot(
@@ -286,6 +292,7 @@ def plan_blueprint(
             order=len(slots) + 1,
             variant=variant,
             selection_reason=reason,
+            is_focus=focus,
         )
         slots.append(slot)
         used_topics[slot.topic_key] += 1
@@ -315,6 +322,18 @@ def plan_blueprint(
         add(candidate)
         return True
 
+    for key in focus_topic_keys:
+        topic = TAXONOMY[key]
+        add(
+            BlueprintCandidate(
+                topic_key=key,
+                topic_label=topic.topic_label,
+                domain_group=topic.domain_group,
+                quota_type="behavior" if topic.role_category == "behavior" else "foundation",
+            ),
+            focus=True,
+        )
+
     for bucket in QUOTA_TYPES:
         for _ in range(quotas[bucket]):
             if not take(bucket):
@@ -327,6 +346,10 @@ def plan_blueprint(
         # interview) needs a different scenario, never an unrelated profession.
         repeats = baselines["foundation"] or baselines["behavior"]
         add(min(repeats, key=lambda item: used_topics[item.topic_key]))
+
+    for slot in slots:
+        if slot.is_focus:
+            quotas[slot.quota_type] += 1
 
     return InterviewBlueprint(
         strategy=strategy,

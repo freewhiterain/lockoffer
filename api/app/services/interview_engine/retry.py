@@ -1,21 +1,29 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from datetime import UTC, datetime
 from uuid import UUID
 
+from fastapi import BackgroundTasks
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.responses import APIError
-from app.models import InterviewSession, InterviewTurn
+from app.models import InterviewSession, InterviewTurn, MemorySource
 from app.providers.llm import LLMProvider, StructuredOutputError, create_llm_provider
 from app.services.interview_engine.sessions import (
+    _memory_quote,
     load_session_turns,
     persist_mock_interview_memory,
     score_answer,
 )
+from app.services.memory_engine.quotes import verify_quote
+from app.services.memory_engine.source import upsert_source
 from app.services.memory_engine.taxonomy import TAXONOMY
+from app.services.memory_recalculation import request_memory_recalculation
 
 
 class RetryQuestion(BaseModel):
@@ -24,7 +32,7 @@ class RetryQuestion(BaseModel):
     question_text: str = Field(min_length=20, max_length=160)
 
 
-async def _owned_turn(db, *, turn_id: UUID, user_id: UUID, lock: bool = False):
+async def _retry_target(db: AsyncSession, *, turn_id: UUID, user_id: UUID):
     statement = (
         select(InterviewTurn, InterviewSession)
         .join(InterviewSession, InterviewTurn.session_id == InterviewSession.id)
@@ -33,12 +41,92 @@ async def _owned_turn(db, *, turn_id: UUID, user_id: UUID, lock: bool = False):
             InterviewSession.user_id == user_id,
         )
     )
-    if lock:
-        statement = statement.with_for_update()
-    row = (await db.execute(statement)).first()
+    row = (await db.execute(statement.with_for_update())).first()
     if row is None:
         raise APIError(404, 40401, "面试题目不存在")
-    return row[0], row[1]
+    turn, session = row
+    if (session.report_json or {}).get("is_demo"):
+        raise APIError(409, 40901, "演示场次不能发起二刷，请选择自己的面试记录")
+    if not session.is_mock and session.session_kind != "real_audio_review":
+        raise APIError(409, 40901, "该面试来源不支持二刷")
+    if session.status != "completed" or turn.score is None or turn.score >= 75:
+        raise APIError(409, 40901, "只有已完成且低于 75 分的题目可以发起二刷")
+    if turn.retry_answer_text is not None or turn.retry_score is not None:
+        raise APIError(409, 40901, "这道题已经完成二刷")
+    return turn, session
+
+
+async def _record_retry(
+    db: AsyncSession,
+    session: InterviewSession,
+    turn: InterviewTurn,
+    background_tasks: BackgroundTasks,
+) -> UUID | None:
+    answer = turn.retry_answer_text or ""
+    quote = _memory_quote(answer)
+    if turn.topic_key not in TAXONOMY or not quote or not verify_quote(quote, answer):
+        return None
+    # Never copy an audio transcript into the mock evidence stream. A retry is a
+    # new practice event on its submission date and can be removed independently.
+    ref_id = turn.id
+    version = 1
+    if session.is_mock:
+        latest = await db.scalar(
+            select(MemorySource)
+            .where(
+                MemorySource.user_id == session.user_id,
+                MemorySource.source_type == "mock_interview",
+                MemorySource.ref_id == session.id,
+            )
+            .order_by(MemorySource.version.desc())
+            .limit(1)
+            .with_for_update()
+        )
+        if latest is None or latest.is_superseded:
+            # Deleted evidence must not reappear when another question is retried.
+            ref_id = session.id
+            version = latest.version + 1 if latest else 1
+        else:
+            try:
+                payload = json.loads(latest.content_text)
+            except json.JSONDecodeError:
+                payload = None
+            if isinstance(payload, dict) and not payload.get("retry_only"):
+                return await persist_mock_interview_memory(
+                    db,
+                    session=session,
+                    turns=await load_session_turns(db, session.id),
+                    user_id=session.user_id,
+                    background_tasks=background_tasks,
+                )
+
+    evidence = {
+        "session_id": str(session.id),
+        "turn_id": str(turn.id),
+        "retry_only": True,
+        "retry_score": turn.retry_score,
+        "observations": [
+            {
+                "topic_key": turn.topic_key,
+                "observation_type": "answer_eval",
+                "score_normalized": turn.retry_score / 100,
+                "difficulty_level": turn.difficulty_level,
+                "weight_fraction": 1.0,
+                "quote": quote,
+            }
+        ],
+    }
+    await upsert_source(
+        db,
+        user_id=session.user_id,
+        source_type="mock_interview",
+        ref_id=ref_id,
+        version=version,
+        occurred_at=datetime.now(UTC),
+        content_text=json.dumps(evidence, ensure_ascii=False),
+    )
+    job = await request_memory_recalculation(db, session.user_id, background_tasks=background_tasks)
+    return job.id
 
 
 def _retry_fallback(topic_key: str) -> str:
@@ -104,11 +192,7 @@ async def start_retry_question(
     user_id: UUID,
     provider: LLMProvider | None = None,
 ) -> dict[str, str | int]:
-    turn, session = await _owned_turn(db, turn_id=turn_id, user_id=user_id, lock=True)
-    if session.status != "completed" or turn.score is None or turn.score >= 75:
-        raise APIError(409, 40901, "只有已完成且低于 75 分的题目可以发起二刷")
-    if turn.retry_answer_text is not None or turn.retry_score is not None:
-        raise APIError(409, 40901, "这道题已经完成二刷")
+    turn, session = await _retry_target(db, turn_id=turn_id, user_id=user_id)
     if not turn.retry_question_text:
         turn.retry_question_text = await _generate_retry_question(turn, provider=provider)
     await db.commit()
@@ -128,13 +212,9 @@ async def submit_retry_answer(
     answer_text: str,
     background_tasks,
 ) -> dict:
-    turn, session = await _owned_turn(db, turn_id=turn_id, user_id=user_id, lock=True)
-    if session.status != "completed" or turn.score is None or turn.score >= 75:
-        raise APIError(409, 40901, "这道题目前不能提交二刷回答")
+    turn, session = await _retry_target(db, turn_id=turn_id, user_id=user_id)
     if not turn.retry_question_text:
         raise APIError(409, 40901, "请先生成二刷题目")
-    if turn.retry_answer_text is not None or turn.retry_score is not None:
-        raise APIError(409, 40901, "这道题已经完成二刷")
     retry_score, evaluation = score_answer(answer_text)
     turn.retry_answer_text = answer_text
     turn.retry_score = retry_score
@@ -152,14 +232,7 @@ async def submit_retry_answer(
         "retry_evaluation": evaluation,
         "retry_score_delta": delta,
     }
-    turns = await load_session_turns(db, session.id)
-    memory_job = await persist_mock_interview_memory(
-        db,
-        session=session,
-        turns=turns,
-        user_id=user_id,
-        background_tasks=background_tasks,
-    )
+    memory_job = await _record_retry(db, session, turn, background_tasks)
     await db.commit()
     return {
         "comparison": {

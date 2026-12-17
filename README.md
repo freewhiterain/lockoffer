@@ -10,6 +10,22 @@ AI-powered career copilot with deterministic long-term memory, Diff-based resume
 - **JD Inbox, Kanban Board & Schedule Conflict Detection**: Structured JD parsing, drag-and-drop application pipeline, conflict-aware interview calendar, and automated 48-hour sprint packs.
 - **Library RAG & Memory-Aware Chat**: PostgreSQL + `pgvector` hybrid RRF retrieval with clickable source citations.
 
+## Backend checks
+
+With Python 3.11+, uv and Docker running locally, run the following from the repository root.
+
+```sh
+uv run --project api --locked --extra dev python api/scripts/check_backend.py
+```
+
+This checks Ruff lint and formatting, then runs pytest against a fresh PostgreSQL 16
+container with pgvector. The script uses temporary storage, mock providers and a
+random loopback port. It overrides both database URLs for the test process and
+stops its own container on exit. Docker may pull the image on first use.
+Append a path relative to `api/`, such as `tests/test_job_transactions.py`, to run
+a focused suite. Append `--cov=app --cov-branch` to measure coverage. Migration tests
+include a downgrade and require a disposable database.
+
 ## Role-specific interview question search
 
 Run `alembic upgrade head` from `api/` when upgrading an existing local database.

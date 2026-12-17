@@ -243,8 +243,8 @@ class _FixedReviewProvider:
 
 
 @pytest.mark.asyncio
-async def test_anti_hallucination_blocks_fabricated_numbers() -> None:
-    original = "负责优化接口性能"
+@pytest.mark.parametrize("original", ["负责优化接口性能", "协调 45 人优化接口性能"])
+async def test_anti_hallucination_blocks_fabricated_numbers(original: str) -> None:
     provider = _FixedReviewProvider(
         {
             "suggestions": [
@@ -261,7 +261,7 @@ async def test_anti_hallucination_blocks_fabricated_numbers() -> None:
     )
 
     _, validated = await generate_resume_review(
-        _review_content(),
+        _review_content(original),
         mode="one_issue",
         section_path=None,
         instruction="",
@@ -272,6 +272,7 @@ async def test_anti_hallucination_blocks_fabricated_numbers() -> None:
 
     assert len(provider.calls) == 2
     assert len(validated) == 1
+    assert validated[0].draft.suggestion_type == "metric_missing"
     assert "45%" not in validated[0].draft.suggested_text
     assert "[请核实补充：具体指标]" in validated[0].draft.suggested_text
 
@@ -308,9 +309,18 @@ async def test_evidence_quote_verification_filters_fake_quotes() -> None:
 
 
 @pytest.mark.asyncio
-async def test_accept_suggestion_updates_exact_section_path(client, db_session) -> None:
+@pytest.mark.parametrize(
+    ("suggested", "expected"),
+    [
+        ("避免超卖。", "避免超卖。"),
+        ("支持 30 人并发，延迟 30ms。", "支持 30 人并发，延迟 [请核实补充：具体指标]。"),
+    ],
+)
+async def test_accept_suggestion_updates_exact_section_path(
+    client, db_session, suggested: str, expected: str
+) -> None:
     headers = await _resume_auth_headers(client)
-    original = "使用 Redis Lua 实现原子预扣减。"
+    original = "使用 Redis Lua 实现原子预扣减，支持 30 人并发。"
     resume_response = await client.post(
         "/api/v1/resumes",
         headers=headers,
@@ -338,7 +348,7 @@ async def test_accept_suggestion_updates_exact_section_path(client, db_session) 
         section_path="/projects/0/bullets/0/text",
         suggestion_type="rewrite",
         original_text=original,
-        suggested_text="使用 Redis Lua 实现库存原子预扣减，避免超卖。",
+        suggested_text=f"使用 Redis Lua 实现库存原子预扣减，{suggested}",
         reason="交代实现目标。",
         evidence_source={"type": "resume", "quote": original},
         status="pending",
@@ -355,7 +365,7 @@ async def test_accept_suggestion_updates_exact_section_path(client, db_session) 
     assert response.status_code == 200, response.text
     assert response.json()["data"]["resume"]["version"] == 2
     result = response.json()["data"]["resume"]["content_json"]["projects"][0]["bullets"]
-    assert result[0]["text"] == "使用 Redis Lua 实现库存原子预扣减，避免超卖。"
+    assert result[0]["text"] == f"使用 Redis Lua 实现库存原子预扣减，{expected}"
     assert result[1]["text"] == "补充的同级经历不应改变。"
     await db_session.refresh(suggestion)
     assert suggestion.status == "accepted"

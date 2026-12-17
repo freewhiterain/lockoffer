@@ -2,13 +2,35 @@ from __future__ import annotations
 
 import copy
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from decimal import Decimal
 
-METRIC_RE = re.compile(
-    r"\d+(?:\.\d+)?\s*(?:%|倍|万|亿|千|ms|秒|QPS|TPS|并发|人|天|小时)",
+_SCALE = {"千": 3, "万": 4, "亿": 8}
+_UNIT_ALIASES = {
+    "％": "%",
+    "percent": "%",
+    "个百分点": "百分点",
+    "ms": "毫秒",
+    "milliseconds": "毫秒",
+    "millisecond": "毫秒",
+    "s": "秒",
+    "seconds": "秒",
+    "second": "秒",
+    "people": "人",
+    "users": "用户",
+    "user": "用户",
+    "名用户": "用户",
+    "个用户": "用户",
+}
+_METRIC_RE = re.compile(
+    r"(?:(?<![a-z0-9_])(?P<rate>qps|tps)[ \t]*(?:[:：=为]|达到?|提升至)?[ \t]*)?"
+    r"(?<![\d.．])(?P<number>[+-]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?)"
+    r"(?:[ \t]*(?P<scale>[千万亿]))?"
+    r"(?:[ \t]*(?P<unit>[%％‰]|个百分点|百分点|倍|毫秒|秒|分钟|小时|天|并发|人次|人|"
+    r"[名个]?用户|元|次|条|(?:ms|s|(?:milli)?seconds?|qps|tps|percent|people|users?)"
+    r"(?![a-z0-9_])))?",
     re.IGNORECASE,
 )
-NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
 _BULLET_PATH_RE = re.compile(
     r"^/?(internships|projects)(?:\[(\d+)\]|/(\d+))"
     r"(?:\.bullets\[(\d+)\]|/bullets/(\d+))"
@@ -100,19 +122,35 @@ def build_jd_match_messages(
     return {"role": "system", "content": system}, {"role": "user", "content": user}
 
 
+def _metrics(text: str) -> Iterator[tuple[re.Match[str], tuple[Decimal, str]]]:
+    """Keep original text spans while comparing exact amounts and units."""
+    for match in _METRIC_RE.finditer(text):
+        scale = match["scale"]
+        unit = (match["unit"] or match["rate"] or "").casefold()
+        if not scale and not unit:
+            continue
+        number = match["number"].replace(",", "").replace("，", "").replace("．", ".")
+        amount = Decimal(f"{number}e{_SCALE.get(scale, 0)}")
+        yield match, (amount, _UNIT_ALIASES.get(unit, unit))
+
+
+def _unsupported_metrics(
+    original_text: str, suggested_text: str, reference_texts: Sequence[str]
+) -> Iterator[re.Match[str]]:
+    # Never join a number at the end of one source with a unit from the next.
+    allowed = {key for source in (original_text, *reference_texts) for _, key in _metrics(source)}
+    for match, key in _metrics(suggested_text):
+        if key not in allowed:
+            yield match
+
+
 def detect_fabricated_metrics(
     original_text: str,
     suggested_text: str,
     reference_texts: Sequence[str] = (),
 ) -> list[str]:
-    allowed_corpus = " ".join((original_text, *reference_texts))
-    allowed_numbers = set(NUMBER_RE.findall(allowed_corpus))
-    fabricated: list[str] = []
-    for match in METRIC_RE.finditer(suggested_text):
-        number = NUMBER_RE.search(match.group(0))
-        if number and number.group(0) not in allowed_numbers:
-            fabricated.append(match.group(0).strip())
-    return fabricated
+    matches = _unsupported_metrics(original_text, suggested_text, reference_texts)
+    return [match[0] for match in matches]
 
 
 def sanitize_fabricated_metrics(
@@ -120,15 +158,13 @@ def sanitize_fabricated_metrics(
     suggested_text: str,
     reference_texts: Sequence[str] = (),
 ) -> str:
-    allowed_numbers = set(NUMBER_RE.findall(" ".join((original_text, *reference_texts))))
-
-    def replace_metric(match: re.Match[str]) -> str:
-        number = NUMBER_RE.search(match.group(0))
-        if number and number.group(0) in allowed_numbers:
-            return match.group(0)
-        return "[请核实补充：具体指标]"
-
-    return METRIC_RE.sub(replace_metric, suggested_text)
+    parts = []
+    start = 0
+    for match in _unsupported_metrics(original_text, suggested_text, reference_texts):
+        parts.extend((suggested_text[start : match.start()], "[请核实补充：具体指标]"))
+        start = match.end()
+    parts.append(suggested_text[start:])
+    return "".join(parts)
 
 
 def find_evidence_quote(quote: str, source_texts: Mapping[str, str]) -> str | None:

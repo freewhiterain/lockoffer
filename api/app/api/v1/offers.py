@@ -67,9 +67,7 @@ def _read_offers_blob(user) -> tuple[list[dict[str, Any]], dict[str, int]]:
     items = raw.get("items")
     weights = raw.get("weights")
     valid_items = (
-        [item for item in items if isinstance(item, dict)]
-        if isinstance(items, list)
-        else []
+        [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
     )
     try:
         valid_weights = OfferWeights.model_validate(weights or {}).model_dump()

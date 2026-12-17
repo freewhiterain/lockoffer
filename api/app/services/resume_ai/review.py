@@ -200,8 +200,7 @@ async def generate_resume_review(
             {
                 "role": "user",
                 "content": (
-                    "只重写这一条经历，section_path="
-                    f"{normalize_bullet_path(section_path)}。"
+                    f"只重写这一条经历，section_path={normalize_bullet_path(section_path)}。"
                 ),
             }
         )

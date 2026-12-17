@@ -351,11 +351,14 @@ async def test_delete_resume_invalidates_memory_source_and_requests_recalculatio
     assert response.status_code == 200
     await db_session.refresh(source)
     assert source.is_superseded is True
-    assert await db_session.scalar(
-        select(MemorySource).where(
-            MemorySource.ref_id == resume.id, MemorySource.is_superseded.is_(False)
+    assert (
+        await db_session.scalar(
+            select(MemorySource).where(
+                MemorySource.ref_id == resume.id, MemorySource.is_superseded.is_(False)
+            )
         )
-    ) is None
+        is None
+    )
     assert len(calls) == 1 and calls[0][1] == user.id
     assert calls[0][2] is not None
 

@@ -42,9 +42,7 @@ class ResumeAiSuggestion(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "resume_ai_suggestions"
 
     resume_id: Mapped[UUID] = mapped_column(ForeignKey("resumes.id", ondelete="CASCADE"))
-    job_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("job_descriptions.id"), nullable=True
-    )
+    job_id: Mapped[UUID | None] = mapped_column(ForeignKey("job_descriptions.id"), nullable=True)
     section_path: Mapped[str] = mapped_column(String(120), nullable=False)
     suggestion_type: Mapped[str] = mapped_column(String(30), nullable=False)
     original_text: Mapped[str] = mapped_column(Text, nullable=False)

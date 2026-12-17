@@ -36,16 +36,40 @@ def _assert_foreign_key(column, target: str, ondelete: str | None = None) -> Non
 def test_resume_tables_match_documented_fields_and_constraints() -> None:
     expected_columns = {
         Resume: {
-            "id", "user_id", "title", "template_id", "target_job_id", "content_json",
-            "style_config", "version", "is_primary", "created_at", "updated_at",
+            "id",
+            "user_id",
+            "title",
+            "template_id",
+            "target_job_id",
+            "content_json",
+            "style_config",
+            "version",
+            "is_primary",
+            "created_at",
+            "updated_at",
         },
         ResumeRevision: {
-            "id", "resume_id", "version", "content_json", "change_summary",
-            "created_at", "updated_at",
+            "id",
+            "resume_id",
+            "version",
+            "content_json",
+            "change_summary",
+            "created_at",
+            "updated_at",
         },
         ResumeAiSuggestion: {
-            "id", "resume_id", "job_id", "section_path", "suggestion_type", "original_text",
-            "suggested_text", "reason", "evidence_source", "status", "created_at", "updated_at",
+            "id",
+            "resume_id",
+            "job_id",
+            "section_path",
+            "suggestion_type",
+            "original_text",
+            "suggested_text",
+            "reason",
+            "evidence_source",
+            "status",
+            "created_at",
+            "updated_at",
         },
     }
     for model, columns in expected_columns.items():
@@ -84,9 +108,20 @@ def test_resume_tables_match_documented_fields_and_constraints() -> None:
 def test_job_description_matches_documented_fields() -> None:
     table = JobDescription.__table__
     assert set(table.c.keys()) == {
-        "id", "user_id", "company", "title", "role_category", "employment_type", "city",
-        "salary_range", "source_url", "raw_text", "parsed_requirements", "input_hash",
-        "created_at", "updated_at",
+        "id",
+        "user_id",
+        "company",
+        "title",
+        "role_category",
+        "employment_type",
+        "city",
+        "salary_range",
+        "source_url",
+        "raw_text",
+        "parsed_requirements",
+        "input_hash",
+        "created_at",
+        "updated_at",
     }
     _assert_common_columns(JobDescription)
     assert table.c.user_id.index is True
@@ -111,8 +146,16 @@ def test_job_description_matches_documented_fields() -> None:
 def test_applications_match_documented_foreign_keys_and_defaults() -> None:
     table = Application.__table__
     assert set(table.c.keys()) == {
-        "id", "user_id", "job_id", "resume_id", "stage", "position_order", "deadline_at",
-        "notes", "created_at", "updated_at",
+        "id",
+        "user_id",
+        "job_id",
+        "resume_id",
+        "stage",
+        "position_order",
+        "deadline_at",
+        "notes",
+        "created_at",
+        "updated_at",
     }
     _assert_common_columns(Application)
     assert table.c.user_id.index is True
@@ -131,8 +174,17 @@ def test_applications_match_documented_foreign_keys_and_defaults() -> None:
 def test_interview_schedules_match_documented_fields_and_indexes() -> None:
     table = InterviewSchedule.__table__
     assert set(table.c.keys()) == {
-        "id", "user_id", "application_id", "title", "event_type", "start_at", "end_at",
-        "location_or_link", "status", "created_at", "updated_at",
+        "id",
+        "user_id",
+        "application_id",
+        "title",
+        "event_type",
+        "start_at",
+        "end_at",
+        "location_or_link",
+        "status",
+        "created_at",
+        "updated_at",
     }
     _assert_common_columns(InterviewSchedule)
     assert table.c.user_id.index is True
@@ -155,6 +207,12 @@ def test_resume_and_career_models_share_migration_metadata() -> None:
     assert User.metadata is AsyncJob.metadata is Base.metadata
     assert Application.metadata is Base.metadata
     assert set(Base.metadata.tables) >= {
-        "users", "async_jobs", "resumes", "resume_revisions", "resume_ai_suggestions",
-        "job_descriptions", "applications", "interview_schedules",
+        "users",
+        "async_jobs",
+        "resumes",
+        "resume_revisions",
+        "resume_ai_suggestions",
+        "job_descriptions",
+        "applications",
+        "interview_schedules",
     }

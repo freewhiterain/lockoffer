@@ -55,7 +55,7 @@ async def test_dashscope_file_asr_uploads_audio_and_returns_diarized_segments() 
         if request.url.host == "oss-cn-beijing.aliyuncs.com":
             body = await request.aread()
             assert b"lockoffer-" in body
-            assert b"name=\"key\"" in body
+            assert b'name="key"' in body
             assert b"ID3mock audio" in body
             return httpx.Response(200)
         if request.url.path == "/api/v1/services/audio/asr/transcription":
@@ -84,10 +84,10 @@ async def test_dashscope_file_asr_uploads_audio_and_returns_diarized_segments() 
                         "results": [
                             {
                                 "subtask_status": "SUCCEEDED",
-                                    "transcription_url": (
-                                        "https://dashscope-result.oss-cn-beijing.aliyuncs.com/"
-                                        "transcript.json"
-                                    ),
+                                "transcription_url": (
+                                    "https://dashscope-result.oss-cn-beijing.aliyuncs.com/"
+                                    "transcript.json"
+                                ),
                             }
                         ],
                     }

@@ -437,9 +437,7 @@ class DashScopeFileSpeechProvider:
                     continue
                 speaker_id = sentence.get("speaker_id")
                 speaker = (
-                    f"speaker_{speaker_id}"
-                    if speaker_id is not None
-                    else f"channel_{channel_id}"
+                    f"speaker_{speaker_id}" if speaker_id is not None else f"channel_{channel_id}"
                 )
                 segments.append(
                     TranscriptSegment(

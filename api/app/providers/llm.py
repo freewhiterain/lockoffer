@@ -256,9 +256,7 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
     ) -> str:
         if not structured:
             return await self.complete(messages, model=model, temperature=temperature)
-        payload = self._payload(
-            messages, model=model, temperature=temperature, structured=True
-        )
+        payload = self._payload(messages, model=model, temperature=temperature, structured=True)
         async with self._client() as client:
             response = await client.post(
                 f"{self._base_url}/chat/completions",
@@ -285,9 +283,7 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
         model: str | None = None,
         temperature: float = 0.2,
     ) -> AsyncIterator[str]:
-        payload = self._payload(
-            messages, model=model, temperature=temperature, stream=True
-        )
+        payload = self._payload(messages, model=model, temperature=temperature, stream=True)
         async with self._client() as client:
             async with client.stream(
                 "POST",
@@ -395,11 +391,7 @@ def resolve_user_llm(
     selected_id = profile_id or config.get("active_profile_id", "default")
     if selected_id != "default":
         profile = next(
-            (
-                item
-                for item in profiles
-                if isinstance(item, dict) and item.get("id") == selected_id
-            ),
+            (item for item in profiles if isinstance(item, dict) and item.get("id") == selected_id),
             None,
         )
         if profile is not None:

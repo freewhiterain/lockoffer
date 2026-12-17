@@ -45,9 +45,7 @@ async def test_factory_selects_mock_provider_from_settings() -> None:
 
 @pytest.mark.asyncio
 async def test_mock_structured_output_retries_validation_once() -> None:
-    provider = MockLLMProvider(
-        responses=["not json", '{"answer":"ready","score":7}']
-    )
+    provider = MockLLMProvider(responses=["not json", '{"answer":"ready","score":7}'])
 
     result = await provider.complete_structured(
         [{"role": "user", "content": "produce an answer"}], response_model=Answer
@@ -151,10 +149,7 @@ async def test_openai_compatible_streams_delta_content() -> None:
             default_model="fast-model",
             http_client=client,
         )
-        chunks = [
-            chunk
-            async for chunk in provider.stream([{"role": "user", "content": "hello"}])
-        ]
+        chunks = [chunk async for chunk in provider.stream([{"role": "user", "content": "hello"}])]
 
     assert chunks == ["hello ", "world"]
 
@@ -309,4 +304,3 @@ def test_storage_factory_selects_local_provider(tmp_path: Path) -> None:
     settings = Settings(storage_provider="local", local_storage_dir=tmp_path, _env_file=None)
 
     assert isinstance(create_storage_provider(settings), LocalStorageProvider)
-

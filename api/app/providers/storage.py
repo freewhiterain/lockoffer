@@ -68,9 +68,7 @@ class S3StorageProvider:
         if not bucket:
             raise ValueError("S3_BUCKET is required when STORAGE_PROVIDER=s3")
         self._bucket = bucket
-        self._client = client or boto3.client(
-            "s3", region_name=region, endpoint_url=endpoint_url
-        )
+        self._client = client or boto3.client("s3", region_name=region, endpoint_url=endpoint_url)
 
     async def put(
         self, key: str, content: bytes, content_type: str = "application/octet-stream"
@@ -85,9 +83,7 @@ class S3StorageProvider:
         return key
 
     async def get(self, key: str) -> bytes:
-        response = await asyncio.to_thread(
-            self._client.get_object, Bucket=self._bucket, Key=key
-        )
+        response = await asyncio.to_thread(self._client.get_object, Bucket=self._bucket, Key=key)
         body = response["Body"]
         try:
             return await asyncio.to_thread(body.read)

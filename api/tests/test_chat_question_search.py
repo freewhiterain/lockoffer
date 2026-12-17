@@ -114,6 +114,29 @@ async def test_contribution_commands_use_cited_numbers_and_preserve_private_feed
     assert not llm.requests
 
 
+async def test_old_chat_cannot_share_a_changed_source_or_changed_private_vote(
+    client, conversation, db_session
+):
+    headers, url, *_ = conversation
+
+    async def send(command):
+        return await client.post(url, headers=headers, json={"content": command})
+
+    events(await send("/联网找题 芯片验证"))
+    events(await send("/有用 1"))
+    item = await db_session.scalar(select(QuestionCandidate))
+    item.feedback = "incorrect"
+    await db_session.commit()
+    assert (await send("/贡献 1")).status_code == 409
+    assert item.shared_at is None
+    events(await send("/有误 1"))
+    events(await send("/贡献 1"))
+    events(await send("/撤回贡献 1"))
+    item.source_url = "https://different.example.org/question"
+    await db_session.commit()
+    assert (await send("/贡献 1")).status_code == 409 and item.shared_at is None
+
+
 async def test_direct_replies_keep_their_order_on_a_coarse_clock(client, conversation, monkeypatch):
     headers, url, *_ = conversation
 

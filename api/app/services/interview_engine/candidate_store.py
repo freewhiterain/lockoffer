@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -7,7 +8,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.responses import APIError
-from app.models import QuestionCandidate, User
+from app.models import QuestionCandidate, QuestionReview, User
 from app.providers.question_search import WebQuestion
 from app.schemas.question_search import Feedback
 
@@ -112,8 +113,20 @@ async def set_feedback(
     )
 
 
+@dataclass(frozen=True)
+class DisplayedVote:
+    question: str
+    url: str
+    feedback: str | None
+
+
 async def set_contribution(
-    db: AsyncSession, *, user_id: UUID, candidate_id: UUID, enabled: bool
+    db: AsyncSession,
+    *,
+    user_id: UUID,
+    candidate_id: UUID,
+    enabled: bool,
+    displayed: DisplayedVote | None = None,
 ) -> QuestionCandidate:
     """The latest explicit opt-in for this text replaces any vote under another role."""
     # Serialize changes across roles for one account. Never accept client-supplied text.
@@ -131,7 +144,25 @@ async def set_contribution(
         raise APIError(404, 40401, "候选题不存在")
     if enabled and row.feedback is None:
         raise APIError(409, 40901, "请先评价这道联网候选题")
-    if enabled and row.shared_at is None:
+    if enabled:
+        if displayed and displayed != DisplayedVote(
+            row.question_text, row.source_url, row.feedback
+        ):
+            raise APIError(409, 40901, "题目、来源或评价已变化，请重新查题并确认评价")
+        reviewed = await db.scalar(
+            select(QuestionReview.id)
+            .where(
+                or_(
+                    QuestionReview.fingerprint == row.fingerprint,
+                    QuestionReview.published_fingerprint == row.fingerprint,
+                )
+            )
+            .limit(1)
+        )
+        if reviewed:
+            raise APIError(409, 40901, "这道题已完成审核，无需再贡献，个人评价仍然保留")
+    if not enabled or row.shared_at is None:
+        # Revocation covers the same text even if another role superseded this vote.
         await db.execute(
             update(candidate)
             .where(
@@ -141,9 +172,10 @@ async def set_contribution(
             )
             .values(shared_at=None)
         )
-        row.shared_at = await db.scalar(select(func.clock_timestamp()))
-    elif not enabled:
-        row.shared_at = None
+        if enabled:
+            row.shared_at = await db.scalar(select(func.clock_timestamp()))
+        else:
+            row.shared_at = None
     await db.flush()
     return row
 

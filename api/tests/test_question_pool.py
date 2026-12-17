@@ -134,6 +134,12 @@ async def test_review_requires_current_support_and_explicit_report_check(db_sess
     assert item.source_refs == ["qa.example.org"]
     assert row.role_key == "缓存中间件"
     assert not await pending_questions(db)
+    from app.core.responses import APIError
+
+    await set_contribution(db, **last, enabled=False)
+    with pytest.raises(APIError) as ex:
+        await set_contribution(db, **last, enabled=True)
+    assert ex.value.status_code == 409
     attempt = {**APPROVAL, "reference_outline": "未经审核的覆盖", "is_active": False}
     assert (
         await upsert_question_bank_items(db, [attempt], embedding_provider=MockEmbeddingProvider())

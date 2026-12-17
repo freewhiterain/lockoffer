@@ -157,6 +157,9 @@ async def test_one_vote_across_roles_and_demo_cannot_contribute(db_session):
     await db.refresh(rows[0])
     assert rows[0].shared_at is None and rows[1].shared_at is not None
     assert rows[0].feedback == "useful"
+    await set_contribution(db, user_id=user.id, candidate_id=rows[0].id, enabled=False)
+    await db.refresh(rows[1])
+    assert rows[1].shared_at is None and rows[1].feedback == "useful"
     user.email = "demo@lockoffer.ai"
     await db.flush()
     with pytest.raises(APIError) as ex:

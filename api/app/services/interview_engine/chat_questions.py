@@ -15,6 +15,7 @@ from app.providers.question_search import role_keyword
 from app.schemas.chat import ChatMessageCreateBody
 from app.schemas.question_search import DiscoveryResult, QuestionDiscovery
 from app.services.interview_engine.candidate_store import (
+    DisplayedVote,
     draw_useful,
     set_contribution,
     set_feedback,
@@ -75,8 +76,8 @@ async def _rate(
 ) -> QuestionReply:
     # A follow-up rating must reuse the same numbers. A new result (even an empty
     # one) or an ordinary answer ends that context. Pre-migration replies are NULL.
-    citations = await db.scalar(
-        select(ChatMessage.citations_json)
+    result = await db.execute(
+        select(ChatMessage.citations_json, ChatMessage.created_at)
         .where(
             ChatMessage.thread_id == thread.id,
             ChatMessage.role == "assistant",
@@ -85,6 +86,7 @@ async def _rate(
         .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
         .limit(1)
     )
+    citations, displayed_at = result.first() or ([], None)
     match = next(
         (c for c in citations or [] if c.get("is_question") and c.get("index") == index), None
     )
@@ -93,17 +95,34 @@ async def _rate(
     if match.get("source_type") != "web":
         raise APIError(400, 40001, "该题来自本地，仅联网候选题可标记反馈")
     if action in _SHARING:
+        displayed = None
+        if _SHARING[action]:
+            # Only a rating in this numbered list can change the vote seen in this chat.
+            command = await db.scalar(
+                select(ChatMessage.content)
+                .where(
+                    ChatMessage.thread_id == thread.id,
+                    ChatMessage.role == "user",
+                    ChatMessage.created_at > displayed_at,
+                    ChatMessage.content.regexp_match(rf"^/({'|'.join(_RATINGS)})[ \t]+{index}$"),
+                )
+                .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+                .limit(1)
+            )
+            rating = _RATINGS[command.split()[0][1:]] if command else match.get("feedback")
+            displayed = DisplayedVote(match["quote"], match["url"], rating)
         row = await set_contribution(
             db,
             user_id=thread.user_id,
             candidate_id=UUID(match["source_id"]),
             enabled=_SHARING[action],
+            displayed=displayed,
         )
         shared = row.shared_at is not None
         text = (
-            f"第 {index} 题已加入汇总审核，可发 /撤回贡献 {index}。"
+            f"已贡献第 {index} 题，满 3 个账号后进入审核。可发 /撤回贡献 {index}。"
             if shared
-            else f"已撤回第 {index} 题的贡献，保留个人评价。"
+            else "已撤回同题在所有岗位的贡献，保留个人评价和已完成的审核结果。"
         )
         return QuestionReply(
             "feedback", text, {"contribution": {"source_id": str(row.id), "shared": shared}}

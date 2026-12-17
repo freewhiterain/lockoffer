@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
+from app.services.memory_engine.source import RELIABILITY_WEIGHTS
 from app.services.memory_engine.taxonomy import TAXONOMY
 
 _INITIAL_MU = 0.0
@@ -47,6 +48,15 @@ class InferenceObservation:
             raise ValueError("score_normalized must be None or a finite value in [0, 1]")
         if self.difficulty_level not in _DIFFICULTY_OFFSETS:
             raise ValueError("difficulty_level must be 1, 2, or 3")
+
+    @property
+    def is_assessed_answer(self) -> bool:
+        return (
+            self.source_type in {"real_interview", "mock_interview"}
+            and self.observation_type == "answer_eval"
+            and self.score_normalized is not None
+            and self.reliability * self.weight_fraction > 0
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +155,9 @@ def infer_all(
         shared_topics[topic.shared_factor] += (topic.topic_key,)
 
     for observation in ordered:
+        # External material cannot become ability evidence through a stale source weight.
+        if observation.observed_at > as_of or not RELIABILITY_WEIGHTS.get(observation.source_type):
+            continue
         score = observation.score_normalized
         effective_weight = observation.reliability * observation.weight_fraction
         if score is None or effective_weight <= 0.0:
@@ -158,9 +171,8 @@ def infer_all(
             difficulty_level=observation.difficulty_level,
             effective_weight=effective_weight,
         )
-        state.last_assessed_at = observation.observed_at
-
-        if observation.source_type in {"real_interview", "mock_interview"}:
+        if observation.is_assessed_answer:
+            state.last_assessed_at = observation.observed_at
             if score >= 0.65:
                 state.stability_days = min(720.0, state.stability_days * 1.45)
             else:

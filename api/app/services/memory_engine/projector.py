@@ -278,7 +278,7 @@ async def project_memory(
             "direct_question_count_180d": projection.gate.direct_weight,
             "spans_multiple_days": projection.gate.distinct_days >= 2,
             "last_assessed_at": projection.state.last_assessed_at,
-            "next_review_at": None,
+            "next_review_at": projection.gate.next_review_at,
         }
         row = states_by_topic.get(topic_key)
         if row is None:

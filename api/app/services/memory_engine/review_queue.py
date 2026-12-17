@@ -16,6 +16,8 @@ _PRIORITIES = {
     "gap": (60, "多日作答显示有待补强"),
     "at_risk": (40, "掌握程度仍不稳定，建议跨天复测"),
     "unassessed": (20, "直接作答证据不足，补测后再判断"),
+    "proficient": (10, "已掌握，间隔复习以巩固记忆"),
+    "mastered": (5, "已熟练，定期复测保持手感"),
 }
 
 
@@ -85,6 +87,7 @@ def _review_item(
         "topic_key": state.topic_key,
         "topic_label": state.topic_label,
         "status": state.status,
+        "mastery_score": state.mastery_score,
         "priority": priority,
         "reasons": reasons,
         "direct_evidence_weight_180d": state.direct_question_count_180d,
@@ -120,6 +123,10 @@ async def build_review_queue(
         _review_item(state, matches.get(state.topic_key), now)
         for state in states
         if state.topic_key in TAXONOMY
+        and (
+            state.status not in {"proficient", "mastered"}
+            or (state.spans_multiple_days and state.next_review_at is not None)
+        )
     ]
     items.sort(key=lambda i: (not i["due"], -i["priority"], i["review_at"], i["topic_key"]))
     return {

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import User
 from app.providers.question_search import WebQuestion
 from app.services.interview_engine.candidate_store import (
+    draw_useful,
     last_fetch,
     list_candidates,
     save_candidates,
@@ -102,6 +103,21 @@ async def test_storage_rejects_unknown_feedback(db_session: AsyncSession) -> Non
     [row] = await list_candidates(db, **scope, now=NOW)
     with pytest.raises(IntegrityError):
         await set_feedback(db, user_id=row.user_id, candidate_id=row.id, feedback="verified")
+
+
+async def test_draw_rotates_unique_prompts_across_roles_but_keeps_role_specific_lists(db_session):
+    db = db_session
+    user = await _owner(db)
+    for role, qs in [(ROLE, [_question(1)]), ("硬件", [_question(1), _question(2)])]:
+        scope = dict(user_id=user.id, role_key=role)
+        await save_candidates(db, **scope, candidates=qs, now=NOW)
+        for row in await list_candidates(db, **scope, now=NOW):
+            await set_feedback(db, user_id=user.id, candidate_id=row.id, feedback="useful")
+    first, count = await draw_useful(db, user_id=user.id, role_key=ROLE)
+    assert first.fingerprint == _question(1).fingerprint and count == 1
+    for index in [2, 1, 2]:
+        row, count = await draw_useful(db, user_id=user.id, role_key=None)
+        assert count == 2 and row.fingerprint == _question(index).fingerprint
 
 
 async def test_consent_is_explicit_scoped_and_revoked_on_changed_feedback(db_session):

@@ -244,12 +244,24 @@ async def draw_useful(
     scope = [item.user_id == user_id, item.feedback == "useful"]
     if role_key is not None:
         scope.append(item.role_key == role_key)
+    # A person may save the same excerpt for several roles. Rank each distinct
+    # prompt by the latest draw in scope and lock only its stable representative.
+    ranked = (
+        select(
+            item.id,
+            func.row_number().over(partition_by=item.fingerprint, order_by=item.id).label("rank"),
+            func.max(item.last_drawn_at).over(partition_by=item.fingerprint).label("last_seen"),
+        )
+        .where(*scope)
+        .subquery()
+    )
     selected = (
         select(item.id)
-        .where(*scope)
-        .order_by(item.last_drawn_at.asc().nulls_first(), func.random())
+        .join(ranked, ranked.c.id == item.id)
+        .where(*scope, ranked.c.rank == 1)
+        .order_by(ranked.c.last_seen.asc().nulls_first(), func.random())
         .limit(1)
-        .with_for_update(skip_locked=True)
+        .with_for_update(of=item, skip_locked=True)
         .scalar_subquery()
     )
     # Short-lived row lock until the caller also persists the chat reply.
@@ -260,5 +272,5 @@ async def draw_useful(
         .returning(item)
         .execution_options(populate_existing=True)
     )
-    count = await db.scalar(select(func.count(item.id)).where(*scope))
+    count = await db.scalar(select(func.count(item.fingerprint.distinct())).where(*scope))
     return row, count or 0

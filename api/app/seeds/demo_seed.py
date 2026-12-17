@@ -270,8 +270,7 @@ def _resume_content(*, customized: bool) -> dict[str, object]:
                     {
                         "id": "b_exp_1",
                         "text": (
-                            "负责交易服务的接口设计、容量评估和线上稳定性治理，"
-                            "保障大促零资损。"
+                            "负责交易服务的接口设计、容量评估和线上稳定性治理，保障大促零资损。"
                         ),
                     },
                     {
@@ -293,15 +292,13 @@ def _resume_content(*, customized: bool) -> dict[str, object]:
                     {
                         "id": "b_proj_1",
                         "text": (
-                            "基于 Kafka 事件驱动拆分履约流程，"
-                            "设计业务幂等键与死信重试审计机制。"
+                            "基于 Kafka 事件驱动拆分履约流程，设计业务幂等键与死信重试审计机制。"
                         ),
                     },
                     {
                         "id": "b_proj_2",
                         "text": (
-                            "通过 Redis 缓存防击穿与 MySQL 覆盖索引优化，"
-                            "支撑大促流量平稳增长。"
+                            "通过 Redis 缓存防击穿与 MySQL 覆盖索引优化，支撑大促流量平稳增长。"
                         ),
                     },
                 ],
@@ -335,8 +332,7 @@ def _resume_content(*, customized: bool) -> dict[str, object]:
                 "id": "sk_2",
                 "category": "数据库与中间件",
                 "items": (
-                    "MySQL（索引与 MVCC）、PostgreSQL（pgvector）、"
-                    "Redis（持久化与分布式锁）、Kafka"
+                    "MySQL（索引与 MVCC）、PostgreSQL（pgvector）、Redis（持久化与分布式锁）、Kafka"
                 ),
             },
             {
@@ -668,7 +664,9 @@ async def seed_demo(
                     "interview_type": spec["interview_type"],
                     "days_until_interview": spec["days_until_interview"],
                     "blueprint_json": {
-                        "question_count": 2, "mode": "balanced", "demo_transcript": True,
+                        "question_count": 2,
+                        "mode": "balanced",
+                        "demo_transcript": True,
                     },
                     "audio_file_url": None,
                     "status": "completed",
@@ -780,7 +778,9 @@ async def seed_demo(
                     "source_key": f"demo-seed:{topic_key}",
                     "user_id": user.id,
                     "source_type": "resume_claim" if is_unassessed else "mock_interview",
-                    "ref_id": resume_primary_id if is_unassessed else session_ids[
+                    "ref_id": resume_primary_id
+                    if is_unassessed
+                    else session_ids[
                         "session-byte-mock" if index % 2 == 0 else "session-meituan-mock"
                     ],
                     "version": 1,

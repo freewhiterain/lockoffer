@@ -290,9 +290,7 @@ async def test_retry_question_and_sprint_pack_generation(
     db_session: AsyncSession,
 ) -> None:
     headers = await _register_interview_user(client, "interview-sprint@example.com")
-    user = await db_session.scalar(
-        select(User).where(User.email == "interview-sprint@example.com")
-    )
+    user = await db_session.scalar(select(User).where(User.email == "interview-sprint@example.com"))
     assert user is not None
     job = JobDescription(
         user_id=user.id,
@@ -427,9 +425,7 @@ async def test_retry_question_and_sprint_pack_generation(
     )
     assert job_record is not None
 
-    generated = await client.post(
-        f"/api/v1/sprint/{application.id}/generate", headers=headers
-    )
+    generated = await client.post(f"/api/v1/sprint/{application.id}/generate", headers=headers)
     assert generated.status_code == 200
     content = generated.json()["data"]["content"]
     assert any(card["topic_key"] == "redis.persistence" for card in content["rescue_cards"])
@@ -439,9 +435,7 @@ async def test_retry_question_and_sprint_pack_generation(
     fetched = await client.get(f"/api/v1/sprint/{application.id}", headers=headers)
     assert fetched.status_code == 200
     assert fetched.json()["data"]["content"] == content
-    regenerated = await client.post(
-        f"/api/v1/sprint/{application.id}/generate", headers=headers
-    )
+    regenerated = await client.post(f"/api/v1/sprint/{application.id}/generate", headers=headers)
     assert regenerated.status_code == 200
     refreshed = regenerated.json()["data"]
     assert refreshed["id"] == generated.json()["data"]["id"]

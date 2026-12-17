@@ -444,8 +444,12 @@ async def ping_ai_provider(
 ) -> dict[str, Any]:
     settings = get_settings()
     body = body or AiPingBody()
-    if body.profile_id and body.profile_id != "default" and not any(
-        profile.get("id") == body.profile_id for profile in _llm_config(user)["profiles"]
+    if (
+        body.profile_id
+        and body.profile_id != "default"
+        and not any(
+            profile.get("id") == body.profile_id for profile in _llm_config(user)["profiles"]
+        )
     ):
         raise APIError(404, 40401, "模型配置不存在")
     resolved = resolve_user_llm(user, settings, profile_id=body.profile_id)

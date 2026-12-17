@@ -92,21 +92,33 @@ async def test_demo_seed_is_complete_and_idempotent(tmp_path: Path) -> None:
             assert notebook["total"] == 0
             assert await count(JobDescription, JobDescription.user_id == user.id) == 3
             assert await count(Application, Application.user_id == user.id) == 3
-            assert await count(
-                InterviewSession,
-                InterviewSession.user_id == user.id,
-                InterviewSession.status == "completed",
-            ) == 2
-            assert await count(InterviewTurn, InterviewTurn.session_id.in_(
-                select(InterviewSession.id).where(InterviewSession.user_id == user.id)
-            )) == 3
-            assert await count(
-                InterviewTurn,
-                InterviewTurn.retry_question_text.is_not(None),
-                InterviewTurn.session_id.in_(
-                    select(InterviewSession.id).where(InterviewSession.user_id == user.id)
-                ),
-            ) == 1
+            assert (
+                await count(
+                    InterviewSession,
+                    InterviewSession.user_id == user.id,
+                    InterviewSession.status == "completed",
+                )
+                == 2
+            )
+            assert (
+                await count(
+                    InterviewTurn,
+                    InterviewTurn.session_id.in_(
+                        select(InterviewSession.id).where(InterviewSession.user_id == user.id)
+                    ),
+                )
+                == 3
+            )
+            assert (
+                await count(
+                    InterviewTurn,
+                    InterviewTurn.retry_question_text.is_not(None),
+                    InterviewTurn.session_id.in_(
+                        select(InterviewSession.id).where(InterviewSession.user_id == user.id)
+                    ),
+                )
+                == 1
+            )
 
             schedule = await session.scalar(
                 select(InterviewSchedule).where(InterviewSchedule.user_id == user.id)
@@ -162,4 +174,3 @@ async def test_demo_seed_is_complete_and_idempotent(tmp_path: Path) -> None:
                 assert await storage.get(document.file_url)
     finally:
         await engine.dispose()
-

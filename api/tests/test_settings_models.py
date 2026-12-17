@@ -67,9 +67,7 @@ async def test_create_profile_masks_key_and_auth_me_does_not_leak_it(
 @pytest.mark.asyncio
 async def test_patch_profile_preserves_key_when_omitted(client: AsyncClient) -> None:
     headers, _ = await _register(client)
-    created = await client.post(
-        "/api/v1/settings/models", headers=headers, json=_profile_payload()
-    )
+    created = await client.post("/api/v1/settings/models", headers=headers, json=_profile_payload())
     profile_id = created.json()["data"]["profiles"][0]["id"]
 
     response = await client.patch(
@@ -88,9 +86,7 @@ async def test_patch_profile_preserves_key_when_omitted(client: AsyncClient) -> 
 @pytest.mark.asyncio
 async def test_switch_active_profile_updates_ai_status(client: AsyncClient) -> None:
     headers, _ = await _register(client)
-    created = await client.post(
-        "/api/v1/settings/models", headers=headers, json=_profile_payload()
-    )
+    created = await client.post("/api/v1/settings/models", headers=headers, json=_profile_payload())
     profile_id = created.json()["data"]["profiles"][0]["id"]
     switched = await client.post(
         "/api/v1/settings/models/active",
@@ -195,9 +191,7 @@ async def test_ai_ping_draft_and_saved_profile(
     assert draft.json()["data"]["ok"] is True
     assert seen[-1] == ("https://relay.example/v1", "draft-key")
 
-    created = await client.post(
-        "/api/v1/settings/models", headers=headers, json=_profile_payload()
-    )
+    created = await client.post("/api/v1/settings/models", headers=headers, json=_profile_payload())
     profile_id = created.json()["data"]["profiles"][0]["id"]
     saved = await client.post(
         "/api/v1/settings/ai-ping",
@@ -206,4 +200,3 @@ async def test_ai_ping_draft_and_saved_profile(
     )
     assert saved.status_code == 200
     assert saved.json()["data"]["ok"] is True
-

@@ -238,9 +238,7 @@ async def test_offers_crud_ranking_compare_and_pref_isolation(client: AsyncClien
     assert advice["recommended_company"]
     assert len(advice["negotiation_tips"]) >= 1
 
-    deleted = await client.delete(
-        f"/api/v1/offers/{offer_b.json()['data']['id']}", headers=headers
-    )
+    deleted = await client.delete(f"/api/v1/offers/{offer_b.json()['data']['id']}", headers=headers)
     assert deleted.status_code == 200
 
 

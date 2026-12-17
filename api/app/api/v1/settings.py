@@ -175,7 +175,9 @@ def _llm_config(user) -> dict[str, Any]:
     profiles = config.get("profiles")
     return {
         "active_profile_id": config.get("active_profile_id", "default"),
-        "profiles": profiles if isinstance(profiles, list) else [],
+        # Copy both levels before editing. Mutating the ORM's original JSON in place
+        # hides the change from SQLAlchemy and can leak a rejected partial patch.
+        "profiles": [dict(item) for item in profiles] if isinstance(profiles, list) else [],
     }
 
 

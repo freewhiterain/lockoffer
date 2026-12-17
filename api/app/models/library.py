@@ -79,6 +79,7 @@ class ChatMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ForeignKey("chat_threads.id", ondelete="CASCADE"), nullable=False
     )
     role: Mapped[str] = mapped_column(String(20), nullable=False)
+    reply_kind: Mapped[str | None] = mapped_column(String(24))
     content: Mapped[str] = mapped_column(Text, nullable=False)
     referenced_doc_ids: Mapped[list[str]] = mapped_column(
         JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")

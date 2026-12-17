@@ -30,8 +30,7 @@ from app.models import (
 from app.providers.embedding import EmbeddingProvider, create_embedding_provider
 from app.providers.llm import LLMProvider, resolve_user_llm
 from app.schemas.chat import ChatMessageCreateBody, ChatThreadCreateBody
-from app.schemas.question_search import DiscoveryResult
-from app.services.interview_engine.discovery import discover_questions
+from app.services.interview_engine.chat_questions import question_reply
 from app.services.rag.chunker import DEFAULT_CHUNK_CHARS
 from app.services.rag.retriever import hybrid_search_chunks
 
@@ -437,27 +436,6 @@ async def get_chat_messages(
     )
 
 
-def _question_reply(result: DiscoveryResult) -> tuple[str, list[dict[str, Any]]]:
-    """Render direct quotations. No LLM rewriting or fabricated references."""
-    if not result.items:
-        return f"没有找到适合「{result.role_title}」的练习题。{result.note}", []
-
-    lines = [f"「{result.role_title}」练习题"]
-    citations = []
-    for index, item in enumerate(result.items, 1):
-        lines.append(f"{index}. {item.question_text} [{index}]")
-        citation = item.model_dump(mode="json", exclude_none=True, exclude={"question_text"})
-        citation.update(index=index, quote=item.question_text, is_question=True)
-        if item.document_id:
-            citation.update(chunk_id=citation["source_id"], source_available=True)
-            citation["source_id"] = str(item.document_id)
-        citations.append(citation)
-    lines.append(result.note)
-    if result.web_status != "searched" and any(i.source_type == "web" for i in result.items):
-        lines.append("联网候选题来自搜索摘要，未经核实。")
-    return "\n\n".join(lines), citations
-
-
 @router.post("/threads/{thread_id}/messages")
 async def send_chat_message(
     thread_id: UUID,
@@ -475,11 +453,7 @@ async def send_chat_message(
         if accessible_ids != set(referenced_ids):
             raise APIError(404, 40401, "引用资料不存在或尚未索引")
 
-    result = (
-        await discover_questions(db, user_id=user.id, body=body.question_search)
-        if body.question_search
-        else None
-    )
+    reply = await question_reply(db, thread=thread, body=body)
     # Direct replies can share a system clock tick with the request. Keep history
     # ordered by time instead of falling through to a random UUID tie-break.
     now = max(datetime.now(UTC), thread.updated_at + timedelta(microseconds=1))
@@ -495,23 +469,23 @@ async def send_chat_message(
         thread.title = body.content[:72]
     thread.updated_at = now
     db.add(user_message)
-    if result is not None:
-        content, citations = _question_reply(result)
+    if reply is not None:
         thread.updated_at = now + timedelta(microseconds=1)
         assistant = ChatMessage(
             thread_id=thread.id,
             role="assistant",
-            content=content,
+            content=reply.content,
+            reply_kind=reply.kind,
             referenced_doc_ids=[],
-            citations_json=citations,
+            citations_json=reply.citations,
             created_at=thread.updated_at,
         )
         db.add(assistant)
         await db.commit()
         events = [
-            _sse("delta", {"content": content}),
-            *(_sse("citation", citation) for citation in citations),
-            _sse("done", {"message_id": str(assistant.id), "web_status": result.web_status}),
+            _sse("delta", {"content": reply.content}),
+            *(_sse("citation", citation) for citation in reply.citations),
+            _sse("done", {"message_id": str(assistant.id), **reply.metadata}),
         ]
         return StreamingResponse(
             iter(events),

@@ -3,10 +3,12 @@ from datetime import datetime
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 
 from app.api.v1.chat import get_chat_llm
 from app.core.config import get_settings
 from app.main import app
+from app.models import QuestionCandidate
 from app.providers.llm import MockLLMProvider
 from app.providers.question_search import QuestionSearch, SearchUnavailable, WebQuestion
 
@@ -115,6 +117,84 @@ async def test_unavailable_search_cannot_invent_a_citation(client, conversation)
     assert "暂时不可用" in out[0][1]["content"]
     assert [k for k, _ in out] == ["delta", "done"]
     assert not llm.requests
+
+
+async def test_feedback_follows_original_numbers_across_consecutive_ratings(
+    client, conversation, db_session, monkeypatch
+):
+    headers, url, _, llm = conversation
+
+    async def search(self, keyword):
+        return [
+            WebQuestion(q, "芯片验证面试", "https://example.org/qa")
+            for q in (
+                "如何设计时序测试用例？",
+                "如何评估功能覆盖率？",
+            )
+        ]
+
+    monkeypatch.setattr(QuestionSearch, "search", search)
+    found = events(await client.post(url, headers=headers, json={"content": "/联网找题 芯片验证"}))
+    first, second = [data["source_id"] for name, data in found if name == "citation"]
+    for command, target, value in [
+        ("/有用 2", second, "useful"),
+        ("/有用 2", second, "useful"),
+        ("/不相关 1", first, "irrelevant"),
+        ("/有误 2", second, "incorrect"),
+        ("/撤销反馈 1", first, None),
+    ]:
+        reply = events(await client.post(url, headers=headers, json={"content": command}))
+        assert reply[-1][1]["feedback"] == {"source_id": target, "value": value}
+        row = await db_session.scalar(
+            select(QuestionCandidate).where(QuestionCandidate.id == target)
+        )
+        assert row.feedback == value
+    assert not llm.requests
+    history = (await client.get(url, headers=headers)).json()["data"]["items"]
+    assert history[1]["citations_json"][0]["source_id"] == first
+    assert history[1]["citations_json"][1]["source_id"] == second
+
+
+async def test_bad_index_new_thread_and_empty_result_never_rate_an_old_question(
+    client, conversation, db_session
+):
+    headers, url, calls, llm = conversation
+    events(await client.post(url, headers=headers, json={"content": "/联网找题 芯片验证"}))
+    new = await client.post("/api/v1/chat/threads", headers=headers, json={})
+    other_url = "/api/v1/chat/threads/" + new.json()["data"]["thread"]["id"] + "/messages"
+    for path, command in [(url, "/有用 2"), (other_url, "/有误 1")]:
+        response = await client.post(path, headers=headers, json={"content": command})
+        assert response.status_code == 400
+    events(await client.post(url, headers=headers, json={"content": "/找题 游戏策划"}))
+    for command in ("/有误 1", "/有用 0", "/有用 11", "/撤销反馈", "/不相关 一"):
+        r = await client.post(url, headers=headers, json={"content": command})
+        assert r.status_code == 400
+    assert (await db_session.scalar(select(QuestionCandidate))).feedback is None
+    assert calls == ["芯片验证"] and not llm.requests
+
+
+async def test_numbers_in_mixed_results_cannot_rate_a_local_question(
+    client, conversation, db_session
+):
+    from app.providers.embedding import MockEmbeddingProvider
+    from app.services.interview_engine.question_bank import upsert_question_bank_items
+
+    headers, url, *_ = conversation
+    await upsert_question_bank_items(
+        db_session,
+        [
+            {"question_text": "芯片验证中，如何规划测试数据的持久化？", "topic_key": "mysql.index"},
+        ],
+        embedding_provider=MockEmbeddingProvider(),
+    )
+    response = events(
+        await client.post(url, headers=headers, json={"content": "/联网找题 芯片验证"})
+    )
+    assert [v["source_type"] for k, v in response if k == "citation"] == ["question_bank", "web"]
+    invalid = await client.post(url, headers=headers, json={"content": "/有用 1"})
+    assert invalid.status_code == 400
+    valid = events(await client.post(url, headers=headers, json={"content": "/有用 2"}))
+    assert valid[-1][1]["feedback"]["source_id"] == response[2][1]["source_id"]
 
 
 async def test_chat_requires_an_explicit_valid_public_label(client, conversation):

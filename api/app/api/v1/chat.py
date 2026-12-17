@@ -313,6 +313,17 @@ def _prompt_messages(
     return messages
 
 
+def _thread_summary(thread: ChatThread) -> dict:
+    return {
+        "id": str(thread.id),
+        "title": thread.title,
+        "context_application_id": (
+            str(thread.context_application_id) if thread.context_application_id else None
+        ),
+        "updated_at": thread.updated_at,
+    }
+
+
 @router.get("/threads")
 async def list_chat_threads(
     request: Request,
@@ -330,17 +341,7 @@ async def list_chat_threads(
         ).all()
     )
     return success_response(
-        [
-            {
-                "id": str(thread.id),
-                "title": thread.title,
-                "context_application_id": (
-                    str(thread.context_application_id) if thread.context_application_id else None
-                ),
-                "updated_at": thread.updated_at,
-            }
-            for thread in threads
-        ],
+        [_thread_summary(thread) for thread in threads],
         request_id=request.state.request_id,
     )
 
@@ -366,24 +367,15 @@ async def create_chat_thread(
         title=(body.title or "").strip()[:255] or "新对话",
         context_application_id=body.context_application_id,
     )
-    db.add(thread)
-    await db.commit()
-    await db.refresh(thread)
     issues = await _open_memory_issues(db, user.id)
-    return success_response(
-        {
-            "thread": {
-                "id": str(thread.id),
-                "title": thread.title,
-                "context_application_id": (
-                    str(thread.context_application_id) if thread.context_application_id else None
-                ),
-                "updated_at": thread.updated_at,
-            },
-            "suggestions": _suggestions(user, issues),
-        },
+    db.add(thread)
+    await db.flush()
+    response = success_response(
+        {"thread": _thread_summary(thread), "suggestions": _suggestions(user, issues)},
         request_id=request.state.request_id,
     )
+    await db.commit()
+    return response
 
 
 @router.get("/threads/{thread_id}/messages")

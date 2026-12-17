@@ -6,7 +6,9 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from app.api.v1 import chat
 from app.api.v1.chat import get_chat_embedding, get_chat_llm
+from app.core.responses import APIError
 from app.main import app
 from app.models import ChatMessage
 from app.providers.llm import MockLLMProvider, OpenAICompatibleProvider
@@ -32,6 +34,29 @@ async def _history(client, thread):
     response = await client.get(thread)
     assert response.status_code == 200
     return [(m["role"], m["content"]) for m in response.json()["data"]["items"]]
+
+
+async def test_thread_suggestions_failure_does_not_create_a_duplicate_on_retry(
+    client, api_user, db_session, monkeypatch
+):
+    async def unavailable(db, user_id):
+        raise APIError(503, 50301, "无法获取建议")
+
+    url = "/api/v1/chat/threads"
+    body = {"title": "模拟面试"}
+    with monkeypatch.context() as patch:
+        patch.setattr(chat, "_open_memory_issues", unavailable)
+        failed = await client.post(url, json=body)
+    assert failed.status_code == 503
+    # The test client reuses its session. Discard any uncommitted work like a real request.
+    await db_session.rollback()
+    assert (await client.get(url)).json()["data"] == []
+
+    retry = await client.post(url, json=body)
+    assert retry.status_code == 201
+    result = retry.json()["data"]
+    assert result["suggestions"]
+    assert (await client.get(url)).json()["data"] == [result["thread"]]
 
 
 @pytest.mark.parametrize("failure", ["timeout", "empty", "wrong-size", "non-finite"])

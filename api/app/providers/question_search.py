@@ -120,7 +120,10 @@ def extract_questions(results: list, *, keyword: str) -> list[WebQuestion]:
             or not term.search(text)
         ):
             continue
-        for line in question_lines(text)[:2]:
+        # A question mark in a career article headline is often rhetorical.
+        # Only use a headline as a prompt if it has its own interview context.
+        prompts = text if _INTERVIEW.search(title) else snippet.removeprefix(title)
+        for line in question_lines(prompts)[:2]:
             candidate = WebQuestion(line, title, url)
             seen.setdefault(candidate.fingerprint, candidate)
     return list(seen.values())[:20]

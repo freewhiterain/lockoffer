@@ -99,6 +99,16 @@ def test_quoted_interview_prompt_drops_the_editorial_prefix_and_trailing_quote()
     assert question.question_text == "你觉得一款游戏为什么好玩？"
 
 
+def test_a_career_article_title_is_not_a_question_when_interview_only_occurs_in_body():
+    row = {
+        "title": "从材料到 IC 验证，是挑战还是机遇？",
+        "content": "芯片验证面试中，我被问到以下问题。如何计算功能覆盖率？",
+        "url": "https://example.org/experience",
+    }
+    [question] = extract_questions([row], keyword="芯片验证")
+    assert question.question_text == "如何计算功能覆盖率？"
+
+
 def test_technical_numbers_survive_and_do_not_collide_with_other_voltages():
     rows = [
         {

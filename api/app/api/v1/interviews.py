@@ -595,16 +595,31 @@ class _VoiceAnswer:
     demo: bool = False
 
 
+def _text_answer(text: str) -> _VoiceAnswer | None:
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise APIError(400, 40001, "语音消息格式无效") from exc
+    if not isinstance(payload, dict):
+        raise APIError(400, 40001, "语音消息格式无效")
+    if payload.get("type") == "finish":
+        return None
+    answer = payload.get("answer_text", "")
+    if not isinstance(answer, str):
+        raise APIError(400, 40001, "语音消息格式无效")
+    return _VoiceAnswer(answer.strip())
+
+
 async def _voice_answer(incoming: dict[str, Any], provider: SpeechProvider) -> _VoiceAnswer | None:
     """None is the client's explicit finish command."""
     raw_audio = incoming.get("bytes")
     if not raw_audio:
-        payload = json.loads(incoming.get("text") or "{}")
-        if payload.get("type") == "finish":
-            return None
-        return _VoiceAnswer(str(payload.get("answer_text", "")).strip())
+        return _text_answer(incoming.get("text") or "{}")
 
-    segments = await provider.transcribe(raw_audio, filename="voice-turn.wav")
+    try:
+        segments = await provider.transcribe(raw_audio, filename="voice-turn.wav")
+    except Exception as exc:
+        raise APIError(503, 50302, "语音识别暂不可用，请重试或输入文字") from exc
     spoken = [s for s in segments if s.speaker == "candidate" and s.text.strip()]
     demo = isinstance(provider, MockSpeechProvider)
     duration = None
@@ -652,7 +667,16 @@ async def _send_voice_result(
     await websocket.send_json({"type": "interview_event", "data": result})
     spoken = result.get("question_text") or result.get("next_question")
     if spoken:
-        wav_bytes = await provider.synthesize(spoken)
+        # The answer was committed before playback. A failed readout must not invite a retry.
+        try:
+            wav_bytes = await provider.synthesize(spoken)
+            if not wav_bytes:
+                raise ValueError("empty voice response")
+        except Exception:
+            await websocket.send_json(
+                {"type": "error", "message": "回答已保存，朗读暂不可用，请查看文字题目"}
+            )
+            return
         await websocket.send_json(
             {
                 "type": "audio",
@@ -674,6 +698,8 @@ async def interview_voice_websocket(
         await websocket.close(code=1008)
         return
 
+    # Release the read transaction while the user thinks or records their first answer.
+    await db.rollback()
     provider = get_interview_speech_provider()
     await websocket.accept()
     try:
@@ -688,9 +714,6 @@ async def interview_voice_websocket(
                     await websocket.close(code=1000)
                     return
                 result = await _submit_voice_answer(db, session_id, user_id, answer)
-            except json.JSONDecodeError:
-                await websocket.send_json({"type": "error", "message": "语音消息格式无效"})
-                continue
             except APIError as exc:
                 await db.rollback()
                 await websocket.send_json({"type": "error", "message": exc.message})

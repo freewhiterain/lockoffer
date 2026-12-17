@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 from collections.abc import Awaitable, Callable
 from pathlib import PurePosixPath
 from typing import Annotated
@@ -21,8 +20,8 @@ from app.services.interview_engine.audio_files import (
     SUPPORTED_AUDIO_EXTENSIONS,
     valid_audio_signature,
 )
+from app.services.uploads import commit_upload
 
-logger = logging.getLogger(__name__)
 router = APIRouter()
 ReviewJobExecutor = Callable[[UUID], Awaitable[None]]
 
@@ -90,13 +89,6 @@ async def _owned_binding(
     return application, job, resume
 
 
-async def _discard_recording(storage: StorageProvider, key: str) -> None:
-    try:
-        await storage.delete(key)
-    except Exception:
-        logger.exception("Could not clean up an uncommitted recording: %s", key)
-
-
 @router.post("/upload-audio", status_code=201)
 async def upload_audio_review(
     request: Request,
@@ -146,33 +138,23 @@ async def upload_audio_review(
         audio_file_url=storage_key,
         status="evaluating",
     )
-    # Reserve the job ID locally. No readback may invalidate a committed upload.
-    async_job_id = uuid4()
     async_job = AsyncJob(
-        id=async_job_id,
         user_id=user.id,
         job_type="asr_transcribe",
         status="pending",
         progress=0,
         payload={"session_id": str(session_id), "storage_key": storage_key},
     )
-    try:
-        await storage.put(storage_key, content, file.content_type or "application/octet-stream")
-    except Exception as exc:
-        # A failed write may have already created a partial file at this unique key.
-        await _discard_recording(storage, storage_key)
-        raise APIError(503, 50301, "录音存储暂不可用，请稍后重试") from exc
+    await commit_upload(
+        db,
+        storage,
+        key=storage_key,
+        content=content,
+        content_type=file.content_type,
+        records=(session, async_job),
+        storage_error="录音存储暂不可用，请稍后重试",
+    )
 
-    try:
-        db.add_all([session, async_job])
-        await db.commit()
-    except Exception:
-        try:
-            await db.rollback()
-        finally:
-            await _discard_recording(storage, storage_key)
-        raise
-
-    background_tasks.add_task(job_executor, async_job_id)
-    data = AudioReviewUploadResponse(session_id=session_id, job_id=async_job_id)
+    background_tasks.add_task(job_executor, async_job.id)
+    data = AudioReviewUploadResponse(session_id=session_id, job_id=async_job.id)
     return success_response(data.model_dump(mode="json"), request_id=request.state.request_id)

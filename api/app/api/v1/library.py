@@ -26,6 +26,7 @@ from app.services.memory_recalculation import request_memory_recalculation
 from app.services.rag.catalog import list_documents, read_chunk
 from app.services.rag.chunker import MAX_DOCUMENT_BYTES, SUPPORTED_EXTENSIONS
 from app.services.rag.preview import preview_text
+from app.services.uploads import commit_upload
 
 router = APIRouter()
 LibraryJobExecutor = Callable[[UUID], Awaitable[None]]
@@ -123,7 +124,6 @@ async def upload_library_document(
 
     document_id = uuid4()
     storage_key = f"users/{user.id}/library/{document_id}{extension}"
-    await storage.put(storage_key, content, file.content_type or "application/octet-stream")
     document = LibraryDocument(
         id=document_id,
         user_id=user.id,
@@ -142,15 +142,15 @@ async def upload_library_document(
         progress=0,
         payload={"document_id": str(document_id)},
     )
-    db.add_all([document, job])
-    try:
-        await db.commit()
-        await db.refresh(document)
-        await db.refresh(job)
-    except Exception:
-        await db.rollback()
-        await storage.delete(storage_key)
-        raise
+    await commit_upload(
+        db,
+        storage,
+        key=storage_key,
+        content=content,
+        content_type=file.content_type,
+        records=(document, job),
+        storage_error="资料存储暂不可用，请稍后重试",
+    )
 
     background_tasks.add_task(job_executor, job.id)
     data = LibraryDocumentUploadResponse(

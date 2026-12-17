@@ -24,120 +24,83 @@ interface RequestOptions extends RequestInit {
   skipAuthRefresh?: boolean;
 }
 
-let refreshPromise: Promise<string | null> | null = null;
+const renewals = new Map<string, Promise<string | null>>();
 
-async function refreshAccessToken(): Promise<string | null> {
-  if (refreshPromise) return refreshPromise;
-  const session = loadAuthSession();
-  if (!session?.refresh_token) return null;
-
-  refreshPromise = (async () => {
-    try {
-      const response = await fetch(`${apiBaseUrl()}/auth/refresh`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refresh_token: session.refresh_token }),
-      });
-      if (!response.ok) {
-        clearAuthSession();
-        return null;
-      }
-      const payload = (await response.json()) as { data?: AuthSession };
-      if (payload.data?.access_token) {
-        saveAuthSession(payload.data);
-        return payload.data.access_token;
-      }
+async function renew(previous: AuthSession): Promise<string | null> {
+  const response = await fetch(apiBaseUrl() + "/auth/refresh", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ refresh_token: previous.refresh_token }),
+  });
+  const payload = await response.json();
+  const current = loadAuthSession();
+  if (!current || current.refresh_token !== previous.refresh_token) return null;
+  if (!response.ok) {
+    if (response.status === 401) {
       clearAuthSession();
-      return null;
-    } catch {
-      return null;
-    } finally {
-      refreshPromise = null;
+      window.dispatchEvent(new Event("lockoffer:expired"));
     }
-  })();
-
-  return refreshPromise;
+    throw new ApiError(payload.message || "登录续期失败，请重试", response.status);
+  }
+  const { access_token, refresh_token } = payload.data ?? {};
+  if (!access_token || !refresh_token) throw new ApiError("登录续期失败", 502);
+  saveAuthSession({ ...current, access_token, refresh_token });
+  return access_token;
 }
 
-export async function apiRequest<T = unknown>(
-  path: string,
-  options: RequestOptions = {},
-): Promise<T> {
-  const { accessToken, skipAuthRefresh, headers: customHeaders, body, ...rest } = options;
-  const token = accessToken ?? loadAuthSession()?.access_token ?? undefined;
-  const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
+function freshToken(previous: AuthSession) {
+  const current = loadAuthSession();
+  if (!current || current.user.id !== previous.user.id) return null;
+  if (current.access_token !== previous.access_token) return current.access_token;
+  const key = previous.refresh_token;
+  const pending = renewals.get(key) ?? renew(previous).finally(() => renewals.delete(key));
+  renewals.set(key, pending);
+  return pending;
+}
 
-  const headers = new Headers(customHeaders);
-  if (!isFormData && body !== undefined && !headers.has("Content-Type")) {
+async function send(path: string, options: RequestOptions): Promise<Response> {
+  const { accessToken, skipAuthRefresh, headers: custom, ...init } = options;
+  const session = loadAuthSession();
+  const headers = new Headers(custom);
+  if (init.body != null && !(init.body instanceof FormData) && !headers.has("Content-Type"))
     headers.set("Content-Type", "application/json");
+  const url = apiBaseUrl() + (path.startsWith("/") ? path : "/" + path);
+  const attempt = (token?: string) => {
+    if (token) headers.set("Authorization", "Bearer " + token);
+    return fetch(url, { ...init, headers: new Headers(headers) });
+  };
+  let response = await attempt(accessToken ?? session?.access_token);
+  if (
+    response.status === 401 &&
+    session &&
+    !accessToken &&
+    !skipAuthRefresh &&
+    !["/auth/login", "/auth/register", "/auth/demo-login", "/auth/refresh"].includes(path)
+  ) {
+    const token = await freshToken(session);
+    if (token) response = await attempt(token);
   }
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
-
-  const url = `${apiBaseUrl()}${path.startsWith("/") ? path : `/${path}`}`;
-  const response = await fetch(url, { ...rest, headers, body });
-
-  if (response.status === 401 && !skipAuthRefresh && !path.startsWith("/auth/")) {
-    const nextToken = await refreshAccessToken();
-    if (nextToken) {
-      return apiRequest<T>(path, {
-        ...options,
-        accessToken: nextToken,
-        skipAuthRefresh: true,
-      });
-    }
-  }
-
-  const text = await response.text();
-  let parsed: { code?: number; message?: string; data?: T; detail?: string } = {};
-  if (text) {
-    try {
-      parsed = JSON.parse(text) as typeof parsed;
-    } catch {
-      if (!response.ok) {
-        throw new ApiError(text.slice(0, 180) || "请求失败", response.status);
-      }
-    }
-  }
-
   if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
     throw new ApiError(
-      parsed.message || parsed.detail || `请求失败 (${response.status})`,
+      err?.message || err?.detail || "请求失败 (" + response.status + ")",
       response.status,
-      parsed.code ?? response.status,
-      parsed.data,
+      err?.code,
+      err?.data,
     );
   }
-
-  return (parsed.data !== undefined ? parsed.data : parsed) as T;
+  return response;
 }
 
-export async function apiBlobRequest(
-  path: string,
-  options: RequestOptions = {},
-): Promise<Blob> {
-  const { accessToken, headers: customHeaders, body, ...rest } = options;
-  const token = accessToken ?? loadAuthSession()?.access_token ?? undefined;
-  const headers = new Headers(customHeaders);
-  if (body !== undefined && !(body instanceof FormData) && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-  if (token) headers.set("Authorization", `Bearer ${token}`);
+export async function apiRequest<T = unknown>(path: string, options: RequestOptions = {}): Promise<T> {
+  const response = await send(path, options);
+  if (response.status === 204) return undefined as T;
+  const payload = await response.json();
+  return payload && typeof payload === "object" && "data" in payload ? payload.data : payload;
+}
 
-  const url = `${apiBaseUrl()}${path.startsWith("/") ? path : `/${path}`}`;
-  const response = await fetch(url, { ...rest, headers, body });
-  if (!response.ok) {
-    let message = `请求失败 (${response.status})`;
-    try {
-      const payload = (await response.json()) as { message?: string; detail?: string };
-      message = payload.message || payload.detail || message;
-    } catch {
-      // Ignore non-JSON error body.
-    }
-    throw new ApiError(message, response.status);
-  }
-  return response.blob();
+export async function apiBlobRequest(path: string, options: RequestOptions = {}) {
+  return (await send(path, options)).blob();
 }
 
 export interface SseEvent {
@@ -150,55 +113,30 @@ export async function apiStreamSse(
   body: unknown,
   onEvent: (event: SseEvent) => void,
   options: { accessToken?: string; signal?: AbortSignal } = {},
-): Promise<void> {
-  const token = options.accessToken ?? loadAuthSession()?.access_token ?? undefined;
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    Accept: "text/event-stream",
-  };
-  if (token) headers.Authorization = `Bearer ${token}`;
-
-  const url = `${apiBaseUrl()}${path.startsWith("/") ? path : `/${path}`}`;
-  const response = await fetch(url, {
+) {
+  const response = await send(path, {
+    ...options,
     method: "POST",
-    headers,
+    headers: { Accept: "text/event-stream" },
     body: JSON.stringify(body),
-    signal: options.signal,
   });
-
-  if (!response.ok) {
-    let message = `流式请求失败 (${response.status})`;
-    try {
-      const err = (await response.json()) as { message?: string; detail?: string };
-      message = err.message || err.detail || message;
-    } catch {
-      // Ignore parse error.
-    }
-    throw new ApiError(message, response.status);
-  }
-
-  if (!response.body) {
-    const fullText = await response.text();
-    parseSseChunk(fullText, onEvent);
-    return;
-  }
-
+  if (!response.body) throw new ApiError("没有收到回复，请重试", 502);
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const parts = buffer.split("\n\n");
-    buffer = parts.pop() ?? "";
-    for (const part of parts) {
-      parseSseChunk(part, onEvent);
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      const blocks = buffer.split(/\r?\n\r?\n/);
+      buffer = blocks.pop() ?? "";
+      blocks.forEach((block) => parseSseChunk(block, onEvent));
+      if (done) break;
     }
-  }
-  if (buffer.trim()) {
-    parseSseChunk(buffer, onEvent);
+    if (buffer.trim()) parseSseChunk(buffer, onEvent);
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
 }
 
@@ -216,9 +154,11 @@ function parseSseChunk(block: string, onEvent: (event: SseEvent) => void): void 
   }
   if (!dataLines.length) return;
   const rawData = dataLines.join("\n");
+  let data: unknown = rawData;
   try {
-    onEvent({ event: eventName, data: JSON.parse(rawData) });
+    data = JSON.parse(rawData);
   } catch {
-    onEvent({ event: eventName, data: rawData });
+    /* An SSE event can carry plain text. */
   }
+  onEvent({ event: eventName, data });
 }

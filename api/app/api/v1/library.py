@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.auth import CurrentUser, Database
 from app.core.jobs import execute_async_job
 from app.core.responses import APIError, success_response
-from app.models import AsyncJob, LibraryChunk, LibraryDocument, MemorySource
+from app.models import AsyncJob, LibraryDocument, MemorySource
 from app.providers.storage import StorageProvider, create_storage_provider
 from app.schemas.library import (
     LibraryDocumentListResponse,
@@ -23,6 +23,7 @@ from app.schemas.library import (
 )
 from app.services.memory_recalculation import request_memory_recalculation
 from app.services.rag.chunker import MAX_DOCUMENT_BYTES, SUPPORTED_EXTENSIONS
+from app.services.rag.preview import preview_text
 
 router = APIRouter()
 LibraryJobExecutor = Callable[[UUID], Awaitable[None]]
@@ -195,6 +196,7 @@ async def preview_library_document(
     request: Request,
     user: CurrentUser,
     db: Database,
+    storage: Annotated[StorageProvider, Depends(get_library_storage)],
 ) -> dict:
     document = await db.scalar(
         select(LibraryDocument).where(
@@ -206,56 +208,11 @@ async def preview_library_document(
         )
     )
     if document is None:
-        raise APIError(404, 40401, "璧勬枡涓嶅瓨鍦?")
-    chunks = list(
-        (
-            await db.scalars(
-                select(LibraryChunk)
-                .where(
-                    LibraryChunk.document_id == document.id,
-                    or_(
-                        LibraryChunk.user_id == user.id,
-                        LibraryChunk.visibility == "system",
-                    ),
-                )
-                .order_by(LibraryChunk.chunk_index)
-            )
-        ).all()
-    )
-    content_parts: list[str] = []
-    last_heading: str | None = None
-    for chunk in chunks:
-        chunk_content = chunk.content
-        if content_parts:
-            previous_tail = "\n\n".join(content_parts)[-200:]
-            chunk_head = chunk_content[:200]
-            overlap = next(
-                (
-                    length
-                    for length in range(min(len(previous_tail), len(chunk_head)), 11, -1)
-                    if previous_tail.endswith(chunk_head[:length])
-                ),
-                0,
-            )
-            if overlap:
-                chunk_content = chunk_content[overlap:].lstrip(" \t\r\n-–—:;,.!?。；，")
-
-        heading_path = (chunk.heading_path or "").strip()
-        if heading_path and heading_path != last_heading:
-            heading_segment = heading_path.rsplit(" > ", maxsplit=1)[-1].strip()
-            if (
-                not chunk_content.lstrip().startswith("#")
-                and not chunk_content.lstrip().startswith(heading_segment)
-            ):
-                content_parts.append(f"### {heading_segment}")
-            last_heading = heading_path
-        if chunk_content:
-            content_parts.append(chunk_content)
-    content = "\n\n".join(content_parts)
+        raise APIError(404, 40401, "资料不存在或已删除")
     data = LibraryDocumentPreviewResponse(
         document=LibraryDocumentResponse.model_validate(document),
-        content=content[:120_000],
-        chunks=len(chunks),
+        content=await preview_text(db, document, user_id=user.id, storage=storage),
+        chunks=document.chunk_count,
     )
     return success_response(data.model_dump(mode="json"), request_id=request.state.request_id)
 

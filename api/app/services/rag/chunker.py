@@ -14,6 +14,7 @@ MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
 DEFAULT_CHUNK_CHARS = 600
 DEFAULT_OVERLAP_CHARS = 80
 SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".md", ".markdown", ".txt"}
+_FENCE = re.compile(r"^ {0,3}(```+|~~~+)(.*)")
 
 
 class DocumentParseError(ValueError):
@@ -31,6 +32,7 @@ class DocumentChunk:
 class _TextBlock:
     heading_path: str | None
     content: str
+    fenced: bool = False
 
 
 def _normalize_text(value: str) -> str:
@@ -46,29 +48,42 @@ def _markdown_blocks(value: str) -> list[_TextBlock]:
     blocks: list[_TextBlock] = []
     headings: list[tuple[int, str]] = []
     paragraph: list[str] = []
+    fence = ""
 
     def flush() -> None:
-        content = _normalize_text("\n".join(paragraph))
+        content = "".join(paragraph)
         if content:
             blocks.append(
                 _TextBlock(
                     " > ".join(title for _, title in headings) or None,
                     content,
+                    fenced=bool(fence),
                 )
             )
         paragraph.clear()
 
-    for line in value.replace("\r\n", "\n").split("\n"):
-        match = re.match(r"^(#{1,6})\s+(.+?)\s*#*\s*$", line)
+    for line in value.replace("\x00", "").replace("\r\n", "\n").splitlines(keepends=True):
+        marker = _FENCE.match(line)
+        if fence:
+            paragraph.append(line)
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                flush()
+                fence = ""
+            continue
+        if marker and (marker[1][0] == "~" or "`" not in marker[2]):
+            flush()
+            fence = marker[1]
+            paragraph.append(line)
+            continue
+        match = re.match(r"^ {0,3}(#{1,6})[ \t]+(.+?)\s*$", line)
         if match:
             flush()
             level = len(match.group(1))
             headings = [(depth, title) for depth, title in headings if depth < level]
-            headings.append((level, match.group(2).strip()))
-        elif line.strip():
-            paragraph.append(line.strip())
+            title = re.sub(r"[ \t]+#+$", "", match.group(2)).strip()
+            headings.append((level, title))
         else:
-            flush()
+            paragraph.append(line)
     flush()
     return blocks
 
@@ -176,20 +191,25 @@ def _preferred_break(value: str, max_chars: int) -> int:
 
 
 def _split_section(value: str, max_chars: int, overlap_chars: int) -> list[str]:
-    remaining = _normalize_text(value)
     chunks: list[str] = []
-    while len(remaining) > max_chars:
-        end = _preferred_break(remaining, max_chars)
-        piece = remaining[:end].rstrip()
-        if not piece:
-            piece = remaining[:max_chars]
-            end = len(piece)
-        chunks.append(piece)
-        tail = piece[-overlap_chars:] if overlap_chars else ""
-        remaining = tail + remaining[end:].lstrip()
-    if remaining:
-        chunks.append(remaining)
+    start = 0
+    while len(value) - start > max_chars:
+        length = _preferred_break(value[start : start + max_chars], max_chars)
+        if length <= overlap_chars:
+            length = max_chars
+        chunks.append(value[start : start + length])
+        start += length - overlap_chars
+    if start < len(value):
+        chunks.append(value[start:])
     return chunks
+
+
+def _section_units(blocks: list[_TextBlock], max_chars: int, separator: str) -> list[str]:
+    """Keep a short fenced example together even when the surrounding prose is long."""
+    section = separator.join(block.content for block in blocks).strip("\n")
+    if len(section) <= max_chars or not any(block.fenced for block in blocks):
+        return [section]
+    return [block.content.strip("\n") for block in blocks]
 
 
 def chunk_document(
@@ -203,23 +223,18 @@ def chunk_document(
     if max_chars < 1 or overlap_chars < 0 or overlap_chars >= max_chars:
         raise ValueError("chunk size must be positive and overlap smaller than chunk size")
 
-    sections: list[tuple[str | None, list[str]]] = []
+    markdown = Path(filename).suffix.lower() in {".md", ".markdown"}
+    sections: list[tuple[str | None, list[_TextBlock]]] = []
     for block in _document_blocks(filename, content):
         if sections and sections[-1][0] == block.heading_path:
-            sections[-1][1].append(block.content)
+            sections[-1][1].append(block)
         else:
-            sections.append((block.heading_path, [block.content]))
+            sections.append((block.heading_path, [block]))
 
     chunks: list[DocumentChunk] = []
     for heading_path, paragraphs in sections:
-        section_text = "\n\n".join(paragraphs)
-        for part in _split_section(section_text, max_chars, overlap_chars):
-            if part.strip():
-                chunks.append(
-                    DocumentChunk(
-                        chunk_index=len(chunks),
-                        heading_path=heading_path,
-                        content=part,
-                    )
-                )
+        for unit in _section_units(paragraphs, max_chars, "" if markdown else "\n\n"):
+            for part in _split_section(unit, max_chars, overlap_chars):
+                if part.strip():
+                    chunks.append(DocumentChunk(len(chunks), heading_path, part))
     return chunks

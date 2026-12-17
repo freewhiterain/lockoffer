@@ -30,6 +30,7 @@ from app.models import (
 from app.providers.embedding import EmbeddingProvider, create_embedding_provider
 from app.providers.llm import LLMProvider, resolve_user_llm
 from app.schemas.chat import ChatMessageCreateBody, ChatThreadCreateBody
+from app.services.rag.chunker import DEFAULT_CHUNK_CHARS
 from app.services.rag.retriever import hybrid_search_chunks
 
 router = APIRouter()
@@ -203,7 +204,6 @@ async def _memory_context(
 
 def _citation_data(source: Mapping[str, Any], index: int) -> dict[str, str | int]:
     content = str(source.get("content", ""))
-    quote = content[:360]
     return {
         "index": index,
         "source_type": "library_doc",
@@ -212,8 +212,24 @@ def _citation_data(source: Mapping[str, Any], index: int) -> dict[str, str | int
         "chunk_id": str(source["id"]),
         "title": str(source["doc_title"]),
         "heading_path": str(source["heading_path"] or ""),
-        "quote": quote,
+        "quote": content[:DEFAULT_CHUNK_CHARS],
     }
+
+
+async def _available_documents(
+    db: AsyncSession, user_id: UUID, document_ids: set[UUID]
+) -> set[UUID]:
+    if not document_ids:
+        return set()
+    return set(
+        await db.scalars(
+            select(LibraryDocument.id).where(
+                or_(LibraryDocument.user_id == user_id, LibraryDocument.visibility == "system"),
+                LibraryDocument.id.in_(document_ids),
+                LibraryDocument.parse_status.in_(["indexed", "completed"]),
+            )
+        )
+    )
 
 
 def _prompt_messages(
@@ -389,6 +405,15 @@ async def get_chat_messages(
             )
         ).all()
     )
+    # Resolve all sources in one read without editing the historical quote snapshots.
+    document_ids: set[UUID] = set()
+    for message in messages:
+        for citation in message.citations_json:
+            try:
+                document_ids.add(UUID(str(citation.get("document_id"))))
+            except ValueError:
+                continue
+    available = {str(key) for key in await _available_documents(db, user.id, document_ids)}
     return success_response(
         {
             "items": [
@@ -397,7 +422,11 @@ async def get_chat_messages(
                     "role": message.role,
                     "content": message.content,
                     "referenced_doc_ids": message.referenced_doc_ids,
-                    "citations_json": message.citations_json,
+                    "citations_json": [
+                        {**citation, "source_available": citation["document_id"] in available}
+                        if "document_id" in citation else citation
+                        for citation in message.citations_json
+                    ],
                     "created_at": message.created_at,
                 }
                 for message in messages
@@ -420,20 +449,7 @@ async def send_chat_message(
     thread = await _owned_thread(db, thread_id=thread_id, user_id=user.id)
     referenced_ids = list(dict.fromkeys(body.referenced_doc_ids))
     if referenced_ids:
-        accessible_ids = set(
-            (
-                await db.scalars(
-                    select(LibraryDocument.id).where(
-                        or_(
-                            LibraryDocument.user_id == user.id,
-                            LibraryDocument.visibility == "system",
-                        ),
-                        LibraryDocument.id.in_(referenced_ids),
-                        LibraryDocument.parse_status.in_(["indexed", "completed"]),
-                    )
-                )
-            ).all()
-        )
+        accessible_ids = await _available_documents(db, user.id, set(referenced_ids))
         if accessible_ids != set(referenced_ids):
             raise APIError(404, 40401, "引用资料不存在或尚未索引")
 
@@ -520,7 +536,7 @@ async def send_chat_message(
             await db.commit()
             await db.refresh(assistant)
             for citation in citations:
-                yield _sse("citation", citation)
+                yield _sse("citation", {**citation, "source_available": True})
             yield _sse("done", {"message_id": str(assistant.id)})
         except Exception:
             await db.rollback()

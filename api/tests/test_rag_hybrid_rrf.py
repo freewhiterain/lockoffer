@@ -54,6 +54,31 @@ def test_markdown_structure_aware_chunking() -> None:
     assert any(chunk.heading_path == "消息系统 > Kafka 幂等 > Offset 提交" for chunk in chunks)
 
 
+@pytest.mark.parametrize("marker", ["```", "~~~~", "````"])
+def test_fenced_code_preserves_headings_and_indentation(marker: str) -> None:
+    code = (
+        f"{marker}python\n# 仅记录步数\nif True:\n    steps = 42  \n\n"
+        f"    print(steps)\n{marker}"
+    )
+    text = f"# 复习记录\n## 清理策略\n\n{code}\n\n代码说明。\n### 附录\n下节"
+    chunks = chunk_document("notes.md", text.encode())
+    assert [(c.heading_path, c.content) for c in chunks] == [
+        ("复习记录 > 清理策略", f"{code}\n\n代码说明。"),
+        ("复习记录 > 清理策略 > 附录", "下节"),
+    ]
+    long = "背景" * 300 + "\n" + text.split("策略\n", 1)[1]
+    chunks = chunk_document("notes.markdown", long.encode())
+    assert any(c.content == code for c in chunks)
+
+
+def test_shorter_or_unclosed_fences_do_not_expose_code_headings() -> None:
+    code = "````md\n```\n# 注释\n```\n## 仍在代码块内"
+    chunks = chunk_document("notes.md", f"# 父标题\n{code}".encode())
+    assert len(chunks) == 1
+    assert chunks[0].content == code
+    assert chunks[0].heading_path == "父标题"
+
+
 def test_document_parser_supports_pdf_docx_and_utf8_text() -> None:
     pdf = pymupdf.open()
     page = pdf.new_page()
@@ -385,6 +410,7 @@ async def test_library_upload_is_scoped_previewable_and_deletable(
     )
     assert preview.status_code == 200
     assert "HNSW indexes accelerate semantic search" in preview.json()["data"]["content"]
+    assert preview.json()["data"]["content"] == content.decode()
 
     foreign_delete = await client.delete(
         f"/api/v1/library/documents/{document_id}",
@@ -631,6 +657,8 @@ async def test_delete_document_cascades_chunks_and_chat_sse_stream(
         b"# Redis\n\n## AOF durability\n\n"
         b"Redis AOF fsync policy can be always, everysec, or no; "
         b"everysec balances durability and latency."
+        + b"\n\n" + b"More details. " * 21
+        + b"\n\n```python\n# AOF\nif enabled:\n    flush()\n```"
     )
     uploaded = await client.post(
         "/api/v1/library/documents",
@@ -671,6 +699,8 @@ async def test_delete_document_cascades_chunks_and_chat_sse_stream(
     assert citation["title"] == "redis-aof.md"
     assert citation["heading_path"] == "Redis > AOF durability"
     assert "Redis AOF fsync policy" in citation["quote"]
+    assert citation["source_available"] is True
+    assert "```python\n# AOF\nif enabled:\n    flush()\n```" in citation["quote"]
     prompt = "\n".join(message["content"] for message in llm.requests[0])
     assert "Redis AOF fsync 策略" in prompt
     assert "Example Labs" not in prompt  # no application was bound to this thread
@@ -683,6 +713,7 @@ async def test_delete_document_cascades_chunks_and_chat_sse_stream(
     history_messages = history.json()["data"]["items"]
     assert [message["role"] for message in history_messages] == ["user", "assistant"]
     assert history_messages[-1]["citations_json"][0]["document_id"] == str(document_id)
+    assert history_messages[-1]["citations_json"][0] == citation
 
     deleted = await client.delete(
         f"/api/v1/library/documents/{document_id}",
@@ -692,6 +723,16 @@ async def test_delete_document_cascades_chunks_and_chat_sse_stream(
     assert await db_session.scalar(
         select(LibraryChunk.id).where(LibraryChunk.document_id == document_id)
     ) is None
+
+    missing = await client.get(
+        f"/api/v1/library/documents/{document_id}/preview", headers=headers
+    )
+    assert missing.status_code == 404
+    assert "资料不存在" in missing.json()["message"]
+    archived = await client.get(f"/api/v1/chat/threads/{thread_id}/messages", headers=headers)
+    assert archived.json()["data"]["items"][-1]["citations_json"][0] == {
+        **citation, "source_available": False
+    }
 
     second = await client.post(
         f"/api/v1/chat/threads/{thread_id}/messages",

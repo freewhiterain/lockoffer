@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -45,6 +44,7 @@ from app.services.interview_engine.practice_report import build_practice_report
 from app.services.interview_engine.question_bank import pick_bank_questions_for_slots
 from app.services.interview_engine.rubric import usable_rubric
 from app.services.interview_engine.schedule import time_until_interview
+from app.services.interview_engine.scoring import score_answer
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_term, normalize_topic
 
 
@@ -598,78 +598,6 @@ def _followup_question(
     if index == 1:
         return f"你提到了{label}，能结合一次具体项目，讲讲关键实现步骤和你亲自负责的部分吗？"
     return f"再往边界条件深入一步：如果{label}相关链路发生故障或流量突增，你会如何定位并验证方案？"
-
-
-def _rubric_hit(answer: str, point: str, detail: str) -> bool:
-    hay = answer.casefold()
-    tokens = re.findall(r"[a-z0-9_+#.-]{2,}|[\u4e00-\u9fff]{2,4}", f"{point} {detail}".casefold())
-    meaningful = [tok for tok in dict.fromkeys(tokens) if len(tok) >= 2][:10]
-    if not meaningful:
-        return False
-    hits = sum(1 for tok in meaningful if tok in hay)
-    return hits >= max(1, min(2, len(meaningful) // 3 + 1))
-
-
-def _rubric_feedback(
-    answer: str, criteria: list[dict[str, Any]], score: int, evidence_count: int
-) -> tuple[int, list[str], list[str]]:
-    matched_points: list[str] = []
-    missed_points: list[str] = []
-    total_weight = 0
-    matched_weight = 0
-    for item in criteria:
-        point = item["point"]
-        detail = str(item.get("detail") or "").strip()
-        weight = item["weight"]
-        total_weight += weight
-        if _rubric_hit(answer, point, detail):
-            matched_weight += weight
-            matched_points.append(point)
-        else:
-            missed_points.append(point)
-    if total_weight > 0:
-        rubric_ratio = matched_weight / total_weight
-        rubric_score = round(25 + rubric_ratio * 65 + min(10, evidence_count * 2))
-        score = max(0, min(100, round(score * 0.4 + rubric_score * 0.6)))
-    strengths = [f"覆盖了核心采分点：{'、'.join(matched_points[:3])}。"] if matched_points else []
-    improvements = [f"建议补充采分点：{missing}。" for missing in missed_points[:3]]
-    return score, strengths, improvements
-
-
-def score_answer(
-    answer: str,
-    *,
-    rubric: list[dict[str, Any]] | None = None,
-    reference_outline: str | None = None,
-) -> tuple[int, dict[str, Any]]:
-    compact_length = len(
-        "".join(char for char in answer if char.isalnum() or "\u4e00" <= char <= "\u9fff")
-    )
-    score = min(55, 28 + compact_length // 12)
-    evidence_terms = ("例如", "比如", "线上", "指标", "因为", "所以", "方案", "结果", "QPS", "ms")
-    evidence_count = sum(term.casefold() in answer.casefold() for term in evidence_terms)
-    score = min(100, score + min(45, evidence_count * 9))
-    score, strengths, improvements = _rubric_feedback(
-        answer, usable_rubric(rubric), score, evidence_count
-    )
-    if evidence_count and not strengths:
-        strengths.append("回答保留了与本题相关的个人经历线索。")
-    if compact_length < 100:
-        improvements.append("补充一段真实场景和你承担的具体动作。")
-    if evidence_count == 0:
-        improvements.append("补充验证指标或结果，说明方案为什么有效。")
-    if not improvements:
-        improvements.append("继续压缩背景，把关键判断和结果放在回答前半段。")
-    evaluation: dict[str, Any] = {
-        "score": score,
-        "strengths": strengths,
-        "improvements": improvements,
-        "evidence_quote": answer[:240],
-        "skipped": False,
-    }
-    if reference_outline and reference_outline.strip():
-        evaluation["reference_answer"] = reference_outline.strip()
-    return score, evaluation
 
 
 async def _lock_current_turn(

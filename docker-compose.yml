@@ -30,6 +30,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-lockoffer}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-lockoffer}
       CORS_ORIGINS: "[\"${PUBLIC_ORIGIN:-http://localhost}\"]"
       FRONTEND_INTERNAL_URL: http://nginx
+      QUESTION_SEARCH_URL: ${QUESTION_SEARCH_DOCKER_URL:-${QUESTION_SEARCH_URL:-}}
       LOCAL_STORAGE_DIR: /app/api/uploads
       SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
       LLM_PROVIDER: ${LLM_PROVIDER:-mock}

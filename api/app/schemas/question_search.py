@@ -1,0 +1,33 @@
+"""Only a short, explicit public job label can leave the service."""
+
+import re
+import unicodedata
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
+
+
+class QuestionDiscovery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role_title: str = Field(
+        min_length=2, max_length=48, description="公开岗位名称，请勿填写个人信息"
+    )
+    allow_web: StrictBool = Field(default=False, description="本地缺题时允许向搜索服务发送岗位词")
+    limit: int = Field(default=5, ge=1, le=10)
+
+    @field_validator("role_title")
+    @classmethod
+    def public_role_only(cls, value: str) -> str:
+        label = unicodedata.normalize("NFKC", value).strip()
+        if (
+            not re.fullmatch(r"[a-zA-Z0-9\u4e00-\u9fff +#().-]{2,48}", label)
+            or not re.search(r"[a-zA-Z\u4e00-\u9fff]", label)
+            or re.search(
+                r"\d{5}|(?:[a-z0-9-]+\.)+[a-z]{2,}\b|简历|机密|密码|微信|邮箱|电话|"
+                r"身份证|联系方式|密钥|https?|token|password",
+                label,
+                re.I,
+            )
+        ):
+            raise ValueError("请仅填写公开岗位名称")
+        return " ".join(label.split())

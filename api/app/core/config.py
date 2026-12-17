@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     database_url_test: str | None = None
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
     frontend_internal_url: str = "http://localhost:3000"
+    question_search_url: str = ""
 
     llm_provider: Literal["openai_compatible", "mock"] = "mock"
     llm_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"

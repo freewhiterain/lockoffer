@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.responses import APIError
 from app.models import (
     Application,
-    InterviewSchedule,
     InterviewSession,
     InterviewTurn,
     JobDescription,
@@ -29,6 +28,7 @@ from app.services.interview_engine.blueprint import (
     plan_blueprint,
 )
 from app.services.interview_engine.directions import resolve_direction
+from app.services.interview_engine.schedule import time_until_interview
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
 
 _METRIC_RE = re.compile(
@@ -77,28 +77,6 @@ def _extract_resume_metrics(resume: Resume | None) -> list[str]:
         if len(found) == 20:
             break
     return found
-
-
-async def _hours_until_interview(
-    db: AsyncSession, *, user_id: UUID, application_id: UUID, now: datetime
-) -> int | None:
-    next_interview = await db.scalar(
-        select(InterviewSchedule.start_at)
-        .where(
-            InterviewSchedule.user_id == user_id,
-            InterviewSchedule.application_id == application_id,
-            InterviewSchedule.status == "upcoming",
-            InterviewSchedule.event_type == "interview",
-            InterviewSchedule.start_at >= now,
-        )
-        .order_by(InterviewSchedule.start_at)
-        .limit(1)
-    )
-    return (
-        max(0, int((next_interview - now).total_seconds() // 3600))
-        if next_interview is not None
-        else None
-    )
 
 
 def _required_topics(job: JobDescription) -> dict[str, dict[str, Any]]:
@@ -311,9 +289,10 @@ async def _build_content(
     user_id: UUID,
 ) -> SprintPackContent:
     now = datetime.now(UTC)
-    hours_until = await _hours_until_interview(
+    remaining = await time_until_interview(
         db, user_id=user_id, application_id=application.id, now=now
     )
+    hours_until = int(remaining.total_seconds() // 3600) if remaining is not None else None
     direction = resolve_direction(
         job_category=job.role_category,
         job_title=job.title,

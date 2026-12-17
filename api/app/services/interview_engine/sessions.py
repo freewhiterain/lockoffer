@@ -18,7 +18,6 @@ from app.core.config import get_settings
 from app.core.responses import APIError
 from app.models import (
     Application,
-    InterviewSchedule,
     InterviewSession,
     InterviewTurn,
     JobDescription,
@@ -45,6 +44,7 @@ from app.services.interview_engine.mock_evidence import persist_mock_interview_m
 from app.services.interview_engine.practice_report import build_practice_report
 from app.services.interview_engine.question_bank import pick_bank_questions_for_slots
 from app.services.interview_engine.rubric import usable_rubric
+from app.services.interview_engine.schedule import time_until_interview
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_term, normalize_topic
 
 
@@ -320,19 +320,11 @@ async def _load_session_context(
 
     days_until = body.days_until_interview
     if days_until is None and application is not None:
-        next_interview = await db.scalar(
-            select(InterviewSchedule.start_at)
-            .where(
-                InterviewSchedule.user_id == user.id,
-                InterviewSchedule.application_id == application.id,
-                InterviewSchedule.status == "upcoming",
-                InterviewSchedule.start_at >= datetime.now(UTC),
-            )
-            .order_by(InterviewSchedule.start_at)
-            .limit(1)
+        remaining = await time_until_interview(
+            db, user_id=user.id, application_id=application.id, now=datetime.now(UTC)
         )
-        if next_interview is not None:
-            days_until = max(0, (next_interview - datetime.now(UTC)).days)
+        if remaining is not None:
+            days_until = remaining.days
     direction = resolve_direction(
         job_category=job.role_category if job else None,
         job_title=job.title if job else None,

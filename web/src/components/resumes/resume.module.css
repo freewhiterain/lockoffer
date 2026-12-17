@@ -1,0 +1,134 @@
+.library {
+  display: grid;
+  gap: 20px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr));
+}
+.cover {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: white;
+  overflow: hidden;
+  box-shadow: var(--shadow-card);
+}
+.mini {
+  position: relative;
+  display: block;
+  height: 235px;
+  overflow: hidden;
+  background: #e2ede9;
+  padding: 24px 11% 0;
+}
+.cover:nth-child(3n + 2) .mini {
+  background: #e5ebe9;
+}
+.cover:nth-child(3n + 3) .mini {
+  background: #f1ebe1;
+}
+.mini > div {
+  transition: transform 0.22s ease;
+  pointer-events: none;
+}
+.mini:hover > div {
+  transform: translateY(-4px);
+}
+.mini:focus-visible {
+  outline-offset: -3px;
+}
+.expand {
+  display: grid;
+  position: absolute;
+  inset: 0;
+  padding: 13px;
+  place-items: start end;
+  color: var(--pine);
+}
+.expand svg {
+  box-sizing: content-box;
+  padding: 10px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 2px 14px #12352a22;
+}
+.caption {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  padding: 20px;
+  overflow-wrap: anywhere;
+}
+.caption > a {
+  color: var(--pine);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.tools {
+  padding-top: 14px;
+  margin-top: auto;
+}
+.target {
+  background: #e3f2ed;
+}
+.search {
+  max-width: 320px;
+}
+.spread {
+  display: grid;
+  align-items: start;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
+  gap: 24px;
+}
+.spread > form {
+  gap: 24px;
+}
+.mat {
+  background: #e8eeeb;
+  padding: clamp(12px, 2vw, 26px);
+  border-radius: 14px;
+  min-width: 0;
+}
+.mat > p {
+  text-align: center;
+  margin-bottom: 16px;
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.choice {
+  padding: 13px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+}
+.choice[aria-pressed="true"] {
+  background: var(--brand-soft);
+  border-color: var(--pine);
+  color: var(--pine);
+  font-weight: 600;
+}
+@media (max-width: 1020px) {
+  .spread {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 520px) {
+  .grid {
+    gap: 10px;
+  }
+  .mini {
+    height: 196px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mini > div {
+    transition: none;
+  }
+}
+.filter button[aria-pressed="true"] {
+  border-color: var(--jade);
+  color: var(--pine);
+}

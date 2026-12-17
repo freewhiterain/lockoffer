@@ -1,25 +1,277 @@
 "use client";
 
+import React, { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
-import { Copy, FilePlus2, FileText, Layers3, Plus, Trash2, Upload } from "lucide-react";
-import React, { useEffect, useState } from "react";
-import { Button, EmptyState, Spinner, StatusAlert } from "@/components/ui/Primitives";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Copy, FilePlus2, LayoutTemplate, PencilLine, Trash2 } from "lucide-react";
+
+import { Dialog, Loading, Notice } from "@/components/kit";
+import {
+  ImportButton,
+  importFile,
+  message,
+  post,
+  tailored,
+} from "@/components/resumes/ResumeTools";
+import { RESUME_TEMPLATES, type DocumentRecord, type Target } from "@/components/resumes/templates";
+import Preview from "@/components/resumes/Preview";
+import css from "@/components/resumes/resume.module.css";
 import { apiRequest } from "@/lib/api";
-import type { ResumeItem } from "@/lib/types";
-import { RESUME_TEMPLATES } from "@/components/resumes/templates";
+import { formatShortDate } from "@/lib/format";
 
 export default function ResumesPage() {
-  const [items, setItems] = useState<ResumeItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  return (
+    <Suspense fallback={<Loading />}>
+      <Documents />
+    </Suspense>
+  );
+}
+
+function Documents() {
+  const router = useRouter();
+  const jobId = useSearchParams().get("job_id");
+  const [target, setTarget] = useState<Target>();
+  const [resumes, setResumes] = useState<DocumentRecord[]>();
+  const [reload, setReload] = useState(0);
+  const [query, setQuery] = useState("");
+  const [remove, setRemove] = useState<DocumentRecord>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
-  const load = () => apiRequest<ResumeItem[]>("/resumes").then(setItems).catch((e) => setError(e.message)).finally(() => setLoading(false));
-  useEffect(() => { void load(); }, []);
-  async function importFile(file?: File) { if (!file) return; const form = new FormData(); form.append("file", file); setBusy("import"); setError(""); try { const result = await apiRequest<ResumeItem>("/resumes/import", { method: "POST", body: form }); window.location.href = `/resumes/${result.id}`; } catch (e) { setError(e instanceof Error ? e.message : "导入失败"); setBusy(""); } }
-  async function duplicate(id: string) { setBusy(id); try { const result = await apiRequest<ResumeItem>(`/resumes/${id}/duplicate`, { method: "POST" }); window.location.href = `/resumes/${result.id}`; } catch (e) { setError(e instanceof Error ? e.message : "复制失败"); setBusy(""); } }
-  async function remove(item: ResumeItem) { if (!window.confirm(`确定删除「${item.title}」吗？`)) return; setBusy(item.id); try { await apiRequest(`/resumes/${item.id}`, { method: "DELETE" }); setItems((rows) => rows.filter((row) => row.id !== item.id)); } catch (e) { setError(e instanceof Error ? e.message : "删除失败"); } finally { setBusy(""); } }
-  return <main className="mx-auto flex h-full max-w-[1440px] flex-col gap-6 overflow-y-auto px-5 py-7 xl:px-8">
-    <header className="flex flex-wrap items-end justify-between gap-4"><div><p className="text-sm font-medium text-[#0f766e]">简历工作室</p><h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">我的简历</h1><p className="mt-1 text-sm text-slate-500">整理经历，针对每个机会准备合适版本。</p></div><div className="flex flex-wrap gap-2"><Link href="/templates"><Button variant="secondary"><Layers3 size={15}/>浏览模板</Button></Link><label className="inline-flex h-9.5 cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 hover:bg-slate-50"><Upload size={15}/>{busy === "import" ? "正在导入" : "导入简历"}<input accept=".pdf,.doc,.docx,.md,.txt" className="sr-only" type="file" onChange={(e) => { void importFile(e.target.files?.[0]); e.currentTarget.value = ""; }}/></label><Link href="/resumes/new"><Button variant="brand"><Plus size={16}/>新建简历</Button></Link></div></header>
-    {error && <StatusAlert>{error}</StatusAlert>}{loading ? <Spinner label="正在整理简历"/> : items.length === 0 ? <EmptyState icon={<FileText size={20}/>} title="还没有简历" description="从空白简历开始，或先挑选一套适合你的模板。" action={<Link href="/resumes/new"><Button variant="brand"><Plus size={15}/>创建第一份简历</Button></Link>}/> : <section className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">{items.map((item) => <article key={item.id} className="group rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm shadow-slate-900/[0.025] transition hover:-translate-y-0.5 hover:border-emerald-200 hover:shadow-md"><div className="flex items-start justify-between gap-3"><div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#edf5f1] text-[#0f5b52]"><FileText size={19}/></div>{item.is_primary && <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">主简历</span>}</div><h2 className="mt-4 truncate text-base font-semibold text-slate-900">{item.title}</h2><div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-500"><span>{RESUME_TEMPLATES.find((t) => t.id === item.template_id)?.name ?? item.template_id}</span><span>·</span><span>v{item.version}</span></div><p className="mt-2 min-h-5 truncate text-xs text-slate-500">{item.target_job ? `目标岗位 · ${item.target_job.company} ${item.target_job.title}` : "尚未绑定目标岗位"}</p><div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3"><span className="text-xs text-slate-500">{item.pending_suggestions_count ? `${item.pending_suggestions_count} 条待审建议` : "暂无待审建议"}</span><div className="flex gap-1"><button aria-label="复制简历" disabled={busy === item.id} onClick={() => void duplicate(item.id)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800"><Copy size={15}/></button><button aria-label="删除简历" disabled={busy === item.id} onClick={() => void remove(item)} className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-700"><Trash2 size={15}/></button><Link href={`/resumes/${item.id}`}><Button size="sm" variant="secondary">继续编辑</Button></Link></div></div></article>)}</section>}
-  </main>;
+  useEffect(() => {
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    setTarget(undefined);
+    setError("");
+    apiRequest<DocumentRecord[]>("/resumes", options)
+      .then(setResumes)
+      .catch((e) => {
+        if (!controller.signal.aborted) setError(message(e));
+      });
+    if (jobId)
+      apiRequest<Target>(`/jobs/${encodeURIComponent(jobId)}`, options)
+        .then(setTarget)
+        .catch((e) => {
+          if (!controller.signal.aborted) setError(message(e));
+        });
+    return () => controller.abort();
+  }, [jobId, reload]);
+
+  async function act(label: string, action: () => Promise<string | void>) {
+    setError("");
+    setBusy(label);
+    try {
+      const next = await action();
+      if (next) router.push(`/resumes/${next}`);
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const filtered = resumes?.filter((record) =>
+    [record.title, record.target_job?.company, record.target_job?.title]
+      .join(" ")
+      .toLowerCase()
+      .includes(query.trim().toLowerCase()),
+  );
+  const postfix = jobId ? `?job_id=${encodeURIComponent(jobId)}` : "";
+  return (
+    <div className="page">
+      <header className="heading">
+        <div>
+          <h1>我的简历</h1>
+          <p>可导入 PDF、DOCX、Markdown 或 TXT，文件不超过 10 MB。</p>
+        </div>
+        <div className="row">
+          <Link className="button ghost" href={`/templates${postfix}`}>
+            <LayoutTemplate size={16} /> 浏览模板
+          </Link>
+          <ImportButton
+            disabled={!!busy}
+            onFile={(file) => void act("正在导入", async () => (await importFile(file)).id)}
+          />
+          <Link className="button" href={`/resumes/new${postfix}`}>
+            <FilePlus2 size={16} /> 新建简历
+          </Link>
+        </div>
+      </header>
+      {target && (
+        <section className={`panel between ${css.target}`}>
+          <div>
+            <h2>
+              {target.company} · {target.title}
+            </h2>
+            <p>选一份简历创建岗位副本，原稿会保留。</p>
+          </div>
+          <Link className="button secondary" href="/resumes">
+            退出定制
+          </Link>
+        </section>
+      )}
+      {error && !remove && <Notice retry={() => setReload((n) => n + 1)}>{error}</Notice>}
+      {busy && <div role="status">{busy}…</div>}
+      {resumes && resumes.length > 0 && (
+        <div className="between">
+          <strong>共 {resumes.length} 份</strong>
+          <input
+            className={css.search}
+            type="search"
+            aria-label="查找简历"
+            placeholder="查找标题、公司或岗位"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+      )}
+      {!filtered && !error && <Loading />}
+      {filtered?.length === 0 && (
+        <section className="panel stack">
+          <h2>{query ? "没有匹配的简历" : "准备第一份简历"}</h2>
+          {query ? (
+            <button className="button secondary" onClick={() => setQuery("")}>
+              清除筛选
+            </button>
+          ) : (
+            <div className="row">
+              <Link href={`/resumes/new${postfix}`} className="button">
+                从空白页开始
+              </Link>
+              <Link href={`/templates${postfix}`} className="button secondary">
+                从模板开始
+              </Link>
+            </div>
+          )}
+        </section>
+      )}
+      <div className={css.library}>
+        {filtered?.map((item) => {
+          const template = RESUME_TEMPLATES.find((t) => t.id === item.template_id);
+          return (
+            <article key={item.id} className={css.cover}>
+              <div className={css.mini}>
+                <Preview
+                  thumbnail
+                  paperId={`resume-${item.id}`}
+                  content={item.content_json}
+                  templateId={item.template_id}
+                  styleConfig={item.style_config}
+                />
+                <Link
+                  href={`/resumes/${item.id}`}
+                  className={css.expand}
+                  aria-label={`编辑 ${item.title}`}
+                />
+              </div>
+              <div className={css.caption}>
+                <div className="row">
+                  <h2>{item.title}</h2>
+                  {item.is_primary && <span className="badge">主简历</span>}
+                </div>
+                <p className="muted">
+                  {template?.name} · v{item.version} · {formatShortDate(item.updated_at)}
+                </p>
+                <p>
+                  {item.target_job
+                    ? `${item.target_job.company} · ${item.target_job.title}`
+                    : "通用简历"}
+                </p>
+                {!!item.pending_suggestions_count && (
+                  <Link href={`/resumes/${item.id}?review=1`}>
+                    {item.pending_suggestions_count} 条建议待处理
+                  </Link>
+                )}
+                <div className={`between ${css.tools}`}>
+                  <div className="row">
+                    <button
+                      type="button"
+                      className="icon-button"
+                      title="复制简历"
+                      aria-label={`复制 ${item.title}`}
+                      disabled={!!busy}
+                      onClick={() =>
+                        void act(
+                          "正在复制",
+                          async () =>
+                            (await post<DocumentRecord>(`/resumes/${item.id}/duplicate`)).id,
+                        )
+                      }
+                    >
+                      <Copy size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      title="删除简历"
+                      aria-label={`删除 ${item.title}`}
+                      disabled={!!busy}
+                      onClick={() => {
+                        setError("");
+                        setRemove(item);
+                      }}
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+                  {target ? (
+                    <button
+                      className="button"
+                      disabled={!!busy}
+                      onClick={() =>
+                        void act(
+                          "正在创建定制副本",
+                          async () => (await tailored(item.id, target.id)).resume.id + "?review=1",
+                        )
+                      }
+                    >
+                      创建定制副本
+                    </button>
+                  ) : (
+                    <Link className="button secondary" href={`/resumes/${item.id}`}>
+                      <PencilLine size={15} /> 继续编辑
+                    </Link>
+                  )}
+                </div>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+      {remove && (
+        <Dialog
+          title="删除简历"
+          onClose={() => {
+            if (!busy) setRemove(undefined);
+          }}
+        >
+          <div className="stack">
+            <p>删除「{remove.title}」后，历史版本和建议也会一并删除，无法恢复。</p>
+            {error && <Notice>{error}</Notice>}
+            <div className="row">
+              <button
+                className="button secondary"
+                disabled={!!busy}
+                onClick={() => setRemove(undefined)}
+              >
+                取消
+              </button>
+              <button
+                className="button danger"
+                disabled={!!busy}
+                onClick={() =>
+                  void act("正在删除", async () => {
+                    await apiRequest(`/resumes/${remove.id}`, { method: "DELETE" });
+                    setResumes((current) => current?.filter((item) => item.id !== remove.id));
+                    setRemove(undefined);
+                  })
+                }
+              >
+                确认删除
+              </button>
+            </div>
+          </div>
+        </Dialog>
+      )}
+    </div>
+  );
 }

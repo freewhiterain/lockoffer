@@ -146,6 +146,19 @@ async def test_initial_migration_round_trip_creates_schema_and_vector_index() ->
                 for ddl in indexes
             )
 
+            indexes_by_name = dict(
+                (
+                    await connection.execute(
+                        text(
+                            "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public'"
+                        )
+                    )
+                ).all()
+            )
+            assert "(user_id, created_at DESC, id)" in indexes_by_name["ix_job_descriptions_page"]
+            recovery = indexes_by_name["ix_async_jobs_recovery"]
+            assert "(id) WHERE" in recovery and "'pending'" in recovery and "'running'" in recovery
+
             history_index = await connection.scalar(
                 text(
                     "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' "

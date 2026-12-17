@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, text
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -11,6 +11,7 @@ from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 class JobDescription(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "job_descriptions"
+    __table_args__ = (Index("ix_job_descriptions_page", "user_id", text("created_at DESC"), "id"),)
 
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
     company: Mapped[str] = mapped_column(String(120), nullable=False)

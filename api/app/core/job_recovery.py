@@ -5,7 +5,7 @@ import logging
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
-from sqlalchemy import select
+from sqlalchemy import literal, select
 
 from app.core.database import AsyncSessionLocal
 from app.core.jobs import SessionFactory, execute_async_job
@@ -20,7 +20,10 @@ async def recover_jobs(session_factory: SessionFactory = AsyncSessionLocal) -> N
         query = (
             select(AsyncJob.id)
             .where(
-                AsyncJob.status.in_(("pending", "running")),
+                # PostgreSQL must see the partial index predicate even for generic plans.
+                AsyncJob.status.in_(
+                    [literal(value, literal_execute=True) for value in ("pending", "running")]
+                ),
                 AsyncJob.job_type.in_(("memory_recompute", "asr_transcribe", "doc_index")),
             )
             .order_by(AsyncJob.id)

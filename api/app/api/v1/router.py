@@ -11,6 +11,7 @@ from app.api.v1.memory import router as memory_router
 from app.api.v1.offers import router as offers_router
 from app.api.v1.resume_ai import router as resume_ai_router
 from app.api.v1.resumes import router as resumes_router
+from app.api.v1.review_queue import router as review_queue_router
 from app.api.v1.reviews import router as reviews_router
 from app.api.v1.schedules import router as schedules_router
 from app.api.v1.settings import router as settings_router
@@ -23,6 +24,7 @@ api_v1_router.include_router(auth_router, prefix="/auth", tags=["auth"])
 api_v1_router.include_router(chat_router, prefix="/chat", tags=["chat"])
 api_v1_router.include_router(dashboard_router, prefix="/dashboard", tags=["dashboard"])
 api_v1_router.include_router(memory_router, prefix="/memory", tags=["memory"])
+api_v1_router.include_router(review_queue_router, prefix="/memory", tags=["memory"])
 api_v1_router.include_router(offers_router, prefix="/offers", tags=["offers"])
 api_v1_router.include_router(jobs_router, prefix="/jobs", tags=["jobs"])
 api_v1_router.include_router(library_router, prefix="/library", tags=["library"])

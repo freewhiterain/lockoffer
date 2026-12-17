@@ -19,9 +19,15 @@ from app.models import (
     MemoryIssue,
     Resume,
     SprintPack,
+    User,
 )
 from app.schemas.sprint import SprintPackContent
-from app.services.interview_engine.blueprint import generate_questions
+from app.services.interview_engine.blueprint import (
+    clamp_difficulty,
+    generate_questions,
+    plan_blueprint,
+)
+from app.services.interview_engine.directions import resolve_direction
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
 
 _METRIC_RE = re.compile(
@@ -49,9 +55,7 @@ async def _owned_application(db, *, application_id: UUID, user_id: UUID):
         raise APIError(404, 40401, "岗位 JD 不存在")
     resume_id = application.resume_id
     resume = (
-        await db.scalar(
-            select(Resume).where(Resume.id == resume_id, Resume.user_id == user_id)
-        )
+        await db.scalar(select(Resume).where(Resume.id == resume_id, Resume.user_id == user_id))
         if resume_id is not None
         else None
     )
@@ -82,6 +86,7 @@ async def _build_content(db, *, application, job, resume, user_id: UUID) -> Spri
             InterviewSchedule.user_id == user_id,
             InterviewSchedule.application_id == application.id,
             InterviewSchedule.status == "upcoming",
+            InterviewSchedule.event_type == "interview",
             InterviewSchedule.start_at >= now,
         )
         .order_by(InterviewSchedule.start_at)
@@ -93,11 +98,31 @@ async def _build_content(db, *, application, job, resume, user_id: UUID) -> Spri
         else None
     )
 
+    direction = resolve_direction(
+        job_category=job.role_category,
+        job_title=job.title,
+        target_role=await db.scalar(select(User.target_role).where(User.id == user_id)),
+    )
+    required = {}
+    for item in job.parsed_requirements:
+        if not isinstance(item, dict):
+            continue
+        topic = normalize_topic(str(item.get("skill_tag", ""))) or normalize_topic(
+            str(item.get("text", ""))
+        )
+        if topic and (topic.topic_key not in required or item.get("must_have")):
+            required[topic.topic_key] = item
+    relevant = set(required) | {
+        key
+        for key, topic in TAXONOMY.items()
+        if topic.role_category in {direction.category, "behavior"}
+    }
     states = list(
         (
             await db.scalars(
                 select(KnowledgeState).where(
                     KnowledgeState.user_id == user_id,
+                    KnowledgeState.topic_key.in_(relevant),
                     KnowledgeState.status.in_(("gap", "at_risk")),
                 )
             )
@@ -133,11 +158,13 @@ async def _build_content(db, *, application, job, resume, user_id: UUID) -> Spri
                 "topic_key": topic.topic_key,
                 "topic_label": topic.topic_label,
                 "domain_group": topic.domain_group,
-                "quota_type": "jd" if source == "jd" else "memory",
+                "quota_type": source,
                 "priority": priority,
                 "jd_excerpt": excerpt if source == "jd" else "",
                 "previous_weakness": weakness,
-                "difficulty_level": 3,
+                "difficulty_level": clamp_difficulty(
+                    job.employment_type, requested=3, quota_type=source
+                ),
                 "resume_excerpt": "",
             }
 
@@ -158,10 +185,17 @@ async def _build_content(db, *, application, job, resume, user_id: UUID) -> Spri
                 .where(
                     InterviewSession.user_id == user_id,
                     InterviewSession.application_id == application.id,
+                    InterviewSession.status == "completed",
+                    InterviewSession.report_json["is_demo"].as_boolean().is_not(True),
+                    InterviewTurn.topic_key.in_(relevant),
+                    InterviewTurn.answer_text.is_not(None),
+                    InterviewTurn.evaluation_json["skipped"].as_boolean().is_not(True),
                     InterviewTurn.score.is_not(None),
                     InterviewTurn.score < 75,
                 )
-                .order_by(InterviewSession.created_at.desc(), InterviewTurn.turn_index)
+                .order_by(
+                    InterviewSession.completed_at.desc().nullslast(), InterviewTurn.turn_index
+                )
                 .limit(20)
             )
         ).all()
@@ -171,33 +205,30 @@ async def _build_content(db, *, application, job, resume, user_id: UUID) -> Spri
             turn.topic_key,
             priority=60 + (75 - (turn.score or 0)) / 10,
             source="memory",
-            weakness=f"最近模拟面试得分 {turn.score}，建议换场景复测。",
+            weakness=f"最近面试得分 {turn.score}，建议换场景复测。",
         )
 
-    for requirement in job.parsed_requirements:
-        if not isinstance(requirement, dict):
-            continue
-        topic = normalize_topic(
-            str(requirement.get("skill_tag", "")) or str(requirement.get("text", ""))
+    for key, requirement in required.items():
+        add_topic(
+            key,
+            priority=40 if requirement.get("must_have") else 20,
+            source="jd",
+            excerpt=str(requirement.get("text", ""))[:600],
         )
-        if topic is None:
-            topic = normalize_topic(str(requirement.get("text", "")))
-        if topic is not None:
-            add_topic(
-                topic.topic_key,
-                priority=40 if requirement.get("must_have") else 20,
-                source="jd",
-                excerpt=str(requirement.get("text", ""))[:600],
-            )
-    if not ranked:
-        for topic_key in ("arch.system_design", "redis.persistence", "beh.project_ownership"):
-            add_topic(topic_key, priority=1, source="memory")
+    if len(ranked) < 5:
+        baseline = plan_blueprint(
+            candidates={},
+            role_category=direction.category,
+            total_questions=5,
+            focus_topic_keys=["beh.project_ownership"],
+            days_until=2,
+            employment_type=job.employment_type,
+        )
+        for slot in baseline.slots:
+            add_topic(slot.topic_key, priority=2 if slot.is_focus else 1, source=slot.quota_type)
 
     winners = sorted(ranked.values(), key=lambda item: (-item["priority"], item["topic_key"]))[:5]
-    slots = [
-        {**candidate, "order": index}
-        for index, candidate in enumerate(winners, start=1)
-    ]
+    slots = [{**candidate, "order": index} for index, candidate in enumerate(winners, start=1)]
     questions = await generate_questions(slots)
     question_by_topic = {question.topic_key: question for question in questions}
     top_questions = [

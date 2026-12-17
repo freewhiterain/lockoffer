@@ -11,7 +11,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.question_bank import QuestionBankItem
+from app.models.question_review import QuestionReview
 from app.providers.embedding import EmbeddingProvider, create_embedding_provider
+from app.providers.question_search import fingerprint as text_fingerprint
 from app.services.interview_engine.blueprint import BlueprintSlot
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
 
@@ -43,6 +45,28 @@ def _embedding_search_text(item: Mapping[str, Any]) -> str:
                 parts.append(str(entry.get("point") or ""))
                 parts.append(str(entry.get("detail") or ""))
     return "\n".join(part for part in parts if part.strip())[:2000]
+
+
+async def indexed_bank_values(
+    items: Sequence[Mapping[str, Any]], provider: EmbeddingProvider
+) -> list[dict[str, Any]]:
+    """Prepare vectors before acquiring any publication locks."""
+    texts = [_embedding_search_text(item) for item in items]
+    vectors = await provider.embed(texts)
+    indexed = []
+    for item, vector, search_text in zip(items, vectors, texts, strict=True):
+        if len(vector) != EMBEDDING_DIMENSIONS or any(
+            not math.isfinite(float(val)) for val in vector
+        ):
+            raise ValueError("invalid question bank embedding vector")
+        indexed.append(
+            {
+                **item,
+                "embedding": [float(val) for val in vector],
+                "tsv": func.to_tsvector("simple", search_text),
+            }
+        )
+    return indexed
 
 
 async def upsert_question_bank_items(
@@ -120,22 +144,25 @@ async def upsert_question_bank_items(
     total_upserted = 0
     for start in range(0, len(normalized), batch_size):
         chunk = normalized[start : start + batch_size]
-        texts = [_embedding_search_text(item) for item in chunk]
-        vectors = await provider.embed(texts)
-        for item, vector, search_text in zip(chunk, vectors, texts, strict=True):
-            if len(vector) != EMBEDDING_DIMENSIONS or any(
-                not math.isfinite(float(val)) for val in vector
-            ):
-                raise ValueError("invalid question bank embedding vector")
+        # Imported rows may carry different legacy fingerprints even for identical text.
+        keys = [text_fingerprint(item["question_text"]) for item in chunk]
+        protected = set(
+            await session.scalars(
+                select(QuestionReview.published_fingerprint).where(
+                    QuestionReview.published_fingerprint.in_(keys)
+                )
+            )
+        )
+        chunk = [item for item, key in zip(chunk, keys, strict=True) if key not in protected]
+        if not chunk:
+            continue
+        for item in await indexed_bank_values(chunk, provider):
             stmt = (
                 pg_insert(QuestionBankItem)
-                .values(
-                    **item,
-                    embedding=[float(val) for val in vector],
-                    tsv=func.to_tsvector("simple", search_text),
-                )
+                .values(**item)
                 .on_conflict_do_update(
                     index_elements=[QuestionBankItem.fingerprint],
+                    where=QuestionBankItem.source_type != "community_review",
                     set_={
                         "topic_label": item["topic_label"],
                         "role_category": item["role_category"],
@@ -148,14 +175,15 @@ async def upsert_question_bank_items(
                         "company_tags": item["company_tags"],
                         "source_type": item["source_type"],
                         "source_refs": item["source_refs"],
-                        "embedding": [float(val) for val in vector],
-                        "tsv": func.to_tsvector("simple", search_text),
+                        "embedding": item["embedding"],
+                        "tsv": item["tsv"],
                         "is_active": item["is_active"],
                     },
                 )
             )
-            await session.execute(stmt)
-            total_upserted += 1
+            result = await session.execute(stmt.returning(QuestionBankItem.id))
+            if result.scalar_one_or_none() is not None:
+                total_upserted += 1
     await session.flush()
     return total_upserted
 
@@ -235,9 +263,7 @@ async def search_question_bank(
         vectors = await provider.embed([cleaned_query])
         vector = [float(v) for v in vectors[0]]
         embedding_literal = "[" + ",".join(f"{v:.8f}" for v in vector) + "]"
-        escaped = (
-            cleaned_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        )
+        escaped = cleaned_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         await session.execute(text("SET LOCAL hnsw.ef_search = 80"))
         where_parts = ["is_active IS TRUE"]
         params: dict[str, Any] = {

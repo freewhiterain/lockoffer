@@ -33,6 +33,24 @@ def get_review_job_executor() -> ReviewJobExecutor:
     return execute_async_job
 
 
+async def _review_resume(
+    db: AsyncSession, user_id: UUID, application: Application | None, resume_id: UUID | None
+) -> Resume | None:
+    linked_id = application.resume_id if application else None
+    selected_id = resume_id or linked_id
+    if selected_id is None:
+        return None
+    resume = await db.scalar(
+        select(Resume).where(Resume.id == selected_id, Resume.user_id == user_id)
+    )
+    # A stale application link may be absent, but an explicit selection must resolve.
+    if resume_id is not None and resume is None:
+        raise APIError(404, 40401, "关联的简历不存在")
+    if linked_id is not None and linked_id != selected_id:
+        raise APIError(404, 40401, "关联的投递记录不存在")
+    return resume
+
+
 async def _owned_binding(
     db: AsyncSession,
     *,
@@ -66,25 +84,7 @@ async def _owned_binding(
         if application is not None and application.job_id != job.id:
             raise APIError(404, 40401, "关联的投递记录不存在")
 
-    resume = None
-    if resume_id is not None:
-        resume = await db.scalar(
-            select(Resume).where(Resume.id == resume_id, Resume.user_id == user_id)
-        )
-        if resume is None:
-            raise APIError(404, 40401, "关联的简历不存在")
-
-    if application is not None and application.resume_id is not None:
-        if resume is not None and application.resume_id != resume.id:
-            raise APIError(404, 40401, "关联的投递记录不存在")
-        if resume is None:
-            resume = await db.scalar(
-                select(Resume).where(
-                    Resume.id == application.resume_id,
-                    Resume.user_id == user_id,
-                )
-            )
-
+    resume = await _review_resume(db, user_id, application, resume_id)
     return application, job, resume
 
 

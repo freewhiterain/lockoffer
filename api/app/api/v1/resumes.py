@@ -49,29 +49,29 @@ def _normalized_style_config(raw: Any) -> dict[str, Any]:
     return defaults
 
 
+def _experience_lines(item: dict[str, Any]) -> list[str]:
+    header = " ".join(str(item[k]) for k in ("company", "name", "role") if item.get(k))
+    lines = [header]
+    stack = item.get("tech_stack")
+    if isinstance(stack, list) and stack:
+        lines.append("技术栈：" + ", ".join(str(t) for t in stack))
+    for bullet in item.get("bullets") or []:
+        if isinstance(bullet, dict) and bullet.get("text"):
+            lines.append(str(bullet["text"]))
+    return lines
+
+
 def _resume_plain_text(content: Any) -> str:
     if not isinstance(content, dict):
         return ""
     lines: list[str] = []
-    basics = content.get("basics") or {}
+    basics = content.get("basics")
     if isinstance(basics, dict):
-        for key in ("name", "headline"):
-            if basics.get(key):
-                lines.append(str(basics[key]))
+        lines.extend(str(basics[key]) for key in ("name", "headline") if basics.get(key))
     for section in ("internships", "projects"):
         for item in content.get(section) or []:
-            if not isinstance(item, dict):
-                continue
-            header = " ".join(
-                str(item.get(k, "")) for k in ("company", "name", "role") if item.get(k)
-            ).strip()
-            if header:
-                lines.append(header)
-            if isinstance(item.get("tech_stack"), list) and item["tech_stack"]:
-                lines.append("技术栈：" + ", ".join(str(t) for t in item["tech_stack"]))
-            for bullet in item.get("bullets") or []:
-                if isinstance(bullet, dict) and bullet.get("text"):
-                    lines.append(str(bullet["text"]))
+            if isinstance(item, dict):
+                lines.extend(_experience_lines(item))
     for skill in content.get("skills") or []:
         if isinstance(skill, dict) and (skill.get("category") or skill.get("items")):
             lines.append(f"{skill.get('category', '')}：{skill.get('items', '')}")

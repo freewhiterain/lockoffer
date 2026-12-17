@@ -6,8 +6,6 @@ from httpx import AsyncClient, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
-from app.core.security import create_token
 from app.models import (
     Application,
     AsyncJob,
@@ -16,20 +14,12 @@ from app.models import (
     InterviewTurn,
     JobDescription,
     MemorySource,
-    User,
 )
 
 SESSIONS = "/api/v1/interviews/sessions"
 
 
-@pytest.fixture(autouse=True)
-async def owner(client: AsyncClient, db_session: AsyncSession) -> User:
-    user = User(email="practice@example.com", password_hash="unused", name="面试练习")
-    db_session.add(user)
-    await db_session.flush()
-    token = create_token(str(user.id), token_type="access", settings=get_settings())
-    client.headers["Authorization"] = f"Bearer {token}"
-    return user
+pytestmark = pytest.mark.usefixtures("api_user")
 
 
 def _assert_error(response: Response, status: int, code: int) -> None:
@@ -54,10 +44,10 @@ async def _assert_no_learning_writes(db: AsyncSession) -> None:
     ids=["notice-before-interview", "notice-only", "explicit-deadline"],
 )
 async def test_creation_ignores_result_notices_when_selecting_strategy(
-    client, db_session, owner, interview_scheduled, override, days, mode
+    client, db_session, api_user, interview_scheduled, override, days, mode
 ):
     job = JobDescription(
-        user_id=owner.id,
+        user_id=api_user.id,
         company="测试公司",
         title="后端研发",
         role_category="backend",
@@ -66,7 +56,7 @@ async def test_creation_ignores_result_notices_when_selecting_strategy(
     )
     db_session.add(job)
     await db_session.flush()
-    application = Application(user_id=owner.id, job_id=job.id, stage="interview_1")
+    application = Application(user_id=api_user.id, job_id=job.id, stage="interview_1")
     db_session.add(application)
     await db_session.flush()
     now = datetime.now(UTC)
@@ -77,7 +67,7 @@ async def test_creation_ignores_result_notices_when_selecting_strategy(
         start = now + timedelta(hours=hours)
         db_session.add(
             InterviewSchedule(
-                user_id=owner.id,
+                user_id=api_user.id,
                 application_id=application.id,
                 title=event_type,
                 event_type=event_type,
@@ -193,9 +183,9 @@ async def test_finished_session_rejects_further_answers_and_skips(client, db_ses
     ("kind", "status"), [("mock_interview", "cancelled"), ("real_audio_review", "processing")]
 )
 async def test_finish_rejects_cancelled_or_recorded_sessions(
-    client, db_session, owner, kind, status
+    client, db_session, api_user, kind, status
 ):
-    session = InterviewSession(user_id=owner.id, session_kind=kind, status=status)
+    session = InterviewSession(user_id=api_user.id, session_kind=kind, status=status)
     db_session.add(session)
     await db_session.commit()
     _assert_error(await client.post(f"{SESSIONS}/{session.id}/finish"), 409, 40901)

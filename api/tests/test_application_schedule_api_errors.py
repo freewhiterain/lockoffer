@@ -6,8 +6,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
-from app.core.security import create_token
-from app.models import Application, InterviewSchedule, JobDescription, User
+from app.models import Application, InterviewSchedule, JobDescription
 
 APPLICATIONS = "/api/v1/applications"
 SCHEDULES = "/api/v1/schedules"
@@ -15,14 +14,7 @@ START = datetime(2030, 5, 6, 9, tzinfo=UTC)
 HOUR = timedelta(hours=1)
 
 
-@pytest.fixture(autouse=True)
-async def owner(client, db_session):
-    user = User(email="board@example.org", name="求职者", password_hash="unused")
-    db_session.add(user)
-    await db_session.flush()
-    token = create_token(str(user.id), token_type="access")
-    client.headers["Authorization"] = f"Bearer {token}"
-    return user
+pytestmark = pytest.mark.usefixtures("api_user")
 
 
 def _error(response, status, code):
@@ -36,9 +28,9 @@ def _error(response, status, code):
 
 
 @pytest.fixture
-async def card(db_session, owner):
+async def card(db_session, api_user):
     job = JobDescription(
-        user_id=owner.id,
+        user_id=api_user.id,
         company="青松",
         title="后端",
         role_category="backend",
@@ -47,7 +39,7 @@ async def card(db_session, owner):
     )
     db_session.add(job)
     await db_session.flush()
-    row = Application(user_id=owner.id, job_id=job.id, stage="applied", notes="原备注")
+    row = Application(user_id=api_user.id, job_id=job.id, stage="applied", notes="原备注")
     db_session.add(row)
     await db_session.commit()
     return row

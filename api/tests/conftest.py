@@ -9,8 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.core.config import get_settings
 from app.core.database import get_db_session
+from app.core.security import create_token
 from app.main import app
-from app.models import Base
+from app.models import Base, User
 
 
 @pytest_asyncio.fixture
@@ -85,3 +86,14 @@ async def client(
             yield test_client
     finally:
         app.dependency_overrides.pop(get_db_session, None)
+
+
+@pytest_asyncio.fixture
+async def api_user(client: AsyncClient, db_session: AsyncSession) -> User:
+    """A signed-in client and its owner in this test's isolated transaction."""
+    user = User(name="练习者", email="practice@example.org", password_hash="unused")
+    db_session.add(user)
+    await db_session.commit()
+    token = create_token(str(user.id), token_type="access")
+    client.headers["Authorization"] = f"Bearer {token}"
+    return user

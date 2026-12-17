@@ -7,8 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from app.core.config import get_settings
-from app.core.security import create_token
-from app.models import QuestionCandidate, QuestionReview, User
+from app.models import QuestionCandidate, QuestionReview
 from app.providers.embedding import MockEmbeddingProvider
 from app.providers.question_search import QuestionSearch, fingerprint
 from app.services.interview_engine import discovery, question_bank
@@ -18,14 +17,7 @@ CANDIDATES = f"{BANK}/candidates"
 ROLE = "游戏策划"
 
 
-@pytest.fixture(autouse=True)
-async def owner(client, db_session):
-    user = User(email="search@example.org", name="练习者", password_hash="unused")
-    db_session.add(user)
-    await db_session.flush()
-    token = create_token(str(user.id), token_type="access")
-    client.headers["Authorization"] = f"Bearer {token}"
-    return user
+pytestmark = pytest.mark.usefixtures("api_user")
 
 
 def _assert_error(response, status, code):
@@ -80,9 +72,9 @@ async def test_invalid_search_request_never_reaches_web(client, db_session, monk
     assert await db_session.scalar(select(QuestionCandidate.id)) is None
 
 
-def _candidate(owner, question, feedback):
+def _candidate(api_user, question, feedback):
     return QuestionCandidate(
-        user_id=owner.id,
+        user_id=api_user.id,
         role_key=ROLE,
         fingerprint=fingerprint(question),
         question_text=question,
@@ -94,16 +86,16 @@ def _candidate(owner, question, feedback):
 
 
 async def test_unresponsive_engines_keep_local_and_useful_only(
-    client, db_session, owner, monkeypatch
+    client, db_session, api_user, monkeypatch
 ):
     await question_bank.upsert_question_bank_items(
         db_session,
         [{"question_text": "游戏策划如何分析数据库的索引失效？", "topic_key": "mysql.index"}],
         embedding_provider=MockEmbeddingProvider(),
     )
-    saved = _candidate(owner, "如何衡量玩家的留存率？", "useful")
-    ignored = _candidate(owner, "如何评估关卡难度？", "irrelevant")
-    expired = _candidate(owner, "如何设计游戏引导？", None)
+    saved = _candidate(api_user, "如何衡量玩家的留存率？", "useful")
+    ignored = _candidate(api_user, "如何评估关卡难度？", "irrelevant")
+    expired = _candidate(api_user, "如何设计游戏引导？", None)
     db_session.add_all([saved, ignored, expired])
     await db_session.commit()
     previous_fetch = saved.fetched_at
@@ -129,9 +121,9 @@ async def test_unresponsive_engines_keep_local_and_useful_only(
 
 
 async def test_rejected_feedback_and_reviewed_contribution_preserve_private_vote(
-    client, db_session, owner
+    client, db_session, api_user
 ):
-    row = _candidate(owner, "如何评估版本更新后的玩家流失？", "useful")
+    row = _candidate(api_user, "如何评估版本更新后的玩家流失？", "useful")
     review = QuestionReview(
         fingerprint=row.fingerprint, decision="reject", reason="题干不完整", signals={}
     )

@@ -10,9 +10,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.api.v1 import jobs, memory
 from app.core.database import get_db_session
 from app.core.responses import APIError
-from app.core.security import create_token
 from app.main import app
-from app.models import AsyncJob, JobDescription, MemoryIssue, MemorySource, User
+from app.models import AsyncJob, JobDescription, MemoryIssue, MemorySource
 
 JOBS = "/api/v1/jobs"
 SOURCES = "/api/v1/memory/sources"
@@ -28,24 +27,14 @@ def _error(response, status, code):
     return payload["data"]
 
 
-@pytest.fixture
-async def owner(client, db_session):
-    user = User(email="jobs@example.org", password_hash="unused", name="晓月")
-    db_session.add(user)
-    await db_session.commit()
-    token = create_token(str(user.id), token_type="access")
-    client.headers["Authorization"] = f"Bearer {token}"
-    return user.id
-
-
 @pytest.mark.parametrize("params", [{"page": 0}, {"page": 1_000_001}, {"page_size": 101}])
-async def test_job_list_rejects_out_of_range_pages(client, owner, params):
+async def test_job_list_rejects_out_of_range_pages(client, api_user, params):
     _error(await client.get(JOBS, params=params), 400, 40001)
 
 
 @pytest.mark.parametrize("failure", ["invalid", "timeout", "short", "long"])
 async def test_unusable_job_page_does_not_start_parsing_or_learning(
-    client, owner, db_session, monkeypatch, failure
+    client, api_user, db_session, monkeypatch, failure
 ):
     async def fetch(url):
         if failure == "invalid":
@@ -66,7 +55,7 @@ async def test_unusable_job_page_does_not_start_parsing_or_learning(
 
 
 async def test_failed_reparse_preserves_manual_edits_and_sources(
-    client, owner, db_session, monkeypatch
+    client, api_user, db_session, monkeypatch
 ):
     saved = await client.post(JOBS, json={"raw_text": RAW, "company": "青松", "title": "后端主管"})
     assert saved.status_code == 201
@@ -87,7 +76,7 @@ async def test_failed_reparse_preserves_manual_edits_and_sources(
 
 @pytest.mark.parametrize("invalid_field", ["title", "company"])
 async def test_invalid_job_patch_does_not_stage_changes_to_other_fields(
-    client, owner, db_session, invalid_field
+    client, api_user, db_session, invalid_field
 ):
     response = await client.post(JOBS, json={"raw_text": RAW, "company": "青松", "title": "后端"})
     path = f"{JOBS}/{response.json()['data']['id']}"
@@ -98,9 +87,9 @@ async def test_invalid_job_patch_does_not_stage_changes_to_other_fields(
     assert (await client.get(path)).json()["data"] == snapshot
 
 
-async def test_invalid_memory_actions_keep_evidence_and_status(client, db_session, owner):
+async def test_invalid_memory_actions_keep_evidence_and_status(client, db_session, api_user):
     issue = MemoryIssue(
-        user_id=owner,
+        user_id=api_user.id,
         issue_key="mysql-index",
         issue_type="knowledge_gap",
         topic_key="mysql.index",
@@ -121,7 +110,7 @@ async def test_invalid_memory_actions_keep_evidence_and_status(client, db_sessio
     assert await db_session.scalar(select(AsyncJob.id)) is None
 
 
-async def test_deleted_memory_source_stays_deleted_after_job_edit(client, owner, db_session):
+async def test_deleted_memory_source_stays_deleted_after_job_edit(client, api_user, db_session):
     saved = await client.post(JOBS, json={"raw_text": RAW, "company": "青松", "title": "后端"})
     path = f"{JOBS}/{saved.json()['data']['id']}"
     (source,) = (await client.get(SOURCES)).json()["data"]

@@ -4,8 +4,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.api.v1 import offers, settings, speech
-from app.core.security import create_token
-from app.models import User
 
 MODELS = "/api/v1/settings/models"
 PING = "/api/v1/settings/ai-ping"
@@ -14,14 +12,7 @@ OFFERS = "/api/v1/offers"
 PROFILE = {"name": "面试助手", "base_url": "https://example.org/v1", "model_fast": "small"}
 
 
-@pytest.fixture(autouse=True)
-async def owner(client, db_session):
-    user = User(email="settings@example.org", name="练习者", password_hash="unused")
-    db_session.add(user)
-    await db_session.commit()
-    token = create_token(str(user.id), token_type="access")
-    client.headers["Authorization"] = f"Bearer {token}"
-    return user
+pytestmark = pytest.mark.usefixtures("api_user")
 
 
 def _error(response, status=400, code=40001):

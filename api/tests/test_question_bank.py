@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import io
+import sys
 from uuid import uuid4
 
 import pytest
@@ -12,6 +14,7 @@ from app.models.users import User
 from app.providers.embedding import MockEmbeddingProvider
 from app.providers.llm import MockLLMProvider
 from app.schemas.interviews import InterviewSessionCreateBody
+from app.scripts import ingest_question_bank
 from app.services.interview_engine.question_bank import (
     search_question_bank,
     upsert_question_bank_items,
@@ -23,6 +26,71 @@ from app.services.interview_engine.sessions import (
     score_answer,
 )
 from app.services.rag.retriever import hybrid_search_chunks
+
+
+@pytest.mark.parametrize(
+    ("source", "ids"),
+    [
+        ('{\n  "fingerprint": "a"\n}', ["a"]),
+        ('{\n  "questions": [\n    {"fingerprint": "a"}\n  ]\n}', ["a"]),
+        ('\ufeff{"questions": [{"fingerprint": "a"}]}', ["a"]),
+        ('[\n {"fingerprint": "a"},\n {"fingerprint": "b"}\n]', ["a", "b"]),
+        ('{"fingerprint": "a"}\n\n{"questions": [{"fingerprint": "b"}]}', ["a", "b"]),
+    ],
+)
+def test_ingest_accepts_pretty_printed_json_and_jsonl(monkeypatch, source, ids):
+    collected = []
+
+    async def collect(items):
+        collected.extend(items)
+        return len(items)
+
+    monkeypatch.setattr(sys, "argv", ["ingest_question_bank", "--stdin"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(source))
+    monkeypatch.setattr(ingest_question_bank, "ingest_questions", collect)
+    ingest_question_bank.main()
+    assert collected == [{"fingerprint": key} for key in ids]
+
+
+def test_ingest_rejects_invalid_records_before_writing_any_questions():
+    with pytest.raises(ValueError, match="line 3"):
+        ingest_question_bank.parse_questions('{"fingerprint": "a"}\n\n{"fingerprint":')
+    with pytest.raises(ValueError, match="question object"):
+        ingest_question_bank.parse_questions('{"questions": [{"fingerprint": "a"}, null]}')
+
+
+async def test_reimport_keeps_topic_and_level_in_sync_with_the_revised_question(db_session):
+    original = {
+        "fingerprint": "legacy-question",
+        "topic_key": "redis.persistence",
+        "difficulty_level": 1,
+        "question_text": "如何选择 Redis 的持久化模式？",
+    }
+    revised = {
+        **original,
+        "topic_key": "database.postgresql",
+        "difficulty_level": 3,
+        "question_text": "如何评估 PostgreSQL 的表膨胀并调整自动清理策略？",
+    }
+    for item in (original, revised):
+        assert await upsert_question_bank_items(db_session, [item]) == 1
+
+    [stored] = (await db_session.scalars(select(QuestionBankItem))).all()
+    assert stored.question_text == revised["question_text"]
+    assert stored.topic_key == revised["topic_key"]
+    assert stored.difficulty_level == revised["difficulty_level"]
+
+
+async def test_import_does_not_activate_false_or_unknown_flags(db_session):
+    item = {
+        "topic_key": "redis.persistence",
+        "question_text": "如何选择 Redis 的持久化模式？",
+        "is_active": "false",
+    }
+    assert await upsert_question_bank_items(db_session, [item]) == 1
+    assert await search_question_bank(db_session) == ([], 0)
+    with pytest.raises(ValueError, match="is_active"):
+        await upsert_question_bank_items(db_session, [{**item, "is_active": "unknown"}])
 
 
 @pytest.mark.asyncio
@@ -465,9 +533,7 @@ async def test_library_preview_deduplicates_overlapping_chunks_with_same_heading
     )
     await db_session.commit()
 
-    preview = await client.get(
-        f"/api/v1/library/documents/{document.id}/preview", headers=headers
-    )
+    preview = await client.get(f"/api/v1/library/documents/{document.id}/preview", headers=headers)
     assert preview.status_code == 200
     rendered = preview.json()["data"]["content"]
     assert rendered.count("### Lock handling") == 1

@@ -6,6 +6,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +19,7 @@ from app.services.interview_engine.blueprint import BlueprintSlot
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
 
 EMBEDDING_DIMENSIONS = 1024
+_ACTIVE_FLAG = TypeAdapter(bool)
 
 
 def make_question_fingerprint(
@@ -79,7 +81,7 @@ async def upsert_question_bank_items(
     """Idempotently upsert structured interview questions with pgvector + TSVECTOR."""
     normalized: list[dict[str, Any]] = []
     seen_fps: set[str] = set()
-    for raw in items:
+    for index, raw in enumerate(items, 1):
         if raw.get("source_type") == "community_review":
             # Reserved for the reviewer transaction that also inserts the audit row.
             continue
@@ -99,6 +101,10 @@ async def upsert_question_bank_items(
         if fp in seen_fps:
             continue
         seen_fps.add(fp)
+        try:
+            is_active = _ACTIVE_FLAG.validate_python(raw.get("is_active", True))
+        except ValidationError:
+            raise ValueError(f"Question {index}: is_active must be a boolean") from None
         rubric = raw.get("rubric_json") if isinstance(raw.get("rubric_json"), list) else []
         followups = (
             [str(x).strip() for x in raw.get("followups_json", []) if str(x).strip()]
@@ -136,7 +142,7 @@ async def upsert_question_bank_items(
                 "company_tags": company_tags[:8],
                 "source_type": str(raw.get("source_type") or "gpt_refined")[:40],
                 "source_refs": source_refs[:8],
-                "is_active": bool(raw.get("is_active", True)),
+                "is_active": is_active,
             }
         )
 
@@ -166,29 +172,12 @@ async def upsert_question_bank_items(
         if not chunk:
             continue
         for item in await indexed_bank_values(chunk, provider):
-            stmt = (
-                pg_insert(QuestionBankItem)
-                .values(**item)
-                .on_conflict_do_update(
-                    index_elements=[QuestionBankItem.fingerprint],
-                    where=QuestionBankItem.source_type != "community_review",
-                    set_={
-                        "topic_label": item["topic_label"],
-                        "role_category": item["role_category"],
-                        "domain_group": item["domain_group"],
-                        "question_text": item["question_text"],
-                        "rubric_json": item["rubric_json"],
-                        "followups_json": item["followups_json"],
-                        "reference_outline": item["reference_outline"],
-                        "common_pitfalls": item["common_pitfalls"],
-                        "company_tags": item["company_tags"],
-                        "source_type": item["source_type"],
-                        "source_refs": item["source_refs"],
-                        "embedding": item["embedding"],
-                        "tsv": item["tsv"],
-                        "is_active": item["is_active"],
-                    },
-                )
+            # Legacy fingerprints may stay stable when the topic or difficulty changes.
+            stmt = pg_insert(QuestionBankItem).values(**item)
+            stmt = stmt.on_conflict_do_update(
+                index_elements=[QuestionBankItem.fingerprint],
+                where=QuestionBankItem.source_type != "community_review",
+                set_={name: stmt.excluded[name] for name in item if name != "fingerprint"},
             )
             result = await session.execute(stmt.returning(QuestionBankItem.id))
             if result.scalar_one_or_none() is not None:

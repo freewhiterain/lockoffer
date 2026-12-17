@@ -11,6 +11,33 @@ from app.core.database import AsyncSessionLocal
 from app.services.interview_engine.question_bank import upsert_question_bank_items
 
 
+def parse_questions(raw_text: str) -> list[dict[str, Any]]:
+    """Accept a JSON object, array, or a stream of JSONL records."""
+    text = raw_text.removeprefix("\ufeff")
+    if not text.strip():
+        return []
+    try:
+        documents = [json.loads(text)]
+    except json.JSONDecodeError as exc:
+        if exc.msg != "Extra data":
+            raise
+        documents = []
+        for number, line in enumerate(text.splitlines(), 1):
+            if line.strip():
+                try:
+                    documents.append(json.loads(line))
+                except json.JSONDecodeError as error:
+                    raise ValueError(f"Invalid JSONL at line {number}: {error.msg}") from None
+
+    items: list[dict[str, Any]] = []
+    for document in documents:
+        rows = document.get("questions", [document]) if isinstance(document, dict) else document
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError("Expected a question object or a list of question objects")
+        items.extend(rows)
+    return items
+
+
 async def ingest_questions(items: list[dict[str, Any]]) -> int:
     async with AsyncSessionLocal() as session:
         count = await upsert_question_bank_items(session, items, batch_size=32)
@@ -23,7 +50,7 @@ def main() -> None:
         description="Idempotently import refined question_bank JSON/JSONL into PostgreSQL."
     )
     parser.add_argument("--input", type=Path, help="Path to JSON or JSONL file")
-    parser.add_argument("--stdin", action="store_true", help="Read JSONL from stdin")
+    parser.add_argument("--stdin", action="store_true", help="Read JSON or JSONL from stdin")
     args = parser.parse_args()
 
     raw_text: str
@@ -34,32 +61,11 @@ def main() -> None:
     else:
         raise SystemExit("Provide --input <file> or --stdin")
 
-    stripped = raw_text.strip()
-    if not stripped:
-        print("DONE: upserted=0", flush=True)
-        return
-
-    items: list[dict[str, Any]]
-    if stripped.startswith("["):
-        items = json.loads(stripped)
-    elif stripped.startswith("{") and "\n" not in stripped:
-        parsed = json.loads(stripped)
-        items = parsed.get("questions", [parsed]) if isinstance(parsed, dict) else []
-    else:
-        items = []
-        for line in stripped.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            parsed = json.loads(line)
-            if isinstance(parsed, dict) and "questions" in parsed and isinstance(
-                parsed["questions"], list
-            ):
-                items.extend(parsed["questions"])
-            elif isinstance(parsed, dict):
-                items.append(parsed)
-
-    upserted = asyncio.run(ingest_questions(items))
+    try:
+        items = parse_questions(raw_text)
+        upserted = asyncio.run(ingest_questions(items)) if items else 0
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
     print(f"DONE: upserted={upserted}", flush=True)
 
 

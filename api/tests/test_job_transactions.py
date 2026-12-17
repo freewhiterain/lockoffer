@@ -1,6 +1,8 @@
 """Worker invariants across independent PostgreSQL transactions."""
 
 import asyncio
+import subprocess
+import sys
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -9,6 +11,7 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core import jobs
+from app.core.job_recovery import recover_jobs
 from app.models import (
     AsyncJob,
     InterviewSession,
@@ -60,6 +63,102 @@ async def pending(test_engine):
         job = AsyncJob(user_id=user.id, job_type="memory_recompute", status="pending")
         db.add(job)
     return factory, job, source
+
+
+async def test_recovery_skips_active_worker_and_resumes_cancelled_one(pending, monkeypatch):
+    factory, job, _ = pending
+    execute = jobs._run_job
+    ready = asyncio.Event()
+    attempts = []
+
+    async def pause(db, row, report):
+        attempts.append(row.id)
+        result = await execute(db, row, report)
+        if len(attempts) == 1:
+            ready.set()
+            await asyncio.Event().wait()
+        return result
+
+    monkeypatch.setattr(jobs, "_run_job", pause)
+    async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+        original = group.create_task(jobs.execute_async_job(job.id, session_factory=factory))
+        await ready.wait()
+        await recover_jobs(factory)
+        assert attempts == [job.id]
+        original.cancel()
+    await asyncio.gather(recover_jobs(factory), recover_jobs(factory))
+    assert attempts == [job.id, job.id]
+    async with factory() as reader:
+        assert (await reader.get(AsyncJob, job.id)).status == "completed"
+        assert await reader.scalar(select(func.count()).select_from(MemoryObservation)) == 1
+
+
+_WORKER = """
+import asyncio, sys
+from uuid import UUID
+from sqlalchemy.ext.asyncio import create_async_engine
+from app.core.config import get_settings
+from app.core.database import AsyncSessionLocal
+from app.core import jobs
+from app.main import app
+from app.models import AsyncJob
+
+async def main(schema, job_id, mode):
+    engine = create_async_engine(
+        get_settings().database_url_test,
+        connect_args={"server_settings": {"search_path": f"{schema},public"}},
+    )
+    AsyncSessionLocal.configure(bind=engine)
+    job_id = UUID(job_id)
+    if mode == "interrupt":
+        run = jobs._run_job
+        async def block(db, row, report):
+            await run(db, row, report)
+            await report(99)
+            await asyncio.Event().wait()
+        jobs._run_job = block
+        await jobs.execute_async_job(job_id)
+        raise AssertionError("worker did not reach the interruption point")
+    async with app.router.lifespan_context(app):
+        async with asyncio.timeout(10):
+            while True:
+                async with AsyncSessionLocal() as db:
+                    if (await db.get(AsyncJob, job_id)).status == "completed":
+                        break
+                await asyncio.sleep(.05)
+    await engine.dispose()
+
+asyncio.run(main(*sys.argv[1:]))
+"""
+
+
+async def test_process_restart_recovers_interrupted_projection_once(pending):
+    factory, job, _ = pending
+    async with factory() as reader:
+        schema = await reader.scalar(select(func.current_schema()))
+    args = [sys.executable, "-c", _WORKER, schema, str(job.id)]
+    with subprocess.Popen([*args, "interrupt"]) as worker:
+        try:
+            async with asyncio.timeout(20):
+                while True:
+                    assert worker.poll() is None
+                    async with factory() as reader:
+                        if (await reader.get(AsyncJob, job.id)).progress == 99:
+                            break
+                    await asyncio.sleep(0.05)
+        finally:
+            worker.kill()
+            worker.wait(timeout=5)
+    async with factory() as reader:
+        assert (await reader.get(AsyncJob, job.id)).status == "running"
+        assert await reader.scalar(select(MemoryObservation.id)) is None
+    await asyncio.to_thread(subprocess.run, [*args, "restart"], check=True, timeout=25)
+    await recover_jobs(factory)
+    async with factory() as reader:
+        restored = await reader.get(AsyncJob, job.id)
+        assert restored.status == "completed" and restored.progress == 100
+        assert restored.result["observations"] == 1
+        assert await reader.scalar(select(func.count()).select_from(MemoryObservation)) == 1
 
 
 async def test_progress_is_visible_without_publishing_failed_memory(pending, monkeypatch):

@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -118,18 +118,34 @@ def _progress_reporter(factory: SessionFactory, job_id: UUID) -> Progress:
     return report
 
 
+async def _owns_job(db: AsyncSession, job_id: UUID) -> bool:
+    # Process death releases this lock along with all unpublished results.
+    # A row lock here would block the independent progress reporter.
+    key = func.hashtextextended(f"async-job:{job_id}", 0)
+    return bool(await db.scalar(select(func.pg_try_advisory_xact_lock(key))))
+
+
 async def execute_async_job(
     job_id: UUID,
     *,
     session_factory: SessionFactory = AsyncSessionLocal,
 ) -> None:
     async with session_factory() as db:
-        job = await db.scalar(select(AsyncJob).where(AsyncJob.id == job_id).with_for_update())
-        if job is None or job.status != "pending":
+        claimed = await db.scalar(
+            update(AsyncJob)
+            .where(AsyncJob.id == job_id, AsyncJob.status == "pending")
+            .values(status="running", progress=1)
+            .returning(AsyncJob.id)
+        )
+        if claimed:
+            await db.commit()
+        if not await _owns_job(db, job_id):
             return
-        job.status = "running"
-        job.progress = 1
-        await db.commit()
+        # A recovery worker can win the race between claim and execution.
+        # Re-read the state *after* acquiring the transaction lock.
+        job = await db.get(AsyncJob, job_id)
+        if job is None or job.status != "running":
+            return
 
         try:
             job.result = await _run_job(db, job, _progress_reporter(session_factory, job_id))
@@ -139,4 +155,5 @@ async def execute_async_job(
             await db.commit()
         except Exception as error:
             await db.rollback()
-            await _record_failure(db, job_id, error)
+            if await _owns_job(db, job_id):
+                await _record_failure(db, job_id, error)

@@ -27,14 +27,16 @@ export default function JobsPage() {
   const [term, setTerm] = useState("");
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState("");
-  const [dialog, setDialog] = useState<"new" | "edit" | "remove">();
+  const [dialog, setDialog] = useState<{ kind: "new" } | { kind: "edit" | "remove"; job: Job }>();
+  const [pinned, setPinned] = useState<Job>();
   const [status, setStatus] = useState("");
   const [fresh, setFresh] = useState<ApplicationCard>();
   const action = useAction();
   const params = new URLSearchParams({ ...filters, page: String(page), page_size: "12" });
   const jobs = useResource<Page>("/jobs?" + params);
   const board = useResource<ApplicationBoard>("/applications/board");
-  const items = jobs.data?.items ?? [];
+  const results = jobs.data?.items ?? [];
+  const items = pinned && !results.some((item) => item.id === pinned.id) ? [pinned, ...results] : results;
   const job = items.find((item) => item.id === selected) ?? items[0];
   const application =
     allCards(board.data).find((item) => item.job_id === job?.id) ??
@@ -42,25 +44,30 @@ export default function JobsPage() {
   const pages = Math.ceil((jobs.data?.total ?? 0) / 12);
 
   useEffect(() => {
+    if (dialog) return;
     const timer = setTimeout(() => {
       if (term.trim() !== filters.q) {
+        setPinned(undefined);
+        setStatus("");
         setPage(1);
         setFilters((current) => ({ ...current, q: term.trim() }));
       }
     }, 250);
     return () => clearTimeout(timer);
-  }, [term, filters.q]);
+  }, [term, filters.q, dialog]);
 
   function filter(values: Partial<typeof empty>) {
     setFilters({ ...filters, ...values });
+    setPinned(undefined);
     setPage(1);
     setStatus("");
   }
   function refresh(saved: Job) {
-    if (dialog === "new") {
+    if (dialog?.kind === "new") {
       setTerm("");
       filter(empty);
-    }
+      if (saved.cached) setPinned(saved);
+    } else if (pinned && pinned.id === saved.id) setPinned(saved);
     setSelected(saved.id);
     action.clear();
     setDialog(undefined);
@@ -87,7 +94,7 @@ export default function JobsPage() {
           <Link className="button secondary" href="/board">
             投递看板
           </Link>
-          <button className="button" onClick={() => setDialog("new")}>
+          <button className="button" onClick={() => setDialog({ kind: "new" })}>
             <Plus size={17} />
             收集岗位
           </button>
@@ -156,7 +163,7 @@ export default function JobsPage() {
                 <Building2 size={32} />
                 <h2>先收藏一个想去的岗位</h2>
                 <p>从招聘描述中提取技能要求，定制简历，再开始针对性练习。</p>
-                <button className="button" onClick={() => setDialog("new")}>
+                <button className="button" onClick={() => setDialog({ kind: "new" })}>
                   添加首个岗位
                 </button>
               </>
@@ -167,7 +174,9 @@ export default function JobsPage() {
             <div className="stack">
               <div className="row between">
                 <strong>全部岗位 · {jobs.data.total}</strong>
-                <span className="muted">最新收录优先</span>
+                <span className="muted">
+                  {items !== results ? "已置顶重复收录的岗位" : "最新收录优先"}
+                </span>
               </div>
               <div className={css.mail} aria-label="岗位列表">
                 {items.map((item) => (
@@ -191,21 +200,33 @@ export default function JobsPage() {
                   </button>
                 ))}
               </div>
-              <Pager page={page} pages={pages} go={setPage} />
+              <Pager
+                page={page}
+                pages={pages}
+                go={(next) => {
+                  setPinned(undefined);
+                  setPage(next);
+                  setStatus("");
+                }}
+              />
             </div>
             <article className="panel stack" key={job.id}>
               <div className="row between">
                 <span className="eyebrow">{job.company}</span>
                 <div className="row">
-                  <button className="button ghost" onClick={() => setDialog("edit")}>
+                  <button
+                    className="button ghost"
+                    disabled={jobs.pending}
+                    onClick={() => setDialog({ kind: "edit", job })}
+                  >
                     <Pencil size={15} />
                     编辑
                   </button>
                   <button
                     className="button ghost"
-                    disabled={action.busy}
+                    disabled={action.busy || jobs.pending}
                     aria-label="删除岗位"
-                    onClick={() => setDialog("remove")}
+                    onClick={() => setDialog({ kind: "remove", job })}
                   >
                     <Trash2 size={16} />
                   </button>
@@ -285,20 +306,21 @@ export default function JobsPage() {
             </article>
           </div>
         ))}
-      {(dialog === "new" || (dialog === "edit" && job)) && (
+      {(dialog?.kind === "new" || dialog?.kind === "edit") && (
         <JobEditor
-          job={dialog === "edit" ? job : undefined}
+          job={dialog.kind === "edit" ? dialog.job : undefined}
           saved={refresh}
           close={() => setDialog(undefined)}
         />
       )}
-      {dialog === "remove" && job && (
+      {dialog?.kind === "remove" && (
         <ConfirmRemoval
-          title={"删除「" + job.title + "」？"}
+          title={"删除「" + dialog.job.company + " · " + dialog.job.title + "」？"}
           detail="将同时删除这个岗位的投递记录、相关日程和冲刺包。定制简历、面试历史与聊天记录会保留。"
           close={() => setDialog(undefined)}
           remove={async () => {
-            await save("/jobs/" + job.id, "DELETE");
+            await save("/jobs/" + dialog.job.id, "DELETE");
+            if (dialog.job.id === pinned?.id) setPinned(undefined);
             if (page > 1 && items.length === 1) setPage(page - 1);
             jobs.reload();
             board.reload();

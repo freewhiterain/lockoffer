@@ -108,9 +108,11 @@ it("解析建议先供核对，确认后只提交改动字段", async () => {
   const requests = mockApi((path) =>
     path === "/applications/board"
       ? response(board)
-      : path.endsWith("reparse")
-        ? response({ proposed_changes: { city: "深圳" } })
-        : response({ items: [job], total: 1 }),
+      : path === "/jobs/job1"
+        ? response({ ...job, city: "深圳" })
+        : path.endsWith("reparse")
+          ? response({ proposed_changes: { city: "深圳" } })
+          : response({ items: [job], total: 1 }),
   );
   render(<JobsPage />);
   await screen.findByText("编辑");
@@ -358,4 +360,30 @@ it("无权读取投递时不会误显示生成按钮", async () => {
   render(<SprintPage />);
   expect(await screen.findByRole("alert")).toHaveTextContent("投递记录不存在");
   expect(screen.queryByText("生成冲刺包")).toBeNull();
+});
+
+it("重复收录的岗位在首屏外也可确认，搜索延迟不会替换删除目标", async () => {
+  const elsewhere = { ...job, id: "outside", title: "移动开发", cached: true };
+  const requests = mockApi((path) => {
+    if (path === "/jobs/parse") return response(elsewhere);
+    if (path === "/applications/board") return response(board);
+    return response({ items: [job], total: 15 });
+  });
+  render(<JobsPage />);
+  await screen.findByText("编辑");
+  click("收集岗位");
+  click("招聘链接");
+  fireEvent.change(screen.getByRole("textbox", { name: "招聘链接" }), {
+    target: { value: "https://jobs.example.org/2" },
+  });
+  click("解析并保存");
+  await screen.findByRole("heading", { name: "移动开发" });
+  await waitFor(() => expect(screen.getByRole("button", { name: "删除岗位" })).toBeEnabled());
+  fill("搜索岗位", "青山");
+  click("删除岗位");
+  expect(screen.getByRole("dialog")).toHaveAccessibleName(/移动开发/);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  click("确认删除");
+  await screen.findByText("已删除岗位");
+  expect(requests.find((r) => r.method === "DELETE")?.path).toBe("/jobs/outside");
 });

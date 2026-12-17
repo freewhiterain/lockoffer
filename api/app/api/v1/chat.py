@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import html
 import json
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from math import ceil
 from typing import Annotated, Any
@@ -30,7 +30,7 @@ from app.models import (
 from app.providers.embedding import EmbeddingProvider, create_embedding_provider
 from app.providers.llm import LLMProvider, resolve_user_llm
 from app.schemas.chat import ChatMessageCreateBody, ChatThreadCreateBody
-from app.services.interview_engine.chat_questions import question_reply
+from app.services.interview_engine.chat_questions import QuestionReply, question_reply
 from app.services.rag.chunker import DEFAULT_CHUNK_CHARS
 from app.services.rag.retriever import hybrid_search_chunks
 
@@ -436,6 +436,119 @@ async def get_chat_messages(
     )
 
 
+def _event_response(events: Iterable[str] | AsyncIterator[str]) -> StreamingResponse:
+    return StreamingResponse(
+        events,
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+async def _question_response(
+    db: AsyncSession, thread: ChatThread, reply: QuestionReply
+) -> StreamingResponse:
+    """Persist a deterministic question action together with its user message."""
+    thread.updated_at += timedelta(microseconds=1)
+    assistant = ChatMessage(
+        thread_id=thread.id,
+        role="assistant",
+        content=reply.content,
+        reply_kind=reply.kind,
+        referenced_doc_ids=[],
+        citations_json=reply.citations,
+        created_at=thread.updated_at,
+    )
+    db.add(assistant)
+    await db.commit()
+    events = [
+        _sse("delta", {"content": reply.content}),
+        *(_sse("citation", citation) for citation in reply.citations),
+        _sse("done", {"message_id": str(assistant.id), **reply.metadata}),
+    ]
+    return _event_response(iter(events))
+
+
+async def _retrieve_citations(
+    db: AsyncSession,
+    user_id: UUID,
+    body: ChatMessageCreateBody,
+    referenced_ids: list[UUID],
+    embedding_provider: EmbeddingProvider,
+) -> list[dict[str, str | int]]:
+    sources: list[dict[str, Any]] = []
+    if referenced_ids or body.auto_retrieve:
+        vectors = await embedding_provider.embed([body.content])
+        if len(vectors) != 1:
+            raise APIError(503, 50301, "资料检索暂时不可用，请稍后重试")
+        sources = await hybrid_search_chunks(
+            db,
+            user_id=user_id,
+            query_text=body.content,
+            query_embedding=vectors[0],
+            document_ids=referenced_ids if referenced_ids else None,
+            limit=5,
+            include_public=True,
+        )
+    return [_citation_data(source, index) for index, source in enumerate(sources, start=1)]
+
+
+def _chat_model(
+    request: Request, user: CurrentUser, body: ChatMessageCreateBody, llm: LLMProvider
+) -> tuple[LLMProvider, str]:
+    settings = get_settings()
+    if get_chat_llm in request.app.dependency_overrides:
+        resolved = None
+    else:
+        resolved = resolve_user_llm(user, settings, profile_id=body.profile_id)
+        llm = resolved.provider
+    if resolved is not None:
+        model = resolved.model_strong if body.model == "strong" else resolved.model_fast
+    else:
+        model = settings.llm_model_strong if body.model == "strong" else settings.llm_model_fast
+
+    return llm, model
+
+
+async def _stream_reply(
+    db: AsyncSession,
+    thread: ChatThread,
+    user_message: ChatMessage,
+    llm: LLMProvider,
+    model: str,
+    messages: list[dict[str, str]],
+    citations: list[dict[str, str | int]],
+) -> AsyncIterator[str]:
+    parts: list[str] = []
+    try:
+        async for delta in llm.stream(messages, model=model):
+            if not delta:
+                continue
+            parts.append(delta)
+            yield _sse("delta", {"content": delta})
+
+        assistant_created_at = max(
+            datetime.now(UTC), user_message.created_at + timedelta(microseconds=1)
+        )
+        assistant = ChatMessage(
+            thread_id=thread.id,
+            role="assistant",
+            content="".join(parts),
+            referenced_doc_ids=user_message.referenced_doc_ids,
+            citations_json=citations,
+            created_at=assistant_created_at,
+        )
+        thread.updated_at = assistant_created_at
+        db.add(assistant)
+        await db.commit()
+        await db.refresh(assistant)
+        for citation in citations:
+            yield _sse("citation", {**citation, "source_available": True})
+        yield _sse("done", {"message_id": str(assistant.id)})
+    except Exception:
+        await db.rollback()
+        yield _sse("error", {"code": 50001, "message": "AI 搭档暂时无法回答，请稍后重试"})
+
+
 @router.post("/threads/{thread_id}/messages")
 async def send_chat_message(
     thread_id: UUID,
@@ -470,46 +583,11 @@ async def send_chat_message(
     thread.updated_at = now
     db.add(user_message)
     if reply is not None:
-        thread.updated_at = now + timedelta(microseconds=1)
-        assistant = ChatMessage(
-            thread_id=thread.id,
-            role="assistant",
-            content=reply.content,
-            reply_kind=reply.kind,
-            referenced_doc_ids=[],
-            citations_json=reply.citations,
-            created_at=thread.updated_at,
-        )
-        db.add(assistant)
-        await db.commit()
-        events = [
-            _sse("delta", {"content": reply.content}),
-            *(_sse("citation", citation) for citation in reply.citations),
-            _sse("done", {"message_id": str(assistant.id), **reply.metadata}),
-        ]
-        return StreamingResponse(
-            iter(events),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
+        return await _question_response(db, thread, reply)
     await db.commit()
     await db.refresh(user_message)
 
-    sources: list[dict[str, Any]] = []
-    if referenced_ids or body.auto_retrieve:
-        vectors = await embedding_provider.embed([body.content])
-        if len(vectors) != 1:
-            raise APIError(503, 50301, "资料检索暂时不可用，请稍后重试")
-        sources = await hybrid_search_chunks(
-            db,
-            user_id=user.id,
-            query_text=body.content,
-            query_embedding=vectors[0],
-            document_ids=referenced_ids if referenced_ids else None,
-            limit=5,
-            include_public=True,
-        )
-    citations = [_citation_data(source, index) for index, source in enumerate(sources, start=1)]
+    citations = await _retrieve_citations(db, user.id, body, referenced_ids, embedding_provider)
     context = await _memory_context(db, user=user, thread=thread)
     history = list(
         (
@@ -528,48 +606,5 @@ async def send_chat_message(
         user_content=body.content,
         citations=citations,
     )
-    settings = get_settings()
-    if get_chat_llm in request.app.dependency_overrides:
-        resolved = None
-    else:
-        resolved = resolve_user_llm(user, settings, profile_id=body.profile_id)
-        llm = resolved.provider
-    if resolved is not None:
-        model = resolved.model_strong if body.model == "strong" else resolved.model_fast
-    else:
-        model = settings.llm_model_strong if body.model == "strong" else settings.llm_model_fast
-
-    async def stream_events() -> AsyncIterator[str]:
-        parts: list[str] = []
-        try:
-            async for delta in llm.stream(messages, model=model):
-                if not delta:
-                    continue
-                parts.append(delta)
-                yield _sse("delta", {"content": delta})
-
-            assistant_created_at = max(datetime.now(UTC), now + timedelta(microseconds=1))
-            assistant = ChatMessage(
-                thread_id=thread.id,
-                role="assistant",
-                content="".join(parts),
-                referenced_doc_ids=[str(document_id) for document_id in referenced_ids],
-                citations_json=citations,
-                created_at=assistant_created_at,
-            )
-            thread.updated_at = assistant_created_at
-            db.add(assistant)
-            await db.commit()
-            await db.refresh(assistant)
-            for citation in citations:
-                yield _sse("citation", {**citation, "source_available": True})
-            yield _sse("done", {"message_id": str(assistant.id)})
-        except Exception:
-            await db.rollback()
-            yield _sse("error", {"code": 50001, "message": "AI 搭档暂时无法回答，请稍后重试"})
-
-    return StreamingResponse(
-        stream_events(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    llm, model = _chat_model(request, user, body, llm)
+    return _event_response(_stream_reply(db, thread, user_message, llm, model, messages, citations))

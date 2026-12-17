@@ -3,10 +3,18 @@ from __future__ import annotations
 import base64
 import json
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Request, WebSocket, WebSocketDisconnect, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Query,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+    status,
+)
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
@@ -28,6 +36,7 @@ from app.schemas.question_search import CandidateFeedback, QuestionDiscovery
 from app.schemas.reviews import AudioReviewReport, PostInterviewChecklistBody
 from app.services.interview_engine.candidate_store import set_feedback
 from app.services.interview_engine.discovery import discover_questions
+from app.services.interview_engine.mistakes import MistakeStatus, list_mistakes
 from app.services.interview_engine.practice_report import PracticeReport, build_practice_report
 from app.services.interview_engine.question_bank import search_question_bank
 from app.services.interview_engine.retry import start_retry_question, submit_retry_answer
@@ -163,6 +172,23 @@ async def interview_home(
             "sessions": [_session_summary(session) for session in sessions],
         },
     )
+
+
+@router.get("/mistakes")
+async def interview_mistakes(
+    request: Request,
+    user: CurrentUser,
+    db: Database,
+    status: MistakeStatus | None = None,
+    topic_key: Annotated[str | None, Query(min_length=1, max_length=80)] = None,
+    page: Annotated[int, Query(ge=1, le=1_000_000)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> dict[str, Any]:
+    """个人错题本。counts 按考点统计各二刷状态，total 为当前筛选命中数。"""
+    data = await list_mistakes(
+        db, user_id=user.id, status=status, topic_key=topic_key, page=page, page_size=page_size
+    )
+    return _success(request, data)
 
 
 @router.get("/sessions")

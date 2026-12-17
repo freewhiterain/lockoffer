@@ -23,6 +23,7 @@ from app.models import (
     MemorySource,
     QuestionBankItem,
     QuestionCandidate,
+    QuestionReview,
     Resume,
     ResumeAiSuggestion,
     ResumeRevision,
@@ -135,7 +136,7 @@ def test_all_tables_share_one_migration_metadata() -> None:
         User, AsyncJob, Resume, ResumeRevision, ResumeAiSuggestion, JobDescription, Application,
         InterviewSchedule, MemorySource, MemoryObservation, KnowledgeState, KnowledgeEdge,
         MemoryIssue, InterviewSession, InterviewTurn, SprintPack, LibraryDocument, LibraryChunk,
-        ChatThread, ChatMessage, QuestionBankItem, QuestionCandidate,
+        ChatThread, ChatMessage, QuestionBankItem, QuestionCandidate, QuestionReview,
     )
     expected_tables = {
         "users", "async_jobs", "resumes", "resume_revisions", "resume_ai_suggestions",
@@ -143,8 +144,13 @@ def test_all_tables_share_one_migration_metadata() -> None:
         "memory_observations", "knowledge_states", "knowledge_edges", "memory_issues",
         "interview_sessions", "interview_turns", "sprint_packs", "library_documents",
         "library_chunks", "chat_threads", "chat_messages", "question_bank", "question_candidates",
+        "question_reviews",
     }
-    assert len(models) == 22
+    assert len(models) == 23
+    review = QuestionReview.__table__.c
+    assert review.fingerprint.unique and review.published_fingerprint.unique
+    _assert_foreign_key(review.bank_question_id, "question_bank.id")
+    assert "user_id" not in review and "source_url" not in review
     assert set(Base.metadata.tables) == expected_tables
     assert {model.__tablename__ for model in models} == expected_tables
     assert all(model.metadata is Base.metadata for model in models)

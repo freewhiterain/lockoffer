@@ -27,6 +27,7 @@ EXPECTED_TABLES = {
     "interview_turns",
     "question_bank",
     "question_candidates",
+    "question_reviews",
     "sprint_packs",
     "library_documents",
     "library_chunks",
@@ -74,6 +75,26 @@ async def test_initial_migration_round_trip_creates_schema_and_vector_index() ->
                 )
             )
             assert set(tables.scalars()) == EXPECTED_TABLES
+            review_fields = set(
+                await connection.scalars(
+                    text(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_schema='public' AND table_name='question_reviews'"
+                    )
+                )
+            )
+            assert review_fields == {
+                "id",
+                "fingerprint",
+                "decision",
+                "reason",
+                "reviewed_at",
+                "signals",
+                "role_key",
+                "bank_question_id",
+                "practice_text",
+                "published_fingerprint",
+            }
 
             extension = await connection.execute(
                 text("SELECT count(*) FROM pg_extension WHERE extname = 'vector'")

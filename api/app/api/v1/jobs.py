@@ -124,7 +124,7 @@ async def list_jobs(
     page: int = 1,
     page_size: int = 20,
 ) -> dict[str, Any]:
-    if page < 1 or not 1 <= page_size <= 100:
+    if not 1 <= page <= 1_000_000 or not 1 <= page_size <= 100:
         raise APIError(400, 40001, "分页参数无效")
     statement = select(JobDescription).where(JobDescription.user_id == user.id)
     count_statement = select(func.count(JobDescription.id)).where(JobDescription.user_id == user.id)
@@ -336,16 +336,14 @@ async def patch_job_description(
     background_tasks: BackgroundTasks,
 ) -> dict[str, Any]:
     job = await _owned_job(db, user_id=user.id, job_id=job_id)
-    changed_requirements = "parsed_requirements" in body.model_fields_set
-    for field in body.model_fields_set:
-        value = getattr(body, field)
+    changes = body.model_dump(mode="json", exclude_unset=True)
+    # Validate the complete patch before staging any changes on the ORM object.
+    for field, value in changes.items():
         if value is None and field not in {"city", "salary_range"}:
             raise APIError(400, 40001, f"{field} 不能为空")
-        if field == "parsed_requirements" and value is not None:
-            setattr(job, field, [item.model_dump(mode="json") for item in value])
-        else:
-            setattr(job, field, value)
-    if changed_requirements:
+    for field, value in changes.items():
+        setattr(job, field, value)
+    if "parsed_requirements" in changes:
         current_source = await db.scalar(
             select(MemorySource)
             .where(

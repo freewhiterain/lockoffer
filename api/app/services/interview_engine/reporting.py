@@ -1,5 +1,6 @@
 """Shared comparisons for practice sessions and recorded interviews."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from statistics import mean
 
@@ -80,9 +81,17 @@ async def compare_sessions(
         )
     )
 
+    return Comparison(
+        previous_score=history[0].total_score if history else None,
+        trend=trend,
+        historical_avg=_historical_averages(item.abilities for item in history),
+    )
+
+
+def _historical_averages(records: Iterable[object]) -> list[int | None]:
+    """Average each axis independently, excluding incomplete legacy reports."""
     samples: dict[str, list[int]] = {label: [] for label in ABILITY_DIMENSIONS}
-    for item in history:
-        abilities = item.abilities
+    for abilities in records:
         # Older versions filled every axis with the overall score.
         if not isinstance(abilities, dict) or abilities.get("method") not in (
             "topic_mean",
@@ -98,8 +107,4 @@ async def compare_sessions(
         for label, value in zip(labels, values, strict=True):
             if type(value) is int and 0 <= value <= 100:
                 samples[label].append(value)
-    return Comparison(
-        previous_score=history[0].total_score if history else None,
-        trend=trend,
-        historical_avg=[round(mean(v)) if v else None for v in samples.values()],
-    )
+    return [round(mean(v)) if v else None for v in samples.values()]

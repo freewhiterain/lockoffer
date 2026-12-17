@@ -7,6 +7,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.responses import APIError
 from app.models import (
@@ -78,13 +79,14 @@ def _extract_resume_metrics(resume: Resume | None) -> list[str]:
     return found
 
 
-async def _build_content(db, *, application, job, resume, user_id: UUID) -> SprintPackContent:
-    now = datetime.now(UTC)
+async def _hours_until_interview(
+    db: AsyncSession, *, user_id: UUID, application_id: UUID, now: datetime
+) -> int | None:
     next_interview = await db.scalar(
         select(InterviewSchedule.start_at)
         .where(
             InterviewSchedule.user_id == user_id,
-            InterviewSchedule.application_id == application.id,
+            InterviewSchedule.application_id == application_id,
             InterviewSchedule.status == "upcoming",
             InterviewSchedule.event_type == "interview",
             InterviewSchedule.start_at >= now,
@@ -92,17 +94,14 @@ async def _build_content(db, *, application, job, resume, user_id: UUID) -> Spri
         .order_by(InterviewSchedule.start_at)
         .limit(1)
     )
-    hours_until = (
+    return (
         max(0, int((next_interview - now).total_seconds() // 3600))
         if next_interview is not None
         else None
     )
 
-    direction = resolve_direction(
-        job_category=job.role_category,
-        job_title=job.title,
-        target_role=await db.scalar(select(User.target_role).where(User.id == user_id)),
-    )
+
+def _required_topics(job: JobDescription) -> dict[str, dict[str, Any]]:
     required = {}
     for item in job.parsed_requirements:
         if not isinstance(item, dict):
@@ -112,11 +111,12 @@ async def _build_content(db, *, application, job, resume, user_id: UUID) -> Spri
         )
         if topic and (topic.topic_key not in required or item.get("must_have")):
             required[topic.topic_key] = item
-    relevant = set(required) | {
-        key
-        for key, topic in TAXONOMY.items()
-        if topic.role_category in {direction.category, "behavior"}
-    }
+    return required
+
+
+async def _memory_gaps(
+    db: AsyncSession, *, user_id: UUID, relevant: set[str]
+) -> tuple[list[KnowledgeState], dict[str, MemoryIssue]]:
     states = list(
         (
             await db.scalars(
@@ -138,53 +138,20 @@ async def _build_content(db, *, application, job, resume, user_id: UUID) -> Spri
             )
         ).all()
     )
-    issue_by_topic = {issue.topic_key: issue for issue in issues}
-    ranked: dict[str, dict[str, Any]] = {}
+    return states, {issue.topic_key: issue for issue in issues}
 
-    def add_topic(
-        topic_key: str,
-        *,
-        priority: float,
-        source: str,
-        excerpt: str = "",
-        weakness: str = "",
-    ) -> None:
-        topic = normalize_topic(topic_key)
-        if topic is None:
-            return
-        current = ranked.get(topic.topic_key)
-        if current is None or priority > current["priority"]:
-            ranked[topic.topic_key] = {
-                "topic_key": topic.topic_key,
-                "topic_label": topic.topic_label,
-                "domain_group": topic.domain_group,
-                "quota_type": source,
-                "priority": priority,
-                "jd_excerpt": excerpt if source == "jd" else "",
-                "previous_weakness": weakness,
-                "difficulty_level": clamp_difficulty(
-                    job.employment_type, requested=3, quota_type=source
-                ),
-                "resume_excerpt": "",
-            }
 
-    for state in states:
-        issue = issue_by_topic.get(state.topic_key)
-        add_topic(
-            state.topic_key,
-            priority=100 if state.status == "gap" else 80,
-            source="memory",
-            weakness=issue.title if issue else state.status,
-        )
-
-    recent_turns = list(
+async def _recent_misses(
+    db: AsyncSession, *, user_id: UUID, application_id: UUID, relevant: set[str]
+) -> list[InterviewTurn]:
+    return list(
         (
             await db.scalars(
                 select(InterviewTurn)
                 .join(InterviewSession, InterviewTurn.session_id == InterviewSession.id)
                 .where(
                     InterviewSession.user_id == user_id,
-                    InterviewSession.application_id == application.id,
+                    InterviewSession.application_id == application_id,
                     InterviewSession.status == "completed",
                     InterviewSession.report_json["is_demo"].as_boolean().is_not(True),
                     InterviewTurn.topic_key.in_(relevant),
@@ -200,38 +167,98 @@ async def _build_content(db, *, application, job, resume, user_id: UUID) -> Spri
             )
         ).all()
     )
-    for turn in recent_turns:
-        add_topic(
-            turn.topic_key,
-            priority=60 + (75 - (turn.score or 0)) / 10,
-            source="memory",
-            weakness=f"最近面试得分 {turn.score}，建议换场景复测。",
-        )
 
-    for key, requirement in required.items():
-        add_topic(
-            key,
-            priority=40 if requirement.get("must_have") else 20,
-            source="jd",
-            excerpt=str(requirement.get("text", ""))[:600],
-        )
-    if len(ranked) < 5:
-        baseline = plan_blueprint(
-            candidates={},
-            role_category=direction.category,
-            total_questions=5,
-            focus_topic_keys=["beh.project_ownership"],
-            days_until=2,
-            employment_type=job.employment_type,
-        )
-        for slot in baseline.slots:
-            add_topic(slot.topic_key, priority=2 if slot.is_focus else 1, source=slot.quota_type)
 
-    winners = sorted(ranked.values(), key=lambda item: (-item["priority"], item["topic_key"]))[:5]
+class _SprintTopics:
+    """Keep the strongest evidence for each topic, breaking ties by first source."""
+
+    def __init__(self, employment_type: str) -> None:
+        self._employment_type = employment_type
+        self._ranked: dict[str, dict[str, Any]] = {}
+
+    def _add(
+        self,
+        topic_key: str,
+        *,
+        priority: float,
+        source: str,
+        excerpt: str = "",
+        weakness: str = "",
+    ) -> None:
+        topic = normalize_topic(topic_key)
+        if topic is None:
+            return
+        current = self._ranked.get(topic.topic_key)
+        if current is None or priority > current["priority"]:
+            self._ranked[topic.topic_key] = {
+                "topic_key": topic.topic_key,
+                "topic_label": topic.topic_label,
+                "domain_group": topic.domain_group,
+                "quota_type": source,
+                "priority": priority,
+                "jd_excerpt": excerpt if source == "jd" else "",
+                "previous_weakness": weakness,
+                "difficulty_level": clamp_difficulty(
+                    self._employment_type, requested=3, quota_type=source
+                ),
+                "resume_excerpt": "",
+            }
+
+    def add_gaps(
+        self, states: list[KnowledgeState], issue_by_topic: dict[str, MemoryIssue]
+    ) -> None:
+        for state in states:
+            issue = issue_by_topic.get(state.topic_key)
+            self._add(
+                state.topic_key,
+                priority=100 if state.status == "gap" else 80,
+                source="memory",
+                weakness=issue.title if issue else state.status,
+            )
+
+    def add_recent_misses(self, recent_turns: list[InterviewTurn]) -> None:
+        for turn in recent_turns:
+            self._add(
+                turn.topic_key,
+                priority=60 + (75 - (turn.score or 0)) / 10,
+                source="memory",
+                weakness=f"最近面试得分 {turn.score}，建议换场景复测。",
+            )
+
+    def add_requirements(self, required: dict[str, dict[str, Any]]) -> None:
+        for key, requirement in required.items():
+            self._add(
+                key,
+                priority=40 if requirement.get("must_have") else 20,
+                source="jd",
+                excerpt=str(requirement.get("text", ""))[:600],
+            )
+
+    def select(self, role_category: str) -> list[dict[str, Any]]:
+        if len(self._ranked) < 5:
+            baseline = plan_blueprint(
+                candidates={},
+                role_category=role_category,
+                total_questions=5,
+                focus_topic_keys=["beh.project_ownership"],
+                days_until=2,
+                employment_type=self._employment_type,
+            )
+            for slot in baseline.slots:
+                self._add(
+                    slot.topic_key, priority=2 if slot.is_focus else 1, source=slot.quota_type
+                )
+
+        return sorted(
+            self._ranked.values(), key=lambda item: (-item["priority"], item["topic_key"])
+        )[:5]
+
+
+async def _top_questions(winners: list[dict[str, Any]]) -> list[dict[str, Any]]:
     slots = [{**candidate, "order": index} for index, candidate in enumerate(winners, start=1)]
     questions = await generate_questions(slots)
     question_by_topic = {question.topic_key: question for question in questions}
-    top_questions = [
+    return [
         {
             "topic_key": candidate["topic_key"],
             "topic_label": candidate["topic_label"],
@@ -245,6 +272,10 @@ async def _build_content(db, *, application, job, resume, user_id: UUID) -> Spri
         for candidate in winners
     ]
 
+
+def _rescue_cards(
+    states: list[KnowledgeState], issue_by_topic: dict[str, MemoryIssue]
+) -> list[dict[str, Any]]:
     rescue_cards = []
     for state in sorted(states, key=lambda item: (item.status != "gap", item.topic_key))[:12]:
         topic = TAXONOMY.get(state.topic_key)
@@ -268,6 +299,42 @@ async def _build_content(db, *, application, job, resume, user_id: UUID) -> Spri
             }
         )
 
+    return rescue_cards
+
+
+async def _build_content(
+    db: AsyncSession,
+    *,
+    application: Application,
+    job: JobDescription,
+    resume: Resume | None,
+    user_id: UUID,
+) -> SprintPackContent:
+    now = datetime.now(UTC)
+    hours_until = await _hours_until_interview(
+        db, user_id=user_id, application_id=application.id, now=now
+    )
+    direction = resolve_direction(
+        job_category=job.role_category,
+        job_title=job.title,
+        target_role=await db.scalar(select(User.target_role).where(User.id == user_id)),
+    )
+    required = _required_topics(job)
+    relevant = set(required) | {
+        key
+        for key, topic in TAXONOMY.items()
+        if topic.role_category in {direction.category, "behavior"}
+    }
+    states, issue_by_topic = await _memory_gaps(db, user_id=user_id, relevant=relevant)
+    topics = _SprintTopics(job.employment_type)
+    topics.add_gaps(states, issue_by_topic)
+    recent_turns = await _recent_misses(
+        db, user_id=user_id, application_id=application.id, relevant=relevant
+    )
+    topics.add_recent_misses(recent_turns)
+    topics.add_requirements(required)
+    top_questions = await _top_questions(topics.select(direction.category))
+    rescue_cards = _rescue_cards(states, issue_by_topic)
     resume_metrics = _extract_resume_metrics(resume)
     reverse_questions = [
         f"{job.company} 的 {job.title} 团队目前最希望新同学在入职前三个月推动哪类结果？",

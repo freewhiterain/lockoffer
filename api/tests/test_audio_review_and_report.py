@@ -255,9 +255,7 @@ async def test_upload_audio_validation(
     executable = await upload("malware.exe", b"MZ fake executable", "application/octet-stream")
     text_file = await upload("transcript.txt", b"interview transcript", "text/plain")
     empty_audio = await upload("empty.mp3", b"", "audio/mpeg")
-    extension_mismatch = await upload(
-        "mismatch.mp3", b"RIFF\x00\x00\x00\x00WAVE", "audio/mpeg"
-    )
+    extension_mismatch = await upload("mismatch.mp3", b"RIFF\x00\x00\x00\x00WAVE", "audio/mpeg")
     oversized = await upload("oversized.mp3", b"ID3" + b"x" * 62, "audio/mpeg")
     assert executable.status_code == 415
     assert text_file.status_code == 415
@@ -274,23 +272,24 @@ async def test_upload_audio_validation(
     assert foreign_binding.status_code == 404
     assert not storage.objects
     assert not dispatched
-    owner_id = (await db_session.scalar(
+    owner_id = await db_session.scalar(
         select(User.id).where(User.email == "audio-validation@example.com")
-    ))
+    )
     assert owner_id is not None
-    assert await db_session.scalar(
-        select(func.count(InterviewSession.id)).where(
-            InterviewSession.user_id == owner_id,
-            InterviewSession.session_kind == "real_audio_review",
+    assert (
+        await db_session.scalar(
+            select(func.count(InterviewSession.id)).where(
+                InterviewSession.user_id == owner_id,
+                InterviewSession.session_kind == "real_audio_review",
+            )
         )
-    ) == 0
+        == 0
+    )
 
     exact_boundary = await upload("boundary.mp3", b"ID3" + b"x" * 61, "audio/mpeg")
     assert exact_boundary.status_code == 201
     mp3 = await upload("..\\..\\onsite.mp3", b"ID3" + b"x" * 13, "audio/mpeg")
-    m4a = await upload(
-        "onsite.m4a", b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00", "audio/mp4"
-    )
+    m4a = await upload("onsite.m4a", b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00", "audio/mp4")
     assert mp3.status_code == 201
     assert m4a.status_code == 201
     assert set(mp3.json()["data"]) == {"session_id", "job_id"}
@@ -331,9 +330,7 @@ async def test_audio_review_pipeline_end_to_end_mock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await _register_audio_user(client, "audio-pipeline@example.com")
-    user = await db_session.scalar(
-        select(User).where(User.email == "audio-pipeline@example.com")
-    )
+    user = await db_session.scalar(select(User).where(User.email == "audio-pipeline@example.com"))
     assert user is not None
     storage = FakeAudioStorage()
     session, job = await _create_audio_job(db_session, user_id=user.id, storage=storage)
@@ -394,6 +391,9 @@ async def test_audio_review_pipeline_end_to_end_mock(
     assert report["topic_radar"][0]["target_score"] == 65
     assert report["topic_radar"][0]["passed"] is True
     assert len(report["general_abilities"]["current"]) == 6
+    assert report["general_abilities"]["historical_avg"] == [None] * 6
+    assert report["comparable_sessions"] == 0
+    assert report["is_demo"] is False
     assert report["memory_updates"][0]["topic_key"] == "redis.persistence"
 
     turn = await db_session.scalar(
@@ -440,9 +440,7 @@ async def test_invalid_quote_and_missing_diarization_use_safe_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await _register_audio_user(client, "audio-fallback@example.com")
-    user = await db_session.scalar(
-        select(User).where(User.email == "audio-fallback@example.com")
-    )
+    user = await db_session.scalar(select(User).where(User.email == "audio-fallback@example.com"))
     assert user is not None
     storage = FakeAudioStorage()
     valid_session, valid_job = await _create_audio_job(
@@ -495,6 +493,11 @@ async def test_invalid_quote_and_missing_diarization_use_safe_fallback(
     assert timeout_turn is not None
     assert timeout_turn.evaluation_json["used_fallback"] is True
     assert timeout_turn.evaluation_json["score"] != 78
+    assert timeout_session.report_json["general_abilities"]["current"] == [None] * 6
+    assert timeout_session.report_json["previous_score"] == valid_session.total_score
+    assert timeout_session.report_json["comparable_sessions"] == 1
+    assert not timeout_session.report_json["memory_updates"]
+    assert not valid_session.report_json["memory_updates"]
     assert timeout_turn.evaluation_json["quote"] in "\n".join(
         segment.text for segment in _TRANSCRIPT_SEGMENTS
     )
@@ -527,12 +530,54 @@ async def test_invalid_quote_and_missing_diarization_use_safe_fallback(
     assert failed_session.status == "failed"
     assert failed_job.error_message
     assert "交易缓存项目" not in failed_job.error_message
-    assert await db_session.scalar(
-        select(MemorySource.id).where(MemorySource.ref_id == failed_session.id)
-    ) is None
-    assert await db_session.scalar(
-        select(InterviewTurn.id).where(InterviewTurn.session_id == failed_session.id)
-    ) is None
+    assert (
+        await db_session.scalar(
+            select(MemorySource.id).where(MemorySource.ref_id == failed_session.id)
+        )
+        is None
+    )
+    assert (
+        await db_session.scalar(
+            select(InterviewTurn.id).where(InterviewTurn.session_id == failed_session.id)
+        )
+        is None
+    )
+
+
+async def test_demo_transcript_cannot_become_real_evidence(client, db_session) -> None:
+    from app.providers.llm import MockLLMProvider
+    from app.providers.speech import MockSpeechProvider
+    from app.services.interview_engine.audio_review import process_audio_review
+
+    headers = await _register_audio_user(client, "demo-speech@example.com")
+    user = await db_session.scalar(select(User).where(User.email == "demo-speech@example.com"))
+    storage = FakeAudioStorage()
+    session, _ = await _create_audio_job(db_session, user_id=user.id, storage=storage)
+    result = await process_audio_review(
+        db_session,
+        session_id=session.id,
+        user_id=user.id,
+        storage=storage,
+        speech_provider=MockSpeechProvider(),
+        llm_provider=MockLLMProvider(),
+    )
+    report = result["report"]
+    assert report["is_demo"] and report["speech_stats"]["words_per_min"] is None
+    assert not report["memory_updates"]
+    path = f"/api/v1/interviews/sessions/{session.id}"
+    result = await client.get(path + "/report", headers=headers)
+    assert result.json()["data"]["source_reliability"] == 0
+    overview = await client.get("/api/v1/dashboard/overview", headers=headers)
+    assert overview.json()["data"]["timeline"] == []
+    assert "已练 0 场" in overview.json()["data"]["quick_cards"]["interviews"]["summary"]
+    checked = await client.post(
+        path + "/post-checklist", headers=headers, json={"asked_topics": ["redis.persistence"]}
+    )
+    assert checked.status_code == 409
+    assert (
+        await db_session.scalar(select(MemorySource).where(MemorySource.ref_id == session.id))
+        is None
+    )
 
 
 def test_report_json_schema_matches_frontend_contract() -> None:
@@ -609,9 +654,7 @@ async def test_post_checklist_persists_and_updates_memory(
 ) -> None:
     owner_headers = await _register_audio_user(client, "audio-checklist@example.com")
     other_headers = await _register_audio_user(client, "audio-checklist-other@example.com")
-    owner = await db_session.scalar(
-        select(User).where(User.email == "audio-checklist@example.com")
-    )
+    owner = await db_session.scalar(select(User).where(User.email == "audio-checklist@example.com"))
     assert owner is not None
     now = datetime.now(UTC)
     report_json = {
@@ -719,12 +762,15 @@ async def test_post_checklist_persists_and_updates_memory(
     assert [source.is_superseded for source in sources] == [True, False]
     assert all(source.reliability == 0.3 for source in sources)
     assert "用户没有补充面试复盘说明" in sources[-1].content_text
-    assert await db_session.scalar(
-        select(func.count(AsyncJob.id)).where(
-            AsyncJob.user_id == owner.id,
-            AsyncJob.job_type == "memory_recompute",
+    assert (
+        await db_session.scalar(
+            select(func.count(AsyncJob.id)).where(
+                AsyncJob.user_id == owner.id,
+                AsyncJob.job_type == "memory_recompute",
+            )
         )
-    ) == 2
+        == 2
+    )
 
 
 @pytest.mark.asyncio

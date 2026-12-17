@@ -124,17 +124,20 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
                 "sprint_href": f"/sprint/{application.id}" if application else "/sprint",
             }
 
+    completed = (
+        InterviewSession.user_id == user.id,
+        InterviewSession.status == "completed",
+        InterviewSession.report_json["is_demo"].as_boolean().is_not(True),
+    )
     sessions = list(
         (
             await db.scalars(
                 select(InterviewSession)
-                .where(
-                    InterviewSession.user_id == user.id,
-                    InterviewSession.status == "completed",
-                )
+                .where(*completed)
                 .order_by(
-                    desc(func.coalesce(InterviewSession.completed_at, InterviewSession.created_at))
-                    .nullslast(),
+                    desc(
+                        func.coalesce(InterviewSession.completed_at, InterviewSession.created_at)
+                    ).nullslast(),
                     InterviewSession.id.desc(),
                 )
                 .limit(5)
@@ -170,13 +173,7 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
         (await db.scalars(select(Application).where(Application.user_id == user.id))).all()
     )
     completed_sessions = int(
-        await db.scalar(
-            select(func.count(InterviewSession.id)).where(
-                InterviewSession.user_id == user.id,
-                InterviewSession.status == "completed",
-            )
-        )
-        or 0
+        await db.scalar(select(func.count(InterviewSession.id)).where(*completed)) or 0
     )
     documents_count = int(
         await db.scalar(
@@ -190,13 +187,13 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
     latest_score = await db.scalar(
         select(InterviewSession.total_score)
         .where(
-            InterviewSession.user_id == user.id,
-            InterviewSession.status == "completed",
+            *completed,
             InterviewSession.total_score.is_not(None),
         )
         .order_by(
-            desc(func.coalesce(InterviewSession.completed_at, InterviewSession.created_at))
-            .nullslast(),
+            desc(
+                func.coalesce(InterviewSession.completed_at, InterviewSession.created_at)
+            ).nullslast(),
             InterviewSession.id.desc(),
         )
         .limit(1)
@@ -221,9 +218,7 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
     resume_summary = (
         f"{len(resumes)} 份版本 · 主简历 {resumes[0].title}" if resumes else "暂无简历 · 创建第一份"
     )
-    active_count = sum(
-        app.stage not in {"offer", "rejected", "archived"} for app in applications
-    )
+    active_count = sum(app.stage not in {"offer", "rejected", "archived"} for app in applications)
     interview_count = sum(app.stage.startswith("interview") for app in applications)
     library_summary = (
         f"已索引 {documents_count} 份资料" if documents_count else "暂无资料 · 添加复习材料"

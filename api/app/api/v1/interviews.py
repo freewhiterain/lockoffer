@@ -229,6 +229,7 @@ async def interview_home(
         (item for item in sessions if item.report_json and item.report_json.get("weak_topics")),
         None,
     )
+
     def _format_recommended_topic() -> dict[str, str] | None:
         if recent_failure:
             raw_topic = recent_failure.report_json["weak_topics"][0]
@@ -238,8 +239,7 @@ async def interview_home(
                 return {
                     "topic_key": key,
                     "label": str(
-                        raw_topic.get("label")
-                        or (topic_meta.topic_label if topic_meta else key)
+                        raw_topic.get("label") or (topic_meta.topic_label if topic_meta else key)
                     ),
                 }
             key = str(raw_topic)
@@ -275,15 +275,10 @@ async def interview_home(
                 for issue in issues
             ],
             "continue_session": (
-                {"id": str(latest.id), "status": latest.status}
-                if latest
-                else None
+                {"id": str(latest.id), "status": latest.status} if latest else None
             ),
             "recommended_topic": _format_recommended_topic(),
-            "sessions": [
-                _session_summary(session)
-                for session in sessions
-            ],
+            "sessions": [_session_summary(session) for session in sessions],
         },
     )
 
@@ -308,10 +303,7 @@ async def list_interview_sessions(
     return _success(
         request,
         {
-            "items": [
-                _session_summary(session)
-                for session in sessions
-            ],
+            "items": [_session_summary(session) for session in sessions],
             "total": len(sessions),
         },
     )
@@ -362,8 +354,14 @@ async def get_interview_session_report(
                 "job_id": str(session.job_id) if session.job_id else None,
                 "resume_id": str(session.resume_id) if session.resume_id else None,
             },
-            "source_reliability": 1.0 if session.session_kind == "real_audio_review" else 0.8,
-            "report": report.model_dump(mode="json"),
+            "source_reliability": (
+                0.0
+                if report.is_demo
+                else 1.0
+                if session.session_kind == "real_audio_review"
+                else 0.8
+            ),
+            "report": report.model_dump(mode="json", exclude_unset=True),
             "post_checklist": session.post_checklist,
         },
     )
@@ -381,6 +379,9 @@ async def save_post_interview_checklist(
     session = await get_owned_session(db, session_id=session_id, user_id=user.id, lock=True)
     if session.session_kind != "real_audio_review" or session.status != "completed":
         raise APIError(404, 40401, "真实面试复盘不存在")
+
+    if (session.report_json or {}).get("is_demo"):
+        raise APIError(409, 40901, "演示录音不写入真实面试记忆")
 
     normalized = []
     for raw_topic in body.asked_topics:
@@ -401,10 +402,7 @@ async def save_post_interview_checklist(
     }
     topic_labels = [TAXONOMY[key].topic_label for key in normalized]
     notes_text = notes or "用户没有补充面试复盘说明。"
-    content_text = (
-        f"本场真实面试实际考点：{'、'.join(topic_labels)}。"
-        f"面试复盘说明：{notes_text}"
-    )
+    content_text = f"本场真实面试实际考点：{'、'.join(topic_labels)}。面试复盘说明：{notes_text}"
     versions = list(
         (
             await db.scalars(
@@ -523,13 +521,15 @@ async def start_interview_retry(
     active_id = (
         config.get("active_profile_id", "default") if isinstance(config, dict) else "default"
     )
-    has_custom = active_id != "default" and isinstance(profiles, list) and any(
-        isinstance(profile, dict) and profile.get("id") == active_id for profile in profiles
+    has_custom = (
+        active_id != "default"
+        and isinstance(profiles, list)
+        and any(
+            isinstance(profile, dict) and profile.get("id") == active_id for profile in profiles
+        )
     )
     provider = resolve_user_llm(user).provider if has_custom else None
-    result = await start_retry_question(
-        db, turn_id=turn_id, user_id=user.id, provider=provider
-    )
+    result = await start_retry_question(db, turn_id=turn_id, user_id=user.id, provider=provider)
     return _success(request, result)
 
 

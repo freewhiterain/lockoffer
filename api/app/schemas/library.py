@@ -6,8 +6,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 LibraryFolder = Literal["jd", "project", "notes", "interview_exp", "audio"]
 LibraryParseStatus = Literal["pending", "indexed", "completed", "failed"]
+LibraryScope = Literal["private", "system", "all"]
 
-_LEGACY_FOLDER_MAP: dict[str, LibraryFolder] = {
+LEGACY_FOLDER_MAP: dict[str, LibraryFolder] = {
     "project_notes": "project",
     "interview_notes": "interview_exp",
 }
@@ -31,12 +32,38 @@ class LibraryDocumentResponse(BaseModel):
     @classmethod
     def normalize_legacy_folder(cls, value: object) -> object:
         if isinstance(value, str):
-            return _LEGACY_FOLDER_MAP.get(value, value)
+            return LEGACY_FOLDER_MAP.get(value, value)
         return value
 
 
+class LibrarySearchHit(BaseModel):
+    """Zero-based character offsets, with an exclusive end in the returned excerpt."""
+
+    field: Literal["title", "heading", "content"]
+    excerpt: str
+    start: int
+    end: int
+    chunk_id: UUID | None = None
+    chunk_index: int | None = None
+    heading_path: str | None = None
+
+
+class LibraryListItem(LibraryDocumentResponse):
+    match: LibrarySearchHit | None = None
+
+
+class LibraryChunkResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    document_id: UUID
+    id: UUID
+    chunk_index: int
+    heading_path: str | None
+    content: str
+
+
 class LibraryDocumentListResponse(BaseModel):
-    items: list[LibraryDocumentResponse]
+    items: list[LibraryListItem]
     total: int
     page: int
     page_size: int

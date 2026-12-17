@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from pathlib import PurePosixPath
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Request, UploadFile
-from sqlalchemy import delete, func, or_, select
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, Request, UploadFile
+from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import CurrentUser, Database
@@ -15,19 +15,20 @@ from app.core.responses import APIError, success_response
 from app.models import AsyncJob, LibraryDocument, MemorySource
 from app.providers.storage import StorageProvider, create_storage_provider
 from app.schemas.library import (
-    LibraryDocumentListResponse,
     LibraryDocumentPreviewResponse,
     LibraryDocumentResponse,
     LibraryDocumentUploadResponse,
+    LibraryFolder,
     LibraryParseStatus,
+    LibraryScope,
 )
 from app.services.memory_recalculation import request_memory_recalculation
+from app.services.rag.catalog import list_documents, read_chunk
 from app.services.rag.chunker import MAX_DOCUMENT_BYTES, SUPPORTED_EXTENSIONS
 from app.services.rag.preview import preview_text
 
 router = APIRouter()
 LibraryJobExecutor = Callable[[UUID], Awaitable[None]]
-LibraryFolder = Literal["jd", "project", "notes", "interview_exp", "audio"]
 
 
 def get_library_storage() -> StorageProvider:
@@ -36,10 +37,6 @@ def get_library_storage() -> StorageProvider:
 
 def get_library_job_executor() -> LibraryJobExecutor:
     return execute_async_job
-
-
-def _document_data(document: LibraryDocument) -> dict:
-    return LibraryDocumentResponse.model_validate(document).model_dump(mode="json")
 
 
 async def _owned_document(
@@ -65,67 +62,40 @@ async def list_library_documents(
     user: CurrentUser,
     db: Database,
     folder: LibraryFolder | None = None,
-    q: str | None = None,
+    q: Annotated[str | None, Query(max_length=256)] = None,
     parse_status: LibraryParseStatus | None = None,
-    scope: Literal["private", "system", "all"] = "private",
+    scope: LibraryScope = "private",
     page: int = 1,
     page_size: int = 20,
 ) -> dict:
     if page < 1 or not 1 <= page_size <= 100:
         raise APIError(400, 40001, "分页参数无效")
-    if scope == "system":
-        filters = [LibraryDocument.visibility == "system"]
-    elif scope == "all":
-        filters = [
-            or_(
-                LibraryDocument.user_id == user.id,
-                LibraryDocument.visibility == "system",
-            )
-        ]
-    else:
-        filters = [LibraryDocument.user_id == user.id]
-    if parse_status is not None:
-        filters.append(LibraryDocument.parse_status == parse_status)
-    if q and q.strip():
-        term = f"%{q.strip()}%"
-        filters.append(LibraryDocument.title.ilike(term))
-
-    folder_counts = {
-        str(folder_name): int(count)
-        for folder_name, count in (
-            await db.execute(
-                select(LibraryDocument.folder, func.count(LibraryDocument.id))
-                .where(*filters)
-                .group_by(LibraryDocument.folder)
-            )
-        ).all()
-    }
-    document_filters = [*filters]
-    if folder is not None:
-        document_filters.append(LibraryDocument.folder == folder)
-
-    total = int(
-        await db.scalar(select(func.count(LibraryDocument.id)).where(*document_filters)) or 0
-    )
-    documents = list(
-        (
-            await db.scalars(
-                select(LibraryDocument)
-                .where(*document_filters)
-                .order_by(LibraryDocument.created_at.desc(), LibraryDocument.id)
-                .offset((page - 1) * page_size)
-                .limit(page_size)
-            )
-        ).all()
-    )
-    data = LibraryDocumentListResponse(
-        items=[LibraryDocumentResponse.model_validate(document) for document in documents],
-        total=total,
+    data = await list_documents(
+        db,
+        user_id=user.id,
+        folder=folder,
+        parse_status=parse_status,
+        scope=scope,
+        term=(q or "").strip(),
         page=page,
         page_size=page_size,
-        folder_counts=folder_counts,
     )
     return success_response(data.model_dump(mode="json"), request_id=request.state.request_id)
+
+
+@router.get("/documents/{document_id}/chunks/{chunk_id}")
+async def get_library_chunk(
+    document_id: UUID,
+    chunk_id: UUID,
+    request: Request,
+    user: CurrentUser,
+    db: Database,
+) -> dict:
+    """Open a search hit or chat citation without loading the entire document."""
+    chunk = await read_chunk(db, user_id=user.id, document_id=document_id, chunk_id=chunk_id)
+    if chunk is None:
+        raise APIError(404, 40401, "资料片段不存在或已失效")
+    return success_response(chunk.model_dump(mode="json"), request_id=request.state.request_id)
 
 
 @router.post("/documents", status_code=201)

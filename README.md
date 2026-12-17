@@ -27,6 +27,63 @@ Leave both empty for local-only operation.
 
 Web questions are excerpts from search results. They carry source links and never count toward assessments or shared question-bank entries. Useful candidates rank first among web results for that account and role. Unrated candidates stop appearing after seven days. Stored feedback and past chat citations survive this display window.
 
+## Personal practice and review
+
+The following routes require a signed-in account. The API only reads that account's records.
+
+| Request | Result |
+| --- | --- |
+| `GET /api/v1/interviews/question-bank/candidates` | Personal web inventory, including hidden ratings. Supports `feedback`, `shared_only`, `page` and `page_size`. |
+| `GET /api/v1/interviews/mistakes` | Completed interviews with an answered initial score below 75. Filter by `topic_key`, `status`, `page` and `page_size`. |
+| `GET /api/v1/memory/review-queue` | Topic mastery, next review, priority reasons and a ready-to-submit `practice` body for `POST /api/v1/interviews/sessions`. |
+| `POST /api/v1/memory/recompute` | Rebuild current evidence and scheduling, including records created before this upgrade. |
+
+The mistake notebook excludes skipped questions, flagged demos and audio scores based solely on answer length. A `pending` item links to a retry. A retry below 75 leads to `needs_practice` and suggests a focused session for known topics. A `passed` retry clears that attempt. Mastery is assessed separately.
+
+Scored answers from mock interviews and recorded interviews in the last 180 days drive scheduling. Each distinct UTC practice day can advance the interval once. The intervals are 1, 3, 7, 14 and 30 days, capped by evidence status. A score below 75 resets the interval. Upcoming interviews can bring a review forward. Removing a memory source recalculates its effects while retaining the original interview record.
+
+## Contributing a web question
+
+Ratings are private by default. To contribute, rate an item and then send `/贡献 2` using its displayed number. A contribution includes the public excerpt, source hostname and current vote. Use `/撤回贡献 2` to withdraw the vote across roles while keeping the private rating. Editing or clearing a shared rating also withdraws that vote. The API equivalent is `PUT /api/v1/interviews/question-bank/candidates/{source_id}/contribution` with `{"enabled":true}` or `{"enabled":false}`. The API authorizes the current stored version of that entry. The shared demo account cannot contribute.
+
+The private record retains account ownership for revocation and deduplication. Reviewers see an aggregate once three accounts contribute the same normalized question. Each account counts once across roles. The queue excludes account identifiers, search labels, URL paths, answers and personal files. The ranking score is `round(100 × (useful + 1) / (votes + incorrect + 2))`. This is a prioritization heuristic. Accuracy still requires human review.
+
+### Operator review
+
+Run these commands from `api/` against the intended database. In Compose, prefix each command with `docker compose exec api` from the project root and use a file path inside the container. There is no public moderation API.
+
+```sh
+python -m app.scripts.review_questions pending --limit 30 --offset 0
+python -m app.scripts.review_questions topics --query redis
+python -m app.scripts.review_questions decide --input decision.json
+python -m app.scripts.review_questions history
+```
+
+Copy the fingerprint from the pending output. Verify the source independently, write a fresh question and supply a public role label. A publication requires at least two thirds useful votes. If any contributor marked an error, resolve it and include `"reports_checked":true`. The editor rechecks eligibility before saving.
+
+```json
+{
+  "decision": "approve",
+  "fingerprint": "<replace with 64 lowercase hex characters from pending>",
+  "reason": "已核对恢复边界并补充可评分的故障场景",
+  "role_title": "缓存中间件工程师",
+  "question_text": "Redis 重启后要求尽可能减少数据丢失，你会怎样选择持久化策略并验证恢复结果？",
+  "topic_key": "redis.persistence",
+  "difficulty_level": 2,
+  "reference_outline": "比较快照和追加日志的风险窗口，说明刷盘策略的影响，并设计重启恢复演练。",
+  "rubric": [
+    {"point": "策略选择", "detail": "比较快照周期和日志刷盘频率", "weight": 60},
+    {"point": "恢复验证", "detail": "设计故障演练并比对恢复结果", "weight": 40}
+  ]
+}
+```
+
+- `approve` adds a scored question to the official bank. Choose a controlled topic, a difficulty of 1–3 and 2–8 distinct criteria totaling 100.
+- `practice` publishes an ungraded role-specific exercise for local discovery. Omit `topic_key`, `difficulty_level`, `reference_outline` and `rubric` when using this option.
+- `reject` closes the candidate. Supply only `decision`, `fingerprint` and `reason`.
+
+Pending votes are computed live. After a decision, the aggregate snapshot and any independently written question remain even if someone withdraws a contribution. Reviewed practice questions never feed the scoring engine.
+
 ## Tech Stack
 
 - **Frontend**: Next.js 15 (App Router), React 19, TypeScript, Tailwind CSS 4, shadcn/ui, Framer Motion, React Flow, ECharts

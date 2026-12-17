@@ -166,6 +166,18 @@ async def test_initial_migration_round_trip_creates_schema_and_vector_index() ->
                 )
             )
             assert "(thread_id, created_at, id)" in history_index
+            null_on_delete = set(
+                await connection.scalars(
+                    text(
+                        "SELECT constraint_name FROM information_schema.referential_constraints "
+                        "WHERE constraint_schema='public' AND delete_rule='SET NULL'"
+                    )
+                )
+            )
+            assert {
+                "fk_resumes_target_job_id_job_descriptions",
+                "fk_resume_ai_suggestions_job_id_job_descriptions",
+            } <= null_on_delete
 
             direct_replies = await connection.execute(
                 text(

@@ -80,7 +80,7 @@ def test_resume_tables_match_documented_fields_and_constraints() -> None:
     assert Resume.__table__.c.user_id.index is True
     _assert_foreign_key(Resume.__table__.c.user_id, "users.id")
     assert Resume.__table__.c.target_job_id.nullable is True
-    _assert_foreign_key(Resume.__table__.c.target_job_id, "job_descriptions.id")
+    _assert_foreign_key(Resume.__table__.c.target_job_id, "job_descriptions.id", "SET NULL")
     assert Resume.__table__.c.title.type.length == 120
     assert Resume.__table__.c.template_id.type.length == 50
     assert Resume.__table__.c.template_id.server_default.arg.text == "'atelier-clean'"
@@ -97,7 +97,7 @@ def test_resume_tables_match_documented_fields_and_constraints() -> None:
 
     assert ResumeAiSuggestion.__tablename__ == "resume_ai_suggestions"
     _assert_foreign_key(ResumeAiSuggestion.__table__.c.resume_id, "resumes.id", "CASCADE")
-    _assert_foreign_key(ResumeAiSuggestion.__table__.c.job_id, "job_descriptions.id")
+    _assert_foreign_key(ResumeAiSuggestion.__table__.c.job_id, "job_descriptions.id", "SET NULL")
     assert ResumeAiSuggestion.__table__.c.job_id.nullable is True
     assert ResumeAiSuggestion.__table__.c.section_path.type.length == 120
     assert ResumeAiSuggestion.__table__.c.suggestion_type.type.length == 30

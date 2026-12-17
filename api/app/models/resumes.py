@@ -17,7 +17,7 @@ class Resume(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         String(50), nullable=False, default="atelier-clean", server_default=text("'atelier-clean'")
     )
     target_job_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("job_descriptions.id"), nullable=True
+        ForeignKey("job_descriptions.id", ondelete="SET NULL"), nullable=True
     )
     content_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     style_config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
@@ -42,7 +42,9 @@ class ResumeAiSuggestion(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "resume_ai_suggestions"
 
     resume_id: Mapped[UUID] = mapped_column(ForeignKey("resumes.id", ondelete="CASCADE"))
-    job_id: Mapped[UUID | None] = mapped_column(ForeignKey("job_descriptions.id"), nullable=True)
+    job_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("job_descriptions.id", ondelete="SET NULL"), nullable=True
+    )
     section_path: Mapped[str] = mapped_column(String(120), nullable=False)
     suggestion_type: Mapped[str] = mapped_column(String(30), nullable=False)
     original_text: Mapped[str] = mapped_column(Text, nullable=False)

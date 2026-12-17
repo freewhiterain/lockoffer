@@ -29,23 +29,33 @@ class ParsedRequirement(StrictJobModel):
     type: str = Field(min_length=1, max_length=30)
 
 
+EmploymentType = Literal[
+    "campus", "full_time", "internship", "contract", "part_time", "unspecified"
+]
+
+
 class JobParseOutput(StrictJobModel):
     company: str = Field(min_length=1, max_length=120)
     title: str = Field(min_length=1, max_length=120)
     role_category: str = Field(min_length=1, max_length=50)
-    employment_type: Literal["campus", "full_time", "internship", "contract", "part_time"]
+    employment_type: EmploymentType
     city: str | None = Field(default=None, max_length=60)
     salary_range: str | None = Field(default=None, max_length=60)
     parsed_requirements: list[ParsedRequirement] = Field(max_length=60)
+
+
+class ManualJobBody(JobParseOutput):
+    raw_text: str = Field(min_length=1, max_length=40000)
+    role_category: str = Field(default="unspecified", min_length=1, max_length=50)
+    employment_type: EmploymentType = "unspecified"
+    parsed_requirements: list[ParsedRequirement] = Field(default_factory=list, max_length=60)
 
 
 class JobPatchBody(StrictJobModel):
     company: str | None = Field(default=None, min_length=1, max_length=120)
     title: str | None = Field(default=None, min_length=1, max_length=120)
     role_category: str | None = Field(default=None, min_length=1, max_length=50)
-    employment_type: (
-        Literal["campus", "full_time", "internship", "contract", "part_time"] | None
-    ) = None
+    employment_type: EmploymentType | None = None
     city: str | None = Field(default=None, max_length=60)
     salary_range: str | None = Field(default=None, max_length=60)
     parsed_requirements: list[ParsedRequirement] | None = Field(default=None, max_length=60)

@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -129,6 +129,11 @@ async def set_contribution(
     displayed: DisplayedVote | None = None,
 ) -> QuestionCandidate:
     """The latest explicit opt-in for this text replaces any vote under another role."""
+    if enabled:
+        # Editors lock reviews before the shared candidates. New votes are still
+        # private, so their rows alone cannot fence publication. Take locks in
+        # the same order. Other contributors and ordinary readers remain concurrent.
+        await db.execute(text("LOCK TABLE question_reviews IN ROW EXCLUSIVE MODE"))
     # Serialize changes across roles for one account. Never accept client-supplied text.
     email = await db.scalar(select(User.email).where(User.id == user_id).with_for_update())
     if enabled and email == "demo@lockoffer.ai":

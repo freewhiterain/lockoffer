@@ -1,11 +1,14 @@
+import asyncio
 import json
 from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.core.responses import APIError
 from app.models import QuestionBankItem, QuestionCandidate, QuestionReview, User
 from app.providers.embedding import MockEmbeddingProvider
 from app.providers.question_search import WebQuestion, fingerprint
@@ -134,8 +137,6 @@ async def test_review_requires_current_support_and_explicit_report_check(db_sess
     assert item.source_refs == ["qa.example.org"]
     assert row.role_key == "缓存中间件"
     assert not await pending_questions(db)
-    from app.core.responses import APIError
-
     await set_contribution(db, **last, enabled=False)
     with pytest.raises(APIError) as ex:
         await set_contribution(db, **last, enabled=True)
@@ -154,6 +155,87 @@ async def test_review_requires_current_support_and_explicit_report_check(db_sess
     )
     with pytest.raises(ReviewConflict):
         await apply_review(db, checked)
+
+
+async def _commit_when_contended(holder, waiter, operation):
+    """Commit only after PostgreSQL observes the wait, or the operation raced through."""
+    pid = await waiter.scalar(text("SELECT pg_backend_pid()"))
+    blocked = text("SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))")
+    task = asyncio.create_task(operation)
+    try:
+        async with asyncio.timeout(5):
+            while not task.done():
+                if await holder.scalar(blocked, {"pid": pid}):
+                    break
+            await holder.commit()
+            await task
+            await waiter.commit()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("source", ["original", "rewrite", "another_role"])
+async def test_contribution_waits_for_in_progress_review_and_rechecks_decision(test_engine, source):
+    sessions = async_sessionmaker(test_engine, expire_on_commit=False)
+    async with sessions.begin() as seed:
+        first = await vote(seed)
+        await vote(seed)
+        await vote(seed)
+        if source == "another_role":
+            other = QuestionCandidate(
+                user_id=first["user_id"],
+                role_key="另一岗位",
+                fingerprint=fingerprint(PROMPT),
+                question_text=PROMPT,
+                source_title="不同岗位面试题",
+                source_url="https://other.example.org/qa",
+                feedback="incorrect",
+                fetched_at=datetime.now(UTC),
+            )
+            seed.add(other)
+            await seed.flush()
+            late = dict(user_id=other.user_id, candidate_id=other.id)
+        else:
+            question = APPROVAL["question_text"] if source == "rewrite" else PROMPT
+            late = await vote(seed, "incorrect", question, share=False)
+
+    async with sessions() as editor, sessions() as voter:
+        await apply_review(
+            editor,
+            review_request.validate_python(APPROVAL),
+            embedding_provider=MockEmbeddingProvider(),
+        )
+        with pytest.raises(APIError) as exc:
+            await _commit_when_contended(
+                editor, voter, set_contribution(voter, **late, enabled=True)
+            )
+        assert exc.value.status_code == 409
+        private = await voter.get(QuestionCandidate, late["candidate_id"])
+        assert private.feedback == "incorrect" and private.shared_at is None
+        assert (await voter.get(QuestionCandidate, first["candidate_id"])).shared_at is not None
+
+
+async def test_review_waits_for_in_progress_contribution_and_rechecks_reports(test_engine):
+    sessions = async_sessionmaker(test_engine, expire_on_commit=False)
+    async with sessions.begin() as seed:
+        for _ in range(3):
+            await vote(seed)
+        fourth = await vote(seed, "incorrect", share=False)
+
+    async with sessions() as voter, sessions() as editor:
+        await set_contribution(voter, **fourth, enabled=True)
+        review = apply_review(
+            editor,
+            review_request.validate_python(APPROVAL),
+            embedding_provider=MockEmbeddingProvider(),
+        )
+        with pytest.raises(ReviewConflict, match="有误"):
+            await _commit_when_contended(voter, editor, review)
+        [pending] = await pending_questions(editor)
+        assert pending["votes"] == 4 and pending["incorrect"] == 1
+        assert not await editor.scalar(select(QuestionReview))
+        assert not await editor.scalar(select(QuestionBankItem))
 
 
 async def test_rechecks_consent_if_a_contributor_withdraws_while_embedding(db_session):

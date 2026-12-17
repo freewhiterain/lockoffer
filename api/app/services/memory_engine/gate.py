@@ -35,7 +35,7 @@ def _review_date(
     latest: datetime | None, daily_minimums: dict[date, float], status: GateStatus
 ) -> datetime | None:
     """Space successful practice days, anchored to the answer, never the rebuild time."""
-    if latest is None or (status in {"proficient", "mastered"} and len(daily_minimums) < 2):
+    if latest is None:
         return None
     # Like the retry flow, scores below 75 need another attempt. Repeated attempts
     # within that UTC date cannot erase the miss or advance multiple steps.
@@ -44,6 +44,10 @@ def _review_date(
         if daily_minimums[day] < 0.75:
             break
         streak += 1
+    # Skip first-day maintenance only if every answer passed. A miss still
+    # needs a next-day review even when the posterior is strong.
+    if status in {"proficient", "mastered"} and len(daily_minimums) == 1 and streak == 1:
+        return None
     step = min(max(0, streak - 1), len(_REVIEW_INTERVALS) - 1)
     return latest + timedelta(days=min(_REVIEW_INTERVALS[step], _INTERVAL_CAP[status]))
 
@@ -79,8 +83,7 @@ def apply_evidence_gate(
         and cutoff <= observation.observed_at <= as_of
     ]
     direct_weight = math.fsum(
-        observation.reliability * observation.weight_fraction
-        for observation in direct_observations
+        observation.reliability * observation.weight_fraction for observation in direct_observations
     )
     daily_minimums: dict[date, float] = {}
     for answer in direct_observations:
@@ -95,9 +98,7 @@ def apply_evidence_gate(
     # for manually assembled states so a zero variance never creates NaN/Inf.
     variance = max(0.04, state.variance)
     standard_deviation = math.sqrt(variance)
-    probability_below = _standard_normal_cdf(
-        (_THRESHOLD - state.mu) / standard_deviation
-    )
+    probability_below = _standard_normal_cdf((_THRESHOLD - state.mu) / standard_deviation)
     probability_above_threshold = 1.0 - probability_below
     probability_above_mastery = 1.0 - _standard_normal_cdf(
         (_MASTERY_THRESHOLD - state.mu) / standard_deviation

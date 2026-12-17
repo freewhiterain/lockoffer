@@ -57,6 +57,24 @@ async def test_queue_excludes_indirect_old_mastered_and_foreign_states(
     assert queue == {"total": 0, "due_count": 0, "items": []}
 
 
+async def test_queue_keeps_scheduled_miss_on_otherwise_strong_first_day(
+    db_session: AsyncSession,
+) -> None:
+    now = datetime.now(UTC)
+    user = await _user(db_session)
+    state = _state(user, "redis.persistence", "proficient", now - timedelta(days=1))
+    state.next_review_at = now
+    db_session.add(state)
+    await db_session.flush()
+
+    queue = await build_review_queue(db_session, user_id=user.id, as_of=now, limit=6)
+    assert queue["total"] == queue["due_count"] == 1
+    (item,) = queue["items"]
+    assert item["status"] == "proficient"
+    assert item["review_at"] == now
+    assert "低于 75 分" in item["reasons"][0]
+
+
 async def test_queue_preserves_status_and_schedules_cross_day_review(
     db_session: AsyncSession,
 ) -> None:

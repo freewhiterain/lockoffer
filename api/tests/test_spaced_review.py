@@ -101,6 +101,22 @@ def test_one_day_of_strong_answers_does_not_start_maintenance():
     assert gate.next_review_at is None
 
 
+def test_one_day_of_strong_answers_cannot_hide_a_miss():
+    last = START + timedelta(hours=2)
+    answers = [
+        _answer(0, id="first"),
+        _answer(0, 0.74, id="miss", observed_at=START + timedelta(hours=1)),
+        _answer(0, id="last", observed_at=last),
+    ]
+    gate = _gate(answers, last)
+    assert gate.status == "proficient"
+    assert gate.distinct_days == 1
+    assert gate.next_review_at == last + DAY
+
+    answers[1] = _answer(0, 0.75, id="pass", observed_at=START + timedelta(hours=1))
+    assert _gate(answers, last).next_review_at is None
+
+
 async def _source(db, user, day, *, ref_id=None, version=1, score=1.0):
     return await upsert_source(
         db,

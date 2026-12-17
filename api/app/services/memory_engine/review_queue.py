@@ -57,6 +57,8 @@ def _review_item(
 ) -> dict[str, Any]:
     assert state.last_assessed_at is not None
     priority, reason = _PRIORITIES[state.status]
+    if state.status in {"proficient", "mastered"} and not state.spans_multiple_days:
+        reason = "当日有低于 75 分的作答，建议次日复习"
     reasons = [reason]
     # Older projections do not set a review date. Allow one day for another
     # independent assessment and three for an already repeated risk.
@@ -123,10 +125,7 @@ async def build_review_queue(
         _review_item(state, matches.get(state.topic_key), now)
         for state in states
         if state.topic_key in TAXONOMY
-        and (
-            state.status not in {"proficient", "mastered"}
-            or (state.spans_multiple_days and state.next_review_at is not None)
-        )
+        and (state.status not in {"proficient", "mastered"} or state.next_review_at is not None)
     ]
     items.sort(key=lambda i: (not i["due"], -i["priority"], i["review_at"], i["topic_key"]))
     return {

@@ -83,45 +83,58 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
         or 0
     )
 
-    schedule_rows = list(
-        (
-            await db.execute(
-                select(InterviewSchedule, Application, JobDescription)
-                .outerjoin(
-                    Application,
-                    and_(
-                        Application.id == InterviewSchedule.application_id,
-                        Application.user_id == user.id,
-                    ),
-                )
-                .outerjoin(
-                    JobDescription,
-                    and_(
-                        JobDescription.id == Application.job_id,
-                        JobDescription.user_id == user.id,
-                    ),
-                )
-                .where(
-                    InterviewSchedule.user_id == user.id,
-                    InterviewSchedule.status == "upcoming",
-                    InterviewSchedule.start_at >= now,
-                )
-                .order_by(InterviewSchedule.start_at)
+    nearest_schedule = (
+        await db.execute(
+            select(
+                InterviewSchedule.start_at,
+                InterviewSchedule.title,
+                Application.id.label("application_id"),
+                JobDescription.company,
+                func.count()
+                .filter(InterviewSchedule.start_at < now + timedelta(days=7))
+                .over()
+                .label("week_count"),
             )
-        ).all()
-    )
-    nearest_schedule = schedule_rows[0] if schedule_rows else None
+            .outerjoin(
+                Application,
+                and_(
+                    Application.id == InterviewSchedule.application_id,
+                    Application.user_id == user.id,
+                ),
+            )
+            .outerjoin(
+                JobDescription,
+                and_(
+                    JobDescription.id == Application.job_id,
+                    JobDescription.user_id == user.id,
+                ),
+            )
+            .where(
+                InterviewSchedule.user_id == user.id,
+                InterviewSchedule.event_type == "interview",
+                InterviewSchedule.status == "upcoming",
+                InterviewSchedule.start_at >= now,
+            )
+            .order_by(InterviewSchedule.start_at, InterviewSchedule.id)
+            .limit(1)
+        )
+    ).first()
     urgent_interview = None
+    schedule_summary = "暂无面试安排 · 查看日程"
     if nearest_schedule is not None:
-        schedule, application, job = nearest_schedule
-        hours_left = _hours_left(schedule.start_at, now)
+        hours_left = _hours_left(nearest_schedule.start_at, now)
+        application_id = nearest_schedule.application_id
+        schedule_summary = (
+            f"{hours_left}h 后{nearest_schedule.company or '待定公司'} · "
+            f"未来 7 天共 {nearest_schedule.week_count} 场"
+        )
         if hours_left <= 72:
             urgent_interview = {
-                "application_id": str(application.id) if application else None,
-                "company": job.company if job else None,
-                "title": schedule.title,
+                "application_id": str(application_id) if application_id else None,
+                "company": nearest_schedule.company,
+                "title": nearest_schedule.title,
                 "hours_left": hours_left,
-                "sprint_href": f"/sprint/{application.id}" if application else "/sprint",
+                "sprint_href": f"/sprint/{application_id}" if application_id else "/sprint",
             }
 
     completed = (
@@ -200,18 +213,6 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
     )
     if latest_score is None and sessions:
         latest_score = sessions[0].total_score
-    current_week_schedules = sum(
-        1 for schedule, _, _ in schedule_rows if schedule.start_at < now + timedelta(days=7)
-    )
-    if nearest_schedule is None:
-        schedule_summary = "暂无面试安排 · 查看日程"
-    else:
-        schedule, _, job = nearest_schedule
-        company = job.company if job else "待定公司"
-        schedule_summary = (
-            f"{_hours_left(schedule.start_at, now)}h 后{company} · "
-            f"本周共 {current_week_schedules} 场"
-        )
     interview_summary = f"已练 {completed_sessions} 场"
     if latest_score is not None:
         interview_summary += f" · 上一场 {latest_score} 分"
@@ -326,7 +327,7 @@ async def get_graph(request: Request, user: CurrentUser, db: Database) -> dict[s
         ).all()
         if edge.source_key in topic_keys and edge.target_key in topic_keys
     ]
-    counts = {status: 0 for status in ("mastered", "at_risk", "gap", "unassessed")}
+    counts = dict.fromkeys(_STATUS_LABELS, 0)
     for state in states:
         if state.status in counts:
             counts[state.status] += 1
@@ -409,8 +410,8 @@ async def get_graph_node(
     ]
     related_resumes = list(
         (
-            await db.scalars(
-                select(Resume)
+            await db.execute(
+                select(Resume.id, Resume.title, Resume.version)
                 .join(
                     MemorySource,
                     and_(
@@ -423,6 +424,13 @@ async def get_graph_node(
                     Resume.user_id == user.id,
                     MemorySource.user_id == user.id,
                     MemorySource.is_superseded.is_(False),
+                    select(MemoryObservation.id)
+                    .where(
+                        MemoryObservation.source_id == MemorySource.id,
+                        MemoryObservation.user_id == user.id,
+                        MemoryObservation.topic_key == topic_key,
+                    )
+                    .exists(),
                 )
                 .distinct()
                 .order_by(Resume.title)

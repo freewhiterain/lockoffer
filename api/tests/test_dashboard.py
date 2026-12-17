@@ -116,6 +116,15 @@ async def test_overview_is_user_scoped_and_aggregates_home_cards(
             InterviewSchedule(
                 user_id=user_a.id,
                 application_id=application.id,
+                title="笔试结果通知",
+                event_type="result_notice",
+                start_at=now + timedelta(hours=3),
+                end_at=now + timedelta(hours=4),
+                status="upcoming",
+            ),
+            InterviewSchedule(
+                user_id=user_a.id,
+                application_id=application.id,
                 title="后端开发二面",
                 event_type="interview",
                 start_at=now + timedelta(hours=36),
@@ -190,6 +199,8 @@ async def test_overview_is_user_scoped_and_aggregates_home_cards(
     assert overview["urgent_interview"]["application_id"] == str(application.id)
     assert overview["urgent_interview"]["company"] == "青松科技"
     assert overview["urgent_interview"]["hours_left"] == 36
+    assert overview["urgent_interview"]["title"] == "后端开发二面"
+    assert "共 1 场" in overview["quick_cards"]["schedule"]["summary"]
     assert len(overview["timeline"]) == 1
     assert "82" in overview["timeline"][0]["title"]
     assert overview["open_issues_count"] == 1
@@ -270,7 +281,16 @@ async def test_graph_and_node_details_are_user_scoped(
         status="mastered",
         prob_below_threshold=0.01,
     )
-    db_session.add_all([state, neighbor, private_state])
+    proficient = KnowledgeState(
+        user_id=user_a.id,
+        topic_key="mysql.index",
+        topic_label="MySQL 索引",
+        domain_group="数据库",
+        mastery_score=78,
+        status="proficient",
+        prob_below_threshold=0.1,
+    )
+    db_session.add_all([state, neighbor, proficient, private_state])
     db_session.add(
         KnowledgeEdge(
             user_id=user_a.id,
@@ -346,8 +366,9 @@ async def test_graph_and_node_details_are_user_scoped(
     assert graph_response.status_code == 200
     graph = envelope(graph_response)
     assert graph["summary"] == {
-        "total": 2,
+        "total": 3,
         "mastered": 1,
+        "proficient": 1,
         "at_risk": 1,
         "gap": 0,
         "unassessed": 0,
@@ -355,6 +376,7 @@ async def test_graph_and_node_details_are_user_scoped(
     assert {node["id"] for node in graph["nodes"]} == {
         "redis.persistence",
         "redis.lock",
+        "mysql.index",
     }
     assert graph["edges"][0]["source"] == "redis.persistence"
     assert graph["edges"][0]["target"] == "redis.lock"
@@ -371,6 +393,9 @@ async def test_graph_and_node_details_are_user_scoped(
     assert detail["score_history"][0]["score"] == 0.91
     assert detail["related_resumes"][0]["title"] == "后端项目简历"
     assert "B 的私有" not in str(detail)
+
+    unrelated = await client.get("/api/v1/dashboard/graph/node/mysql.index", headers=headers_a)
+    assert envelope(unrelated)["related_resumes"] == []
 
 
 @pytest.mark.asyncio

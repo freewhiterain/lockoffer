@@ -706,12 +706,8 @@ async def test_projector_generates_all_issue_types_and_graph_edges(db_session) -
         ),
     ]
     topics = {
-        "redis.persistence": TopicProjection(
-            state=state(-1.0, 0.3, 24), gate=gate("gap")
-        ),
-        "redis.replication": TopicProjection(
-            state=state(3.0, 0.1, 97), gate=gate("mastered")
-        ),
+        "redis.persistence": TopicProjection(state=state(-1.0, 0.3, 24), gate=gate("gap")),
+        "redis.replication": TopicProjection(state=state(3.0, 0.1, 97), gate=gate("mastered")),
         "beh.project_ownership": TopicProjection(
             state=state(0.0, 1.0, 50), gate=gate("unassessed", direct_weight=0.0)
         ),
@@ -728,11 +724,7 @@ async def test_projector_generates_all_issue_types_and_graph_edges(db_session) -
     )
 
     issues = list(
-        (
-            await db_session.scalars(
-                select(MemoryIssue).where(MemoryIssue.user_id == user.id)
-            )
-        ).all()
+        (await db_session.scalars(select(MemoryIssue).where(MemoryIssue.user_id == user.id))).all()
     )
     assert {issue.issue_type for issue in issues} == {
         "knowledge_gap",
@@ -750,9 +742,7 @@ async def test_projector_generates_all_issue_types_and_graph_edges(db_session) -
     assert {item.topic_key for item in states} == set(topics)
     edges = list(
         (
-            await db_session.scalars(
-                select(KnowledgeEdge).where(KnowledgeEdge.user_id == user.id)
-            )
+            await db_session.scalars(select(KnowledgeEdge).where(KnowledgeEdge.user_id == user.id))
         ).all()
     )
     assert any(edge.edge_type == "contains" for edge in edges)
@@ -1076,9 +1066,7 @@ async def test_memory_issue_api_is_user_scoped_filters_and_persists_corrections(
         str(resolved_issue.id),
     }
     assert [item["id"] for item in open_issues.json()["data"]] == [str(open_issue.id)]
-    assert [item["id"] for item in resolved_issues.json()["data"]] == [
-        str(resolved_issue.id)
-    ]
+    assert [item["id"] for item in resolved_issues.json()["data"]] == [str(resolved_issue.id)]
 
     patched = await client.patch(
         f"/api/v1/memory/issues/{open_issue.id}",
@@ -1232,9 +1220,7 @@ async def test_dashboard_graph_and_node_detail_read_recomputed_projection(
     graph_response = await client.get("/api/v1/dashboard/graph", headers=headers)
     assert graph_response.status_code == 200
     graph = graph_response.json()["data"]
-    persistence_node = next(
-        node for node in graph["nodes"] if node["id"] == "redis.persistence"
-    )
+    persistence_node = next(node for node in graph["nodes"] if node["id"] == "redis.persistence")
     assert persistence_node["data"]["status"] == "gap"
     assert graph["summary"]["gap"] >= 1
 

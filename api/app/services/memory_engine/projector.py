@@ -103,10 +103,7 @@ def _build_issue_candidates(
         if topic_key not in TAXONOMY:
             raise ValueError(f"unknown memory topic: {topic_key}")
         evidence = by_topic.get(topic_key, [])
-        if (
-            topic_key in jd_topic_keys
-            and projection.gate.status in {"gap", "at_risk"}
-        ):
+        if topic_key in jd_topic_keys and projection.gate.status in {"gap", "at_risk"}:
             direct_evidence = [
                 item
                 for item in evidence
@@ -116,8 +113,7 @@ def _build_issue_candidates(
             target_evidence = [
                 item
                 for item in evidence
-                if item.source_type == "jd_target"
-                and item.observation_type == "jd_requirement"
+                if item.source_type == "jd_target" and item.observation_type == "jd_requirement"
             ]
             severity = "high" if projection.gate.status == "gap" else "medium"
             issue = _candidate(
@@ -255,11 +251,7 @@ async def project_memory(
     )
 
     existing_states = list(
-        (
-            await db.scalars(
-                select(KnowledgeState).where(KnowledgeState.user_id == user_id)
-            )
-        ).all()
+        (await db.scalars(select(KnowledgeState).where(KnowledgeState.user_id == user_id))).all()
     )
     states_by_topic = {item.topic_key: item for item in existing_states}
     for topic_key in set(states_by_topic) - set(topics):
@@ -288,9 +280,7 @@ async def project_memory(
                 setattr(row, field, value)
 
     existing_edges = list(
-        (
-            await db.scalars(select(KnowledgeEdge).where(KnowledgeEdge.user_id == user_id))
-        ).all()
+        (await db.scalars(select(KnowledgeEdge).where(KnowledgeEdge.user_id == user_id))).all()
     )
     for edge in existing_edges:
         await db.delete(edge)
@@ -298,9 +288,7 @@ async def project_memory(
         db.add(edge)
 
     existing_issues = list(
-        (
-            await db.scalars(select(MemoryIssue).where(MemoryIssue.user_id == user_id))
-        ).all()
+        (await db.scalars(select(MemoryIssue).where(MemoryIssue.user_id == user_id))).all()
     )
     issues_by_key = {issue.issue_key: issue for issue in existing_issues}
     for issue_key, candidate in candidates.items():

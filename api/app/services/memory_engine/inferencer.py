@@ -20,6 +20,20 @@ _THETA_MAX = 4.0
 _SECONDS_PER_DAY = 86_400.0
 
 
+def _shared_topics() -> dict[str, tuple[str, ...]]:
+    groups: dict[str, list[str]] = {}
+    for topic in TAXONOMY.values():
+        groups.setdefault(topic.shared_factor, []).append(topic.topic_key)
+    return {
+        key: tuple(other for other in group if other != key)
+        for group in groups.values()
+        for key in group
+    }
+
+
+_SIBLINGS = _shared_topics()
+
+
 @dataclass(frozen=True, slots=True)
 class InferenceObservation:
     id: str | UUID
@@ -42,8 +56,7 @@ class InferenceObservation:
         if not math.isfinite(self.weight_fraction) or not 0.0 <= self.weight_fraction <= 1.0:
             raise ValueError("weight_fraction must be a finite value in [0, 1]")
         if self.score_normalized is not None and (
-            not math.isfinite(self.score_normalized)
-            or not 0.0 <= self.score_normalized <= 1.0
+            not math.isfinite(self.score_normalized) or not 0.0 <= self.score_normalized <= 1.0
         ):
             raise ValueError("score_normalized must be None or a finite value in [0, 1]")
         if self.difficulty_level not in _DIFFICULTY_OFFSETS:
@@ -86,6 +99,8 @@ def _sigmoid(value: float) -> float:
 
 
 def _decay(state: _MutableState, at: datetime) -> None:
+    if state.last_updated_at == at:
+        return
     if state.last_updated_at is None:
         state.last_updated_at = at
         return
@@ -96,10 +111,7 @@ def _decay(state: _MutableState, at: datetime) -> None:
     gamma = math.exp(-elapsed_days / state.stability_days)
     gamma_squared = gamma * gamma
     state.mu = gamma * state.mu + (1.0 - gamma) * _INITIAL_MU
-    state.variance = (
-        gamma_squared * state.variance
-        + (1.0 - gamma_squared) * _INITIAL_VARIANCE
-    )
+    state.variance = gamma_squared * state.variance + (1.0 - gamma_squared) * _INITIAL_VARIANCE
     state.last_updated_at = at
 
 
@@ -117,18 +129,16 @@ def _posterior_update(
 
     for _ in range(8):
         probability = _sigmoid(theta - difficulty_offset)
-        gradient = -(theta - prior_mu) / prior_variance + effective_weight * (
-            score - probability
-        )
-        hessian = -1.0 / prior_variance - effective_weight * probability * (
-            1.0 - probability
-        )
-        theta = min(_THETA_MAX, max(_THETA_MIN, theta - gradient / hessian))
+        gradient = -(theta - prior_mu) / prior_variance + effective_weight * (score - probability)
+        hessian = -1.0 / prior_variance - effective_weight * probability * (1.0 - probability)
+        updated = min(_THETA_MAX, max(_THETA_MIN, theta - gradient / hessian))
+        # Identical floating-point inputs would repeat the same Newton step.
+        if updated == theta:
+            break
+        theta = updated
 
     probability = _sigmoid(theta - difficulty_offset)
-    hessian = -1.0 / prior_variance - effective_weight * probability * (
-        1.0 - probability
-    )
+    hessian = -1.0 / prior_variance - effective_weight * probability * (1.0 - probability)
     state.mu = theta
     state.variance = max(_MIN_VARIANCE, -1.0 / hessian)
     return theta - prior_mu
@@ -149,10 +159,6 @@ def infer_all(
 
     ordered = sorted(observations, key=lambda item: (item.observed_at, str(item.id)))
     mutable = {topic_key: _MutableState() for topic_key in TAXONOMY}
-    shared_topics: dict[str, tuple[str, ...]] = {}
-    for topic in TAXONOMY.values():
-        shared_topics.setdefault(topic.shared_factor, ())
-        shared_topics[topic.shared_factor] += (topic.topic_key,)
 
     for observation in ordered:
         # External material cannot become ability evidence through a stale source weight.
@@ -179,10 +185,7 @@ def infer_all(
                 state.stability_days = max(30.0, state.stability_days * 0.5)
 
         if delta_mu:
-            topic = TAXONOMY[observation.topic_key]
-            for sibling_key in shared_topics[topic.shared_factor]:
-                if sibling_key == observation.topic_key:
-                    continue
+            for sibling_key in _SIBLINGS[observation.topic_key]:
                 sibling = mutable[sibling_key]
                 _decay(sibling, observation.observed_at)
                 sibling.mu = min(

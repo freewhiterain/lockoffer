@@ -12,9 +12,7 @@ class StrictMemoryModel(BaseModel):
 
 class MemoryObservationDraft(StrictMemoryModel):
     topic_key: str = Field(min_length=3, max_length=80)
-    observation_type: Literal[
-        "answer_eval", "resume_claim", "jd_requirement", "experience_clarity"
-    ]
+    observation_type: Literal["answer_eval", "resume_claim", "jd_requirement", "experience_clarity"]
     score_normalized: float | None = Field(default=None, ge=0.0, le=1.0)
     difficulty_level: int = Field(default=2, ge=1, le=3)
     weight_fraction: float = Field(default=1.0, gt=0.0, le=1.0)

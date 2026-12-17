@@ -41,6 +41,7 @@ from app.services.interview_engine.directions import resolve_direction
 from app.services.interview_engine.mock_evidence import persist_mock_interview_memory
 from app.services.interview_engine.practice_report import build_practice_report
 from app.services.interview_engine.question_bank import pick_bank_questions_for_slots
+from app.services.interview_engine.rubric import usable_rubric
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_term, normalize_topic
 
 
@@ -574,19 +575,15 @@ def score_answer(
     strengths: list[str] = []
     improvements: list[str] = []
 
-    if rubric:
+    if criteria := usable_rubric(rubric):
         matched_points: list[str] = []
         missed_points: list[str] = []
         total_weight = 0
         matched_weight = 0
-        for item in rubric:
-            if not isinstance(item, dict):
-                continue
-            point = str(item.get("point") or "").strip()
+        for item in criteria:
+            point = item["point"]
             detail = str(item.get("detail") or "").strip()
-            if not point:
-                continue
-            weight = max(1, int(item.get("weight") or 20))
+            weight = item["weight"]
             total_weight += weight
             if _rubric_hit(answer, point, detail):
                 matched_weight += weight
@@ -666,7 +663,7 @@ async def answer_turn(
         else None
     )
     turn.followups_json = followups
-    slot_rubric = slot_meta.get("rubric") if isinstance(slot_meta.get("rubric"), list) else None
+    slot_rubric = usable_rubric(slot_meta.get("rubric"))
     slot_reference = (
         str(slot_meta.get("reference_outline")) if slot_meta.get("reference_outline") else None
     )

@@ -55,6 +55,28 @@ def bank_turn():
     return session, turn, slot
 
 
+@pytest.mark.parametrize("bad", ["60%", False, 0, -10, None, 1.5])
+def test_invalid_legacy_rubric_falls_back_as_a_whole(bank_turn, bad):
+    session, turn, slot = bank_turn
+    turn.retry_question_text = "沿用原题条件，AOF 和 RDB 如何权衡？"
+    slot["rubric"][0]["weight"] = bad
+    answer = "AOF 追加操作，RDB 保存快照。"
+    assert score_answer(answer, rubric=slot["rubric"]) == score_answer(answer)
+    paired = _evaluate_retry(session, turn, answer)["same_scale"]
+    assert paired["method"] == "answer_structure"
+    assert paired["retry_score"] == score_answer(answer)[0]
+
+
+def test_positive_integer_text_uses_same_rubric_for_both_attempts(bank_turn):
+    session, turn, slot = bank_turn
+    turn.retry_question_text = "沿用原题条件，AOF 和 RDB 如何权衡？"
+    expected = score_answer(turn.answer_text, rubric=slot["rubric"])[0]
+    slot["rubric"][0]["weight"] = "60"
+    result = _evaluate_retry(session, turn, turn.answer_text)["same_scale"]
+    assert result["method"] == "rubric"
+    assert result["initial_score"] == result["retry_score"] == expected
+
+
 async def test_shared_rubric_requires_a_retry_preserving_the_original_scope(bank_turn):
     session, turn, slot = bank_turn
     llm = MockLLMProvider(

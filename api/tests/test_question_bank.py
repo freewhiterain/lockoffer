@@ -81,6 +81,22 @@ async def test_reimport_keeps_topic_and_level_in_sync_with_the_revised_question(
     assert stored.difficulty_level == revised["difficulty_level"]
 
 
+@pytest.mark.parametrize("weight", ["60%", 0, -5, False, 1.5, None])
+async def test_import_rejects_invalid_rubric_before_any_writes(db_session, weight):
+    item = {
+        "topic_key": "redis.persistence",
+        "question_text": "如何选择 Redis 的持久化模式？",
+    }
+    bad = {
+        **item,
+        "question_text": "如何比较 Redis 的持久化策略？",
+        "rubric_json": [{"point": "AOF", "weight": weight}],
+    }
+    with pytest.raises(ValueError, match="Question 2: rubric_json"):
+        await upsert_question_bank_items(db_session, [item, bad])
+    assert await db_session.scalar(select(QuestionBankItem.id)) is None
+
+
 async def test_import_does_not_activate_false_or_unknown_flags(db_session):
     item = {
         "topic_key": "redis.persistence",

@@ -16,6 +16,7 @@ from app.models.question_review import QuestionReview
 from app.providers.embedding import EmbeddingProvider, create_embedding_provider
 from app.providers.question_search import fingerprint as text_fingerprint
 from app.services.interview_engine.blueprint import BlueprintSlot
+from app.services.interview_engine.rubric import parse_rubric
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
 
 EMBEDDING_DIMENSIONS = 1024
@@ -105,7 +106,10 @@ async def upsert_question_bank_items(
             is_active = _ACTIVE_FLAG.validate_python(raw.get("is_active", True))
         except ValidationError:
             raise ValueError(f"Question {index}: is_active must be a boolean") from None
-        rubric = raw.get("rubric_json") if isinstance(raw.get("rubric_json"), list) else []
+        try:
+            rubric = parse_rubric(raw.get("rubric_json"))
+        except ValueError as error:
+            raise ValueError(f"Question {index}: rubric_json {error}") from error
         followups = (
             [str(x).strip() for x in raw.get("followups_json", []) if str(x).strip()]
             if isinstance(raw.get("followups_json"), list)

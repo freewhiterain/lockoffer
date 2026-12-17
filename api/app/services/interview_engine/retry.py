@@ -17,6 +17,7 @@ from app.core.responses import APIError
 from app.models import InterviewSession, InterviewTurn, MemorySource
 from app.providers.llm import LLMProvider, create_llm_provider
 from app.services.interview_engine.mock_evidence import memory_quote, persist_mock_interview_memory
+from app.services.interview_engine.rubric import usable_rubric
 from app.services.interview_engine.sessions import (
     _slot_metadata,
     load_session_turns,
@@ -151,23 +152,13 @@ _SCENARIOS = {
 
 def _question_rubric(session: InterviewSession, turn: InterviewTurn) -> list[dict[str, Any]]:
     slot = _slot_metadata(session, turn.turn_index)
-    points = slot.get("rubric")
     if (
         not session.is_mock
         or slot.get("topic_key") != turn.topic_key
         or slot.get("question_text") != turn.question_text
-        or not isinstance(points, list)
-        or not all(
-            isinstance(item, dict)
-            and isinstance(item.get("point"), str)
-            and item["point"].strip()
-            and isinstance(item.get("weight", 20), int)
-            and item.get("weight", 20) > 0
-            for item in points
-        )
     ):
         return []
-    return points
+    return usable_rubric(slot.get("rubric"))
 
 
 def _same_scope(question: str, rubric: list[dict[str, Any]]) -> bool:

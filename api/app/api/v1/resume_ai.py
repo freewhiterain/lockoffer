@@ -233,6 +233,21 @@ async def review_resume(
     )
 
 
+def _suggestion_rewrite(suggestion: ResumeAiSuggestion, edited_text: str | None) -> tuple[str, str]:
+    if edited_text is not None:
+        if not edited_text.strip():
+            raise APIError(400, 40001, "编辑后的改写内容不能为空")
+        return edited_text, suggestion.suggestion_type
+    text = suggestion.suggested_text
+    if not text or not text.strip():
+        raise APIError(409, 40901, "这条建议没有可采纳的改写内容")
+    evidence = [str(suggestion.evidence_source.get("quote", ""))]
+    if detect_fabricated_metrics(suggestion.original_text, text, evidence):
+        sanitized = sanitize_fabricated_metrics(suggestion.original_text, text, evidence)
+        return sanitized, "metric_missing"
+    return text, suggestion.suggestion_type
+
+
 @router.post("/{resume_id}/suggestions/{suggestion_id}/decide")
 async def decide_resume_suggestion(
     resume_id: UUID,
@@ -265,16 +280,7 @@ async def decide_resume_suggestion(
         raise APIError(409, 40901, "建议指向的简历段落已不存在") from error
     if current_text != suggestion.original_text:
         raise APIError(409, 40901, "建议生成后原文已修改，请重新运行诊断")
-    accepted_text = body.edited_text if body.edited_text is not None else suggestion.suggested_text
-    if accepted_text is None:
-        raise APIError(409, 40901, "这条建议没有可采纳的改写内容")
-    if body.edited_text is None:
-        evidence_quote = str(suggestion.evidence_source.get("quote", ""))
-        if detect_fabricated_metrics(current_text, accepted_text, [evidence_quote]):
-            accepted_text = sanitize_fabricated_metrics(
-                current_text, accepted_text, [evidence_quote]
-            )
-            suggestion.suggestion_type = "metric_missing"
+    accepted_text, suggestion_type = _suggestion_rewrite(suggestion, body.edited_text)
     new_content = replace_bullet_text(resume.content_json, suggestion.section_path, accepted_text)
     try:
         validated_content = ResumeContent.model_validate(new_content)
@@ -282,6 +288,7 @@ async def decide_resume_suggestion(
         raise APIError(400, 40001, "采纳后的简历内容无效") from error
     resume.content_json = validated_content.model_dump(mode="json")
     resume.version += 1
+    suggestion.suggestion_type = suggestion_type
     suggestion.suggested_text = accepted_text
     suggestion.status = "accepted"
     db.add(make_revision(resume, "采纳 AI 简历建议"))

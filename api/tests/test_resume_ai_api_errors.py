@@ -1,0 +1,180 @@
+from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import select
+
+from app.api.v1 import resume_ai
+from app.main import app
+from app.models import (
+    AsyncJob,
+    JobDescription,
+    MemorySource,
+    Resume,
+    ResumeAiSuggestion,
+    ResumeRevision,
+)
+
+RESUMES = "/api/v1/resumes"
+LINE = "为订单系统实现 Redis 缓存。"
+PATH = "/projects/0/bullets/0/text"
+MISSING = "/projects/0/bullets/1/text"
+JD = "负责订单系统后端开发，需要掌握 Redis 持久化、MySQL 索引与慢查询优化。"
+
+
+@pytest.fixture
+async def resume(client):
+    registration = await client.post(
+        "/api/v1/auth/register",
+        json={"name": "求职者", "email": "resume@example.com", "password": "ValidPass123"},
+    )
+    assert registration.status_code == 201
+    client.headers["Authorization"] = "Bearer " + registration.json()["data"]["access_token"]
+    project = {"id": "p1", "bullets": [{"id": "b1", "text": LINE}]}
+    created = await client.post(RESUMES, json={"content_json": {"projects": [project]}})
+    assert created.status_code == 201
+    return created.json()["data"]
+
+
+@pytest.fixture
+async def job_id(resume, db_session):
+    job = JobDescription(
+        user_id=UUID(resume["user_id"]),
+        company="示例",
+        title="后端开发",
+        role_category="backend",
+        raw_text=JD,
+        parsed_requirements=[],
+    )
+    db_session.add(job)
+    await db_session.commit()
+    return str(job.id)
+
+
+@pytest.fixture
+def provider(monkeypatch):
+    llm = AsyncMock()
+    llm.complete_structured.side_effect = TimeoutError("private provider failure")
+    monkeypatch.setitem(app.dependency_overrides, resume_ai.get_resume_ai_llm, lambda: llm)
+    return llm.complete_structured
+
+
+def _error(response, status, code):
+    assert response.status_code == status, response.text
+    body = response.json()
+    assert body["code"] == code and body["request_id"] and body["message"]
+    assert "private provider failure" not in response.text
+
+
+async def _unchanged(db, resume, suggestions=()):
+    rows = await db.execute(select(Resume.id, Resume.version, Resume.content_json))
+    assert rows.all() == [(UUID(resume["id"]), 1, resume["content_json"])]
+    assert (await db.scalars(select(ResumeRevision.version))).all() == [1]
+    fields = (ResumeAiSuggestion.id, ResumeAiSuggestion.status, ResumeAiSuggestion.suggestion_type)
+    assert (await db.execute(select(*fields))).all() == list(suggestions)
+    assert await db.scalar(select(MemorySource.id)) is None
+    assert await db.scalar(select(AsyncJob.id)) is None
+
+
+@pytest.mark.parametrize(
+    "overrides,edit,status,code",
+    [
+        ({"section_path": MISSING}, {}, 409, 40901),
+        ({"original_text": "已改写的旧原文"}, {}, 409, 40901),
+        ({"suggested_text": None}, {}, 409, 40901),
+        ({"suggested_text": "  "}, {}, 409, 40901),
+        ({}, {"edited_text": "   "}, 400, 40001),
+        ({"suggested_text": "字" * 1597 + "90%"}, {}, 400, 40001),
+    ],
+    ids=[
+        "removed",
+        "stale",
+        "no-rewrite",
+        "blank-rewrite",
+        "blank-edit",
+        "too-long-after-sanitizing",
+    ],
+)
+async def test_unusable_suggestion_remains_pending(
+    client, db_session, resume, overrides, edit, status, code
+):
+    draft = {"section_path": PATH, "original_text": LINE, "suggested_text": "实现订单缓存。"}
+    draft.update(overrides)
+    item = ResumeAiSuggestion(
+        resume_id=UUID(resume["id"]),
+        suggestion_type="rewrite",
+        reason="精简",
+        evidence_source={"quote": LINE},
+        **draft,
+    )
+    db_session.add(item)
+    await db_session.commit()
+    path = f"{RESUMES}/{resume['id']}/suggestions/{item.id}/decide"
+    response = await client.post(path, json={"action": "accept", **edit})
+    _error(response, status, code)
+    await _unchanged(db_session, resume, [(item.id, "pending", "rewrite")])
+    assert item.suggested_text == draft["suggested_text"]
+
+
+async def test_rejected_suggestion_cannot_be_accepted_later(client, db_session, resume):
+    root = f"{RESUMES}/{resume['id']}"
+    review = await client.post(f"{root}/ai-review", json={})
+    assert review.status_code == 200
+    item = review.json()["data"]["suggestions"][0]
+    path = f"{root}/suggestions/{item['id']}/decide"
+    assert (await client.post(path, json={"action": "reject"})).status_code == 200
+    _error(await client.post(path, json={"action": "accept"}), 409, 40901)
+    await _unchanged(db_session, resume, [(UUID(item["id"]), "rejected", item["suggestion_type"])])
+
+
+async def test_missing_inputs_do_not_call_model_or_create_records(
+    client, db_session, resume, job_id, provider
+):
+    root = f"{RESUMES}/{resume['id']}"
+    cases = [
+        (f"suggestions/{uuid4()}/decide", {"action": "accept"}, 404, 40401),
+        ("ai-review", {"mode": "rewrite_bullet", "section_path": MISSING}, 400, 40001),
+        ("ai-review", {"ref_doc_ids": [str(uuid4())]}, 404, 40401),
+        ("jd-match", {}, 400, 40001),
+        ("jd-match", {"job_id": job_id, "raw_jd_text": JD}, 400, 40001),
+        ("jd-match", {"job_id": str(uuid4())}, 404, 40401),
+        ("pitch", {"job_id": str(uuid4())}, 404, 40401),
+    ]
+    for route, body, status, code in cases:
+        _error(await client.post(f"{root}/{route}", json=body), status, code)
+    provider.assert_not_awaited()
+    await _unchanged(db_session, resume)
+
+
+async def test_invalid_jd_gap_never_enters_memory(client, db_session, resume, job_id):
+    path = f"{RESUMES}/{resume['id']}/jd-match/prepare"
+    for topic, requirement in (("unknown", "Redis 持久化"), ("devops.k8s", "Kubernetes 运维")):
+        body = {"job_id": job_id, "topic_key": topic, "jd_requirement": requirement}
+        _error(await client.post(path, json=body), 400, 40001)
+    await _unchanged(db_session, resume)
+
+
+@pytest.mark.parametrize("route", ["jd-match", "create-tailored-copy", "pitch"])
+async def test_model_outage_creates_no_copy_or_suggestion(
+    client, resume, job_id, db_session, provider, route
+):
+    response = await client.post(f"{RESUMES}/{resume['id']}/{route}", json={"job_id": job_id})
+    provider.assert_awaited_once()
+    if route == "pitch":
+        assert response.status_code == 200
+        assert response.json()["data"]["used_fallback"] is True
+        assert "private provider failure" not in response.text
+    else:
+        _error(response, 502, 50201)
+    await _unchanged(db_session, resume)
+
+
+async def test_failed_structuring_creates_no_import_or_revision(
+    client, resume, db_session, monkeypatch
+):
+    extract = AsyncMock(side_effect=TimeoutError("private provider failure"))
+    monkeypatch.setattr(resume_ai, "extract_resume_content", extract)
+    files = {"file": ("profile.md", LINE.encode(), "text/markdown")}
+    _error(await client.post(f"{RESUMES}/import", files=files), 502, 50201)
+    extract.assert_awaited_once()
+    await _unchanged(db_session, resume)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -352,23 +353,11 @@ def _resume_content(*, customized: bool) -> dict[str, object]:
     }
 
 
-async def seed_demo(
-    session_factory: async_sessionmaker[AsyncSession],
-    *,
-    storage_provider: StorageProvider | None = None,
-    embedding_provider: EmbeddingProvider | None = None,
-    now: datetime | None = None,
-) -> None:
-    """Upsert a complete demo workspace with stable IDs and deterministic embeddings."""
-    settings = get_settings()
-    anchor = now or datetime.now(UTC)
-    if anchor.tzinfo is None:
-        raise ValueError("seed time must be timezone-aware")
-    storage_provider = storage_provider or create_storage_provider(settings)
-    embedding_provider = embedding_provider or MockEmbeddingProvider(settings.embedding_dim)
+_PRIMARY_RESUME_ID = _stable_id("resume-primary")
+_CUSTOM_RESUME_ID = _stable_id("resume-bytedance")
 
-    resume_primary_id = _stable_id("resume-primary")
-    resume_custom_id = _stable_id("resume-bytedance")
+
+async def _seed_jobs(session: AsyncSession, user_id: UUID) -> None:
     jd_specs = (
         {
             "key": "jd-bytedance-backend",
@@ -404,11 +393,34 @@ async def seed_demo(
             "topics": ["redis.distributed_lock", "mysql.transaction", "network.tcp"],
         },
     )
-    jd_ids = {spec["key"]: _stable_id(spec["key"]) for spec in jd_specs}
+    for spec in jd_specs:
+        await _upsert(
+            session,
+            JobDescription,
+            _stable_id(spec["key"]),
+            {
+                "user_id": user_id,
+                "company": spec["company"],
+                "title": spec["title"],
+                "role_category": spec["role_category"],
+                "employment_type": spec["employment_type"],
+                "city": spec["city"],
+                "salary_range": spec["salary_range"],
+                "source_url": None,
+                "raw_text": spec["raw_text"],
+                "parsed_requirements": [
+                    {"topic_key": topic, "weight": 1.0} for topic in spec["topics"]
+                ],
+                "input_hash": hashlib.sha256(spec["raw_text"].encode()).hexdigest(),
+            },
+        )
+    await session.flush()
 
+
+async def _seed_resumes(session: AsyncSession, user_id: UUID) -> None:
     resume_specs = (
         {
-            "id": resume_primary_id,
+            "id": _PRIMARY_RESUME_ID,
             "title": "后端研发工程师-完整简历",
             "target_job_id": None,
             "content_json": _resume_content(customized=False),
@@ -416,20 +428,58 @@ async def seed_demo(
             "is_primary": True,
         },
         {
-            "id": resume_custom_id,
+            "id": _CUSTOM_RESUME_ID,
             "title": "字节后端研发-定制简历",
-            "target_job_id": jd_ids["jd-bytedance-backend"],
+            "target_job_id": _stable_id("jd-bytedance-backend"),
             "content_json": _resume_content(customized=True),
             "version": 2,
             "is_primary": False,
         },
     )
+    for spec in resume_specs:
+        await _upsert(
+            session,
+            Resume,
+            spec["id"],
+            {
+                "user_id": user_id,
+                "title": spec["title"],
+                "template_id": "atelier-clean",
+                "target_job_id": spec["target_job_id"],
+                "content_json": spec["content_json"],
+                "style_config": {
+                    "font_family": "noto-sans",
+                    "font_size_pt": 10.0,
+                    "line_height": 1.42,
+                    "page_margin_mm": 14,
+                    "accent_color": "#0F3D3E",
+                    "smart_one_page": True,
+                },
+                "version": spec["version"],
+                "is_primary": spec["is_primary"],
+            },
+        )
+        revision_id = _stable_id(f"revision-{spec['id']}-v{spec['version']}")
+        await _upsert(
+            session,
+            ResumeRevision,
+            revision_id,
+            {
+                "resume_id": spec["id"],
+                "version": spec["version"],
+                "content_json": spec["content_json"],
+                "change_summary": "演示简历初始版本",
+            },
+        )
+    await session.flush()
 
+
+async def _seed_applications(session: AsyncSession, user_id: UUID, anchor: datetime) -> None:
     app_specs = (
         {
             "key": "application-bytedance",
             "jd_key": "jd-bytedance-backend",
-            "resume_id": resume_custom_id,
+            "resume_id": _CUSTOM_RESUME_ID,
             "stage": "interview_1",
             "position_order": 0,
             "notes": "重点准备 Redis 持久化和系统设计。",
@@ -437,7 +487,7 @@ async def seed_demo(
         {
             "key": "application-ant",
             "jd_key": "jd-ant-agent",
-            "resume_id": resume_primary_id,
+            "resume_id": _PRIMARY_RESUME_ID,
             "stage": "applied",
             "position_order": 1,
             "notes": "补充 Agent 工具调用和 RAG 评测案例。",
@@ -445,20 +495,54 @@ async def seed_demo(
         {
             "key": "application-meituan",
             "jd_key": "jd-meituan-infra",
-            "resume_id": resume_primary_id,
+            "resume_id": _PRIMARY_RESUME_ID,
             "stage": "resume_screen",
             "position_order": 2,
             "notes": "跟进基础架构岗位投递进度。",
         },
     )
-    app_ids = {spec["key"]: _stable_id(spec["key"]) for spec in app_specs}
+    for spec in app_specs:
+        await _upsert(
+            session,
+            Application,
+            _stable_id(spec["key"]),
+            {
+                "user_id": user_id,
+                "job_id": _stable_id(spec["jd_key"]),
+                "resume_id": spec["resume_id"],
+                "stage": spec["stage"],
+                "position_order": spec["position_order"],
+                "deadline_at": anchor + timedelta(days=10 + spec["position_order"]),
+                "notes": spec["notes"],
+            },
+        )
+    await session.flush()
 
+    schedule_start = anchor + timedelta(hours=36)
+    await _upsert(
+        session,
+        InterviewSchedule,
+        _stable_id("schedule-bytedance-first-round"),
+        {
+            "user_id": user_id,
+            "application_id": _stable_id("application-bytedance"),
+            "title": "字节跳动后端研发一面",
+            "event_type": "interview",
+            "start_at": schedule_start,
+            "end_at": schedule_start + timedelta(hours=1),
+            "location_or_link": "https://meeting.example.test/lockoffer-demo",
+            "status": "upcoming",
+        },
+    )
+
+
+async def _seed_interviews(session: AsyncSession, user_id: UUID, anchor: datetime) -> None:
     session_specs = (
         {
             "key": "session-byte-mock",
-            "application_id": app_ids["application-bytedance"],
-            "job_id": jd_ids["jd-bytedance-backend"],
-            "resume_id": resume_custom_id,
+            "application_id": _stable_id("application-bytedance"),
+            "job_id": _stable_id("jd-bytedance-backend"),
+            "resume_id": _CUSTOM_RESUME_ID,
             "interview_type": "tech_1",
             "days_until_interview": 7,
             "total_score": 78,
@@ -467,9 +551,9 @@ async def seed_demo(
         },
         {
             "key": "session-meituan-mock",
-            "application_id": app_ids["application-meituan"],
-            "job_id": jd_ids["jd-meituan-infra"],
-            "resume_id": resume_primary_id,
+            "application_id": _stable_id("application-meituan"),
+            "job_id": _stable_id("jd-meituan-infra"),
+            "resume_id": _PRIMARY_RESUME_ID,
             "interview_type": "tech_2",
             "days_until_interview": 12,
             "total_score": 83,
@@ -477,442 +561,371 @@ async def seed_demo(
             "completed_at": anchor - timedelta(days=2),
         },
     )
-    session_ids = {spec["key"]: _stable_id(spec["key"]) for spec in session_specs}
+    for spec in session_specs:
+        started_at = spec["completed_at"] - timedelta(minutes=45)
+        await _upsert(
+            session,
+            InterviewSession,
+            _stable_id(spec["key"]),
+            {
+                "user_id": user_id,
+                "session_kind": "mock",
+                "application_id": spec["application_id"],
+                "job_id": spec["job_id"],
+                "resume_id": spec["resume_id"],
+                "interview_type": spec["interview_type"],
+                "days_until_interview": spec["days_until_interview"],
+                "blueprint_json": {
+                    "question_count": 2,
+                    "mode": "balanced",
+                    "demo_transcript": True,
+                },
+                "audio_file_url": None,
+                "status": "completed",
+                "total_score": spec["total_score"],
+                "verdict": spec["verdict"],
+                "report_json": {
+                    "is_demo": True,
+                    "summary": "回答结构清晰，继续补充证据和方案取舍。",
+                    "strengths": ["项目边界清楚", "表达有条理"],
+                    "improvements": ["补足边界条件", "说明备选方案"],
+                },
+                "post_checklist": None,
+                "created_at": started_at,
+                "completed_at": spec["completed_at"],
+            },
+        )
+    await session.flush()
 
-    documents = (
+
+async def _seed_turns(session: AsyncSession, user_id: UUID) -> None:
+    turn_specs = (
         {
-            "key": "document-project-retrospective",
-            "title": "订单履约平台项目复盘",
-            "folder": "project",
-            "filename": "order-fulfillment-retrospective.md",
-            "file_content": (
-                "# 订单履约平台项目复盘\n\n"
-                "负责履约服务的接口与事件流设计。Kafka 消费使用业务幂等键，"
-                "失败事件进入重试队列并保留死信审计。\n\n"
-                "Redis 缓存热点商品元数据，结合覆盖索引优化数据库查询，"
-                "核心查询 P95 从 180ms 降至 92ms。"
-            ),
-            "chunks": (
-                (
-                    "订单履约平台项目复盘 / 事件流",
-                    "Kafka 消费使用业务幂等键，失败事件进入重试队列并保留死信审计。",
-                ),
-                (
-                    "订单履约平台项目复盘 / 性能优化",
-                    "Redis 缓存热点商品元数据，结合覆盖索引优化数据库查询，"
-                    "核心查询 P95 从 180ms 降至 92ms。",
-                ),
-            ),
+            "key": "turn-byte-index",
+            "session_key": "session-byte-mock",
+            "turn_index": 0,
+            "quota_type": "foundation",
+            "topic_key": "mysql.index",
+            "difficulty_level": 2,
+            "question_text": "如何判断一个联合索引是否能覆盖当前查询？",
+            "answer_text": "先检查过滤和排序列，再结合执行计划确认是否回表。",
+            "score": 88,
+            "retry_question_text": None,
+            "retry_answer_text": None,
+            "retry_score": None,
+            "retry_diff_summary": None,
         },
         {
-            "key": "document-backend-interview-notes",
-            "title": "后端研发面经与复习笔记",
-            "folder": "interview_exp",
-            "filename": "backend-interview-notes.md",
-            "file_content": (
-                "# 后端研发面经与复习笔记\n\n"
-                "复习 MySQL MVCC、Redis RDB/AOF、Kafka 幂等消费和 TCP 状态机。\n\n"
-                "系统设计回答从容量估算、读写路径、故障隔离和数据一致性展开。"
+            "key": "turn-byte-redis-retry",
+            "session_key": "session-byte-mock",
+            "turn_index": 1,
+            "quota_type": "jd",
+            "topic_key": "redis.persistence",
+            "difficulty_level": 2,
+            "question_text": "生产环境同时开启 RDB 和 AOF 时，重启如何恢复？",
+            "answer_text": "我会先加载 AOF 文件，确保最近写入能够恢复。",
+            "score": 52,
+            "retry_question_text": "补充说明 RDB、AOF 重写与恢复优先级。",
+            "retry_answer_text": (
+                "Redis 优先使用 AOF；重写通过子进程生成精简文件，需关注 fork 带来的写时复制开销。"
             ),
-            "chunks": (
-                (
-                    "后端研发面经与复习笔记 / 基础知识",
-                    "复习 MySQL MVCC、Redis RDB/AOF、Kafka 幂等消费和 TCP 状态机。",
-                ),
-                (
-                    "后端研发面经与复习笔记 / 系统设计",
-                    "系统设计回答从容量估算、读写路径、故障隔离和数据一致性展开。",
-                ),
-            ),
+            "retry_score": 84,
+            "retry_diff_summary": "补上恢复优先级与 AOF 重写代价，答案覆盖更完整。",
+        },
+        {
+            "key": "turn-meituan-design",
+            "session_key": "session-meituan-mock",
+            "turn_index": 0,
+            "quota_type": "system_design",
+            "topic_key": "arch.system_design",
+            "difficulty_level": 3,
+            "question_text": "如何设计可水平扩展的订单查询服务？",
+            "answer_text": "先拆分读写路径，再根据热点、缓存一致性和降级目标评估方案。",
+            "score": 83,
+            "retry_question_text": None,
+            "retry_answer_text": None,
+            "retry_score": None,
+            "retry_diff_summary": None,
         },
     )
-    file_keys: dict[str, str] = {}
-    all_chunk_specs: list[tuple[str, str, str, int, str, str]] = []
-    for document in documents:
-        raw_bytes = document["file_content"].encode("utf-8")
-        file_key = f"demo/{document['filename']}"
-        file_keys[document["key"]] = await storage_provider.put(
-            file_key, raw_bytes, "text/markdown; charset=utf-8"
+    for spec in turn_specs:
+        await _upsert(
+            session,
+            InterviewTurn,
+            _stable_id(spec["key"]),
+            {
+                "session_id": _stable_id(spec["session_key"]),
+                "turn_index": spec["turn_index"],
+                "quota_type": spec["quota_type"],
+                "topic_key": spec["topic_key"],
+                "difficulty_level": spec["difficulty_level"],
+                "question_text": spec["question_text"],
+                "followups_json": [],
+                "answer_text": spec["answer_text"],
+                "audio_duration_sec": None,
+                "score": spec["score"],
+                "evaluation_json": {
+                    "feedback": "先给结论，再讲原理、边界和实际取舍。",
+                    "evidence_quotes": [spec["answer_text"]],
+                },
+                "retry_question_text": spec["retry_question_text"],
+                "retry_answer_text": spec["retry_answer_text"],
+                "retry_score": spec["retry_score"],
+                "retry_diff_summary": spec["retry_diff_summary"],
+            },
         )
-        for index, (heading_path, content) in enumerate(document["chunks"]):
-            all_chunk_specs.append(
-                (
-                    document["key"],
-                    document["title"],
-                    document["folder"],
-                    index,
-                    heading_path,
-                    content,
-                )
+    await session.flush()
+
+
+async def _seed_memory(session: AsyncSession, user_id: UUID, anchor: datetime) -> None:
+    for index, topic in enumerate(_TOPICS):
+        topic_key = str(topic["topic_key"])
+        source_id = _stable_id(f"memory-source-{topic_key}")
+        is_unassessed = topic["status"] == "unassessed"
+        source_time = anchor - timedelta(days=12 + index)
+        await _upsert(
+            session,
+            MemorySource,
+            source_id,
+            {
+                "source_key": f"demo-seed:{topic_key}",
+                "user_id": user_id,
+                "source_type": "resume_claim" if is_unassessed else "mock_interview",
+                "ref_id": _PRIMARY_RESUME_ID
+                if is_unassessed
+                else _stable_id("session-byte-mock" if index % 2 == 0 else "session-meituan-mock"),
+                "version": 1,
+                "reliability": 0.3 if is_unassessed else 1.0,
+                "occurred_at": source_time,
+                "content_text": str(topic["quote"]),
+                "is_superseded": False,
+            },
+        )
+        observation_hash = hashlib.sha256(f"demo-observation:{topic_key}:v1".encode()).hexdigest()
+        await _upsert(
+            session,
+            MemoryObservation,
+            _stable_id(f"memory-observation-{topic_key}"),
+            {
+                "user_id": user_id,
+                "source_id": source_id,
+                "input_hash": observation_hash,
+                "observer_version": "demo-v1",
+                "topic_key": topic_key,
+                "topic_label": topic["topic_label"],
+                "domain_group": topic["domain_group"],
+                "observation_type": "resume_claim" if is_unassessed else "interview_answer",
+                "score_normalized": topic["score"],
+                "difficulty_level": 2,
+                "weight_fraction": 1.0,
+                "quote": topic["quote"],
+                "observed_at": source_time,
+            },
+        )
+        assessed_at = None if is_unassessed else source_time
+        next_review = (
+            anchor + timedelta(days=2)
+            if topic["status"] in {"at_risk", "gap"}
+            else anchor + timedelta(days=14)
+        )
+        if is_unassessed:
+            next_review = anchor + timedelta(days=1)
+        await _upsert(
+            session,
+            KnowledgeState,
+            _stable_id(f"knowledge-state-{topic_key}"),
+            {
+                "user_id": user_id,
+                "topic_key": topic_key,
+                "topic_label": topic["topic_label"],
+                "domain_group": topic["domain_group"],
+                "mu": topic["mu"],
+                "variance": topic["variance"],
+                "stability_days": 120.0 if topic["status"] == "mastered" else 60.0,
+                "mastery_score": topic["mastery_score"],
+                "status": topic["status"],
+                "prob_below_threshold": topic["prob_below_threshold"],
+                "direct_question_count_180d": 0.0 if is_unassessed else 2.0,
+                "spans_multiple_days": not is_unassessed and index % 2 == 0,
+                "last_assessed_at": assessed_at,
+                "next_review_at": next_review,
+            },
+        )
+        if topic["status"] in {"at_risk", "gap"}:
+            await _upsert(
+                session,
+                MemoryIssue,
+                _stable_id(f"memory-issue-{topic_key}"),
+                {
+                    "issue_key": f"demo-knowledge-gap:{topic_key}",
+                    "user_id": user_id,
+                    "issue_type": "knowledge_gap",
+                    "topic_key": topic_key,
+                    "title": f"需要加强：{topic['topic_label']}",
+                    "evidence_ids": [str(source_id)],
+                    "severity": "high" if topic["status"] == "gap" else "medium",
+                    "status": "open",
+                },
             )
-    vectors = await embedding_provider.embed([spec[-1] for spec in all_chunk_specs])
-    if len(vectors) != len(all_chunk_specs) or any(
-        len(vector) != settings.embedding_dim for vector in vectors
+    await session.flush()
+
+    for source_key, target_key in (
+        ("redis.persistence", "redis.distributed_lock"),
+        ("beh.project_ownership", "beh.tradeoff"),
     ):
-        raise ValueError(f"demo embeddings must be {settings.embedding_dim}-dimensional")
+        await _upsert(
+            session,
+            KnowledgeEdge,
+            _stable_id(f"knowledge-edge-{source_key}-{target_key}"),
+            {
+                "user_id": user_id,
+                "source_key": source_key,
+                "target_key": target_key,
+                "edge_type": "shared_factor",
+                "weight": 0.35,
+            },
+        )
+
+
+_DOCUMENTS = (
+    {
+        "key": "document-project-retrospective",
+        "title": "订单履约平台项目复盘",
+        "folder": "project",
+        "filename": "order-fulfillment-retrospective.md",
+        "file_content": (
+            "# 订单履约平台项目复盘\n\n"
+            "负责履约服务的接口与事件流设计。Kafka 消费使用业务幂等键，"
+            "失败事件进入重试队列并保留死信审计。\n\n"
+            "Redis 缓存热点商品元数据，结合覆盖索引优化数据库查询，"
+            "核心查询 P95 从 180ms 降至 92ms。"
+        ),
+        "chunks": (
+            (
+                "订单履约平台项目复盘 / 事件流",
+                "Kafka 消费使用业务幂等键，失败事件进入重试队列并保留死信审计。",
+            ),
+            (
+                "订单履约平台项目复盘 / 性能优化",
+                "Redis 缓存热点商品元数据，结合覆盖索引优化数据库查询，"
+                "核心查询 P95 从 180ms 降至 92ms。",
+            ),
+        ),
+    },
+    {
+        "key": "document-backend-interview-notes",
+        "title": "后端研发面经与复习笔记",
+        "folder": "interview_exp",
+        "filename": "backend-interview-notes.md",
+        "file_content": (
+            "# 后端研发面经与复习笔记\n\n"
+            "复习 MySQL MVCC、Redis RDB/AOF、Kafka 幂等消费和 TCP 状态机。\n\n"
+            "系统设计回答从容量估算、读写路径、故障隔离和数据一致性展开。"
+        ),
+        "chunks": (
+            (
+                "后端研发面经与复习笔记 / 基础知识",
+                "复习 MySQL MVCC、Redis RDB/AOF、Kafka 幂等消费和 TCP 状态机。",
+            ),
+            (
+                "后端研发面经与复习笔记 / 系统设计",
+                "系统设计回答从容量估算、读写路径、故障隔离和数据一致性展开。",
+            ),
+        ),
+    },
+)
+
+
+@dataclass(frozen=True)
+class _LibrarySeed:
+    file_keys: dict[str, str]
+    chunks: list[tuple[str, int, str, str]]
+    vectors: list[list[float]]
+
+
+async def _prepare_library(
+    storage_provider: StorageProvider, embedding_provider: EmbeddingProvider, dimensions: int
+) -> _LibrarySeed:
+    file_keys: dict[str, str] = {}
+    chunks: list[tuple[str, int, str, str]] = []
+    for document in _DOCUMENTS:
+        raw = document["file_content"].encode("utf-8")
+        key = document["key"]
+        file_keys[key] = await storage_provider.put(
+            f"demo/{document['filename']}", raw, "text/markdown; charset=utf-8"
+        )
+        for index, (heading, content) in enumerate(document["chunks"]):
+            chunks.append((key, index, heading, content))
+    vectors = await embedding_provider.embed([content for _, _, _, content in chunks])
+    if len(vectors) != len(chunks) or any(len(vector) != dimensions for vector in vectors):
+        raise ValueError(f"demo embeddings must be {dimensions}-dimensional")
+    return _LibrarySeed(file_keys, chunks, vectors)
+
+
+async def _seed_library(session: AsyncSession, user_id: UUID, library: _LibrarySeed) -> None:
+    for spec in _DOCUMENTS:
+        file_bytes = spec["file_content"].encode("utf-8")
+        await _upsert(
+            session,
+            LibraryDocument,
+            _stable_id(spec["key"]),
+            {
+                "user_id": user_id,
+                "folder": spec["folder"],
+                "title": spec["title"],
+                "file_type": "text/markdown",
+                "file_url": library.file_keys[spec["key"]],
+                "file_size_bytes": len(file_bytes),
+                "parse_status": "completed",
+                "chunk_count": len(spec["chunks"]),
+            },
+        )
+    await session.flush()
+
+    for spec, vector in zip(library.chunks, library.vectors, strict=True):
+        doc_key, chunk_index, heading_path, content = spec
+        await _upsert(
+            session,
+            LibraryChunk,
+            _stable_id(f"chunk-{doc_key}-{chunk_index}"),
+            {
+                "document_id": _stable_id(doc_key),
+                "user_id": user_id,
+                "chunk_index": chunk_index,
+                "heading_path": heading_path,
+                "content": content,
+                "embedding": vector,
+                "tsv": func.to_tsvector("simple", content),
+            },
+        )
+
+
+async def seed_demo(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    storage_provider: StorageProvider | None = None,
+    embedding_provider: EmbeddingProvider | None = None,
+    now: datetime | None = None,
+) -> None:
+    """Upsert a complete demo workspace with stable IDs and deterministic embeddings."""
+    settings = get_settings()
+    anchor = now or datetime.now(UTC)
+    if anchor.tzinfo is None:
+        raise ValueError("seed time must be timezone-aware")
+    storage_provider = storage_provider or create_storage_provider(settings)
+    embedding_provider = embedding_provider or MockEmbeddingProvider(settings.embedding_dim)
+    library = await _prepare_library(storage_provider, embedding_provider, settings.embedding_dim)
 
     async with session_factory() as session, session.begin():
         user = await _upsert_user(session)
         await session.flush()
-
-        for spec in jd_specs:
-            await _upsert(
-                session,
-                JobDescription,
-                jd_ids[spec["key"]],
-                {
-                    "user_id": user.id,
-                    "company": spec["company"],
-                    "title": spec["title"],
-                    "role_category": spec["role_category"],
-                    "employment_type": spec["employment_type"],
-                    "city": spec["city"],
-                    "salary_range": spec["salary_range"],
-                    "source_url": None,
-                    "raw_text": spec["raw_text"],
-                    "parsed_requirements": [
-                        {"topic_key": topic, "weight": 1.0} for topic in spec["topics"]
-                    ],
-                    "input_hash": hashlib.sha256(spec["raw_text"].encode()).hexdigest(),
-                },
-            )
-        await session.flush()
-
-        for spec in resume_specs:
-            await _upsert(
-                session,
-                Resume,
-                spec["id"],
-                {
-                    "user_id": user.id,
-                    "title": spec["title"],
-                    "template_id": "atelier-clean",
-                    "target_job_id": spec["target_job_id"],
-                    "content_json": spec["content_json"],
-                    "style_config": {
-                        "font_family": "noto-sans",
-                        "font_size_pt": 10.0,
-                        "line_height": 1.42,
-                        "page_margin_mm": 14,
-                        "accent_color": "#0F3D3E",
-                        "smart_one_page": True,
-                    },
-                    "version": spec["version"],
-                    "is_primary": spec["is_primary"],
-                },
-            )
-            revision_id = _stable_id(f"revision-{spec['id']}-v{spec['version']}")
-            await _upsert(
-                session,
-                ResumeRevision,
-                revision_id,
-                {
-                    "resume_id": spec["id"],
-                    "version": spec["version"],
-                    "content_json": spec["content_json"],
-                    "change_summary": "演示简历初始版本",
-                },
-            )
-        await session.flush()
-
-        for spec in app_specs:
-            await _upsert(
-                session,
-                Application,
-                app_ids[spec["key"]],
-                {
-                    "user_id": user.id,
-                    "job_id": jd_ids[spec["jd_key"]],
-                    "resume_id": spec["resume_id"],
-                    "stage": spec["stage"],
-                    "position_order": spec["position_order"],
-                    "deadline_at": anchor + timedelta(days=10 + spec["position_order"]),
-                    "notes": spec["notes"],
-                },
-            )
-        await session.flush()
-
-        schedule_start = anchor + timedelta(hours=36)
-        await _upsert(
-            session,
-            InterviewSchedule,
-            _stable_id("schedule-bytedance-first-round"),
-            {
-                "user_id": user.id,
-                "application_id": app_ids["application-bytedance"],
-                "title": "字节跳动后端研发一面",
-                "event_type": "interview",
-                "start_at": schedule_start,
-                "end_at": schedule_start + timedelta(hours=1),
-                "location_or_link": "https://meeting.example.test/lockoffer-demo",
-                "status": "upcoming",
-            },
-        )
-
-        for spec in session_specs:
-            started_at = spec["completed_at"] - timedelta(minutes=45)
-            await _upsert(
-                session,
-                InterviewSession,
-                session_ids[spec["key"]],
-                {
-                    "user_id": user.id,
-                    "session_kind": "mock",
-                    "application_id": spec["application_id"],
-                    "job_id": spec["job_id"],
-                    "resume_id": spec["resume_id"],
-                    "interview_type": spec["interview_type"],
-                    "days_until_interview": spec["days_until_interview"],
-                    "blueprint_json": {
-                        "question_count": 2,
-                        "mode": "balanced",
-                        "demo_transcript": True,
-                    },
-                    "audio_file_url": None,
-                    "status": "completed",
-                    "total_score": spec["total_score"],
-                    "verdict": spec["verdict"],
-                    "report_json": {
-                        "is_demo": True,
-                        "summary": "回答结构清晰，继续补充证据和方案取舍。",
-                        "strengths": ["项目边界清楚", "表达有条理"],
-                        "improvements": ["补足边界条件", "说明备选方案"],
-                    },
-                    "post_checklist": None,
-                    "created_at": started_at,
-                    "completed_at": spec["completed_at"],
-                },
-            )
-        await session.flush()
-
-        turn_specs = (
-            {
-                "key": "turn-byte-index",
-                "session_key": "session-byte-mock",
-                "turn_index": 0,
-                "quota_type": "foundation",
-                "topic_key": "mysql.index",
-                "difficulty_level": 2,
-                "question_text": "如何判断一个联合索引是否能覆盖当前查询？",
-                "answer_text": "先检查过滤和排序列，再结合执行计划确认是否回表。",
-                "score": 88,
-                "retry_question_text": None,
-                "retry_answer_text": None,
-                "retry_score": None,
-                "retry_diff_summary": None,
-            },
-            {
-                "key": "turn-byte-redis-retry",
-                "session_key": "session-byte-mock",
-                "turn_index": 1,
-                "quota_type": "jd",
-                "topic_key": "redis.persistence",
-                "difficulty_level": 2,
-                "question_text": "生产环境同时开启 RDB 和 AOF 时，重启如何恢复？",
-                "answer_text": "我会先加载 AOF 文件，确保最近写入能够恢复。",
-                "score": 52,
-                "retry_question_text": "补充说明 RDB、AOF 重写与恢复优先级。",
-                "retry_answer_text": (
-                    "Redis 优先使用 AOF；重写通过子进程生成精简文件，"
-                    "需关注 fork 带来的写时复制开销。"
-                ),
-                "retry_score": 84,
-                "retry_diff_summary": "补上恢复优先级与 AOF 重写代价，答案覆盖更完整。",
-            },
-            {
-                "key": "turn-meituan-design",
-                "session_key": "session-meituan-mock",
-                "turn_index": 0,
-                "quota_type": "system_design",
-                "topic_key": "arch.system_design",
-                "difficulty_level": 3,
-                "question_text": "如何设计可水平扩展的订单查询服务？",
-                "answer_text": "先拆分读写路径，再根据热点、缓存一致性和降级目标评估方案。",
-                "score": 83,
-                "retry_question_text": None,
-                "retry_answer_text": None,
-                "retry_score": None,
-                "retry_diff_summary": None,
-            },
-        )
-        for spec in turn_specs:
-            await _upsert(
-                session,
-                InterviewTurn,
-                _stable_id(spec["key"]),
-                {
-                    "session_id": session_ids[spec["session_key"]],
-                    "turn_index": spec["turn_index"],
-                    "quota_type": spec["quota_type"],
-                    "topic_key": spec["topic_key"],
-                    "difficulty_level": spec["difficulty_level"],
-                    "question_text": spec["question_text"],
-                    "followups_json": [],
-                    "answer_text": spec["answer_text"],
-                    "audio_duration_sec": None,
-                    "score": spec["score"],
-                    "evaluation_json": {
-                        "feedback": "先给结论，再讲原理、边界和实际取舍。",
-                        "evidence_quotes": [spec["answer_text"]],
-                    },
-                    "retry_question_text": spec["retry_question_text"],
-                    "retry_answer_text": spec["retry_answer_text"],
-                    "retry_score": spec["retry_score"],
-                    "retry_diff_summary": spec["retry_diff_summary"],
-                },
-            )
-        await session.flush()
-
-        source_ids: dict[str, UUID] = {}
-        for index, topic in enumerate(_TOPICS):
-            topic_key = str(topic["topic_key"])
-            source_id = _stable_id(f"memory-source-{topic_key}")
-            source_ids[topic_key] = source_id
-            is_unassessed = topic["status"] == "unassessed"
-            source_time = anchor - timedelta(days=12 + index)
-            await _upsert(
-                session,
-                MemorySource,
-                source_id,
-                {
-                    "source_key": f"demo-seed:{topic_key}",
-                    "user_id": user.id,
-                    "source_type": "resume_claim" if is_unassessed else "mock_interview",
-                    "ref_id": resume_primary_id
-                    if is_unassessed
-                    else session_ids[
-                        "session-byte-mock" if index % 2 == 0 else "session-meituan-mock"
-                    ],
-                    "version": 1,
-                    "reliability": 0.3 if is_unassessed else 1.0,
-                    "occurred_at": source_time,
-                    "content_text": str(topic["quote"]),
-                    "is_superseded": False,
-                },
-            )
-            observation_hash = hashlib.sha256(
-                f"demo-observation:{topic_key}:v1".encode()
-            ).hexdigest()
-            await _upsert(
-                session,
-                MemoryObservation,
-                _stable_id(f"memory-observation-{topic_key}"),
-                {
-                    "user_id": user.id,
-                    "source_id": source_id,
-                    "input_hash": observation_hash,
-                    "observer_version": "demo-v1",
-                    "topic_key": topic_key,
-                    "topic_label": topic["topic_label"],
-                    "domain_group": topic["domain_group"],
-                    "observation_type": "resume_claim" if is_unassessed else "interview_answer",
-                    "score_normalized": topic["score"],
-                    "difficulty_level": 2,
-                    "weight_fraction": 1.0,
-                    "quote": topic["quote"],
-                    "observed_at": source_time,
-                },
-            )
-            assessed_at = None if is_unassessed else source_time
-            next_review = (
-                anchor + timedelta(days=2)
-                if topic["status"] in {"at_risk", "gap"}
-                else anchor + timedelta(days=14)
-            )
-            if is_unassessed:
-                next_review = anchor + timedelta(days=1)
-            await _upsert(
-                session,
-                KnowledgeState,
-                _stable_id(f"knowledge-state-{topic_key}"),
-                {
-                    "user_id": user.id,
-                    "topic_key": topic_key,
-                    "topic_label": topic["topic_label"],
-                    "domain_group": topic["domain_group"],
-                    "mu": topic["mu"],
-                    "variance": topic["variance"],
-                    "stability_days": 120.0 if topic["status"] == "mastered" else 60.0,
-                    "mastery_score": topic["mastery_score"],
-                    "status": topic["status"],
-                    "prob_below_threshold": topic["prob_below_threshold"],
-                    "direct_question_count_180d": 0.0 if is_unassessed else 2.0,
-                    "spans_multiple_days": not is_unassessed and index % 2 == 0,
-                    "last_assessed_at": assessed_at,
-                    "next_review_at": next_review,
-                },
-            )
-            if topic["status"] in {"at_risk", "gap"}:
-                await _upsert(
-                    session,
-                    MemoryIssue,
-                    _stable_id(f"memory-issue-{topic_key}"),
-                    {
-                        "issue_key": f"demo-knowledge-gap:{topic_key}",
-                        "user_id": user.id,
-                        "issue_type": "knowledge_gap",
-                        "topic_key": topic_key,
-                        "title": f"需要加强：{topic['topic_label']}",
-                        "evidence_ids": [str(source_id)],
-                        "severity": "high" if topic["status"] == "gap" else "medium",
-                        "status": "open",
-                    },
-                )
-        await session.flush()
-
-        for source_key, target_key in (
-            ("redis.persistence", "redis.distributed_lock"),
-            ("beh.project_ownership", "beh.tradeoff"),
-        ):
-            await _upsert(
-                session,
-                KnowledgeEdge,
-                _stable_id(f"knowledge-edge-{source_key}-{target_key}"),
-                {
-                    "user_id": user.id,
-                    "source_key": source_key,
-                    "target_key": target_key,
-                    "edge_type": "shared_factor",
-                    "weight": 0.35,
-                },
-            )
-
-        document_ids = {spec["key"]: _stable_id(spec["key"]) for spec in documents}
-        for spec in documents:
-            file_bytes = spec["file_content"].encode("utf-8")
-            await _upsert(
-                session,
-                LibraryDocument,
-                document_ids[spec["key"]],
-                {
-                    "user_id": user.id,
-                    "folder": spec["folder"],
-                    "title": spec["title"],
-                    "file_type": "text/markdown",
-                    "file_url": file_keys[spec["key"]],
-                    "file_size_bytes": len(file_bytes),
-                    "parse_status": "completed",
-                    "chunk_count": len(spec["chunks"]),
-                },
-            )
-        await session.flush()
-
-        for index, spec in enumerate(all_chunk_specs):
-            doc_key, _title, _folder, chunk_index, heading_path, content = spec
-            await _upsert(
-                session,
-                LibraryChunk,
-                _stable_id(f"chunk-{doc_key}-{chunk_index}"),
-                {
-                    "document_id": document_ids[doc_key],
-                    "user_id": user.id,
-                    "chunk_index": chunk_index,
-                    "heading_path": heading_path,
-                    "content": content,
-                    "embedding": vectors[index],
-                    "tsv": func.to_tsvector("simple", content),
-                },
-            )
+        await _seed_jobs(session, user.id)
+        await _seed_resumes(session, user.id)
+        await _seed_applications(session, user.id, anchor)
+        await _seed_interviews(session, user.id, anchor)
+        await _seed_turns(session, user.id)
+        await _seed_memory(session, user.id, anchor)
+        await _seed_library(session, user.id, library)
 
 
 async def _main() -> None:

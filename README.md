@@ -18,7 +18,8 @@ With Python 3.11+, uv and Docker running locally, run the following from the rep
 uv run --project api --locked --extra dev python api/scripts/check_backend.py
 ```
 
-This checks Ruff lint and formatting, then runs pytest against a fresh PostgreSQL 16
+This checks Ruff lint (including a maximum McCabe complexity of 10 per function)
+and formatting, then runs pytest against a fresh PostgreSQL 16
 container with pgvector. The script uses temporary storage, mock providers and a
 random loopback port. It overrides both database URLs for the test process and
 stops its own container on exit. Docker may pull the image on first use.

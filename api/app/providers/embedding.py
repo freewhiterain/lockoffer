@@ -3,7 +3,8 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from collections.abc import AsyncIterator, Sequence
+from collections import Counter
+from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from typing import Literal, Protocol
 
@@ -14,6 +15,26 @@ from app.core.config import Settings, get_settings
 
 class EmbeddingProvider(Protocol):
     async def embed(self, texts: Sequence[str]) -> list[list[float]]: ...
+
+
+def _lexical_features(text: str) -> Iterator[str]:
+    """Keep feature order stable so hash collisions accumulate in the same order."""
+    lowered = text.strip().lower()
+    words = re.findall(r"[a-z0-9_+#.-]{2,}", lowered)
+    for word in words:
+        yield f"w:{word}"
+    for word in words:
+        if len(word) >= 4:
+            for idx in range(len(word) - 2):
+                yield f"c3:{word[idx : idx + 3]}"
+    for run in re.findall(r"[\u4e00-\u9fff]+", lowered):
+        if len(run) == 1:
+            yield f"z1:{run}"
+            continue
+        for idx in range(len(run) - 1):
+            yield f"z2:{run[idx : idx + 2]}"
+        for idx in range(len(run) - 2):
+            yield f"z3:{run[idx : idx + 3]}"
 
 
 class MockEmbeddingProvider:
@@ -27,49 +48,31 @@ class MockEmbeddingProvider:
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
         return [self._vector(text) for text in texts]
 
+    def _fallback_vector(self, text: str) -> list[float]:
+        """Use the original bytes for inputs without indexable words or CJK characters."""
+        source = b"lockoffer-mock-embedding-v2\0" + text.encode("utf-8")
+        values: list[float] = []
+        counter = 0
+        while len(values) < self.dimensions:
+            digest = hashlib.sha256(source + counter.to_bytes(4, "big")).digest()
+            for offset in range(0, len(digest), 4):
+                integer = int.from_bytes(digest[offset : offset + 4], "big")
+                values.append((integer / 0xFFFFFFFF) * 2.0 - 1.0)
+                if len(values) == self.dimensions:
+                    break
+            counter += 1
+        norm = math.sqrt(math.fsum(value * value for value in values))
+        return [value / norm for value in values]
+
     def _vector(self, text: str) -> list[float]:
         """Deterministic signed feature-hashing over CJK n-grams and ASCII words.
 
         Produces unit-L2 normalized vectors with genuine lexical/semantic cosine
         overlap for offline runs while remaining 100% repeatable in tests.
         """
-        lowered = text.strip().lower()
-        features: list[str] = []
-        if lowered:
-            ascii_words = re.findall(r"[a-z0-9_+#.-]{2,}", lowered)
-            features.extend(f"w:{word}" for word in ascii_words)
-            for word in ascii_words:
-                if len(word) >= 4:
-                    for idx in range(len(word) - 2):
-                        features.append(f"c3:{word[idx : idx + 3]}")
-            cjk_runs = re.findall(r"[\u4e00-\u9fff]+", lowered)
-            for run in cjk_runs:
-                if len(run) == 1:
-                    features.append(f"z1:{run}")
-                else:
-                    for idx in range(len(run) - 1):
-                        features.append(f"z2:{run[idx : idx + 2]}")
-                    for idx in range(len(run) - 2):
-                        features.append(f"z3:{run[idx : idx + 3]}")
-
-        if not features:
-            source = b"lockoffer-mock-embedding-v2\0" + text.encode("utf-8")
-            values: list[float] = []
-            counter = 0
-            while len(values) < self.dimensions:
-                digest = hashlib.sha256(source + counter.to_bytes(4, "big")).digest()
-                for offset in range(0, len(digest), 4):
-                    integer = int.from_bytes(digest[offset : offset + 4], "big")
-                    values.append((integer / 0xFFFFFFFF) * 2.0 - 1.0)
-                    if len(values) == self.dimensions:
-                        break
-                counter += 1
-            norm = math.sqrt(math.fsum(value * value for value in values))
-            return [value / norm for value in values]
-
-        counts: dict[str, int] = {}
-        for feat in features:
-            counts[feat] = counts.get(feat, 0) + 1
+        counts = Counter(_lexical_features(text))
+        if not counts:
+            return self._fallback_vector(text)
 
         values = [0.0] * self.dimensions
         for feat, count in counts.items():

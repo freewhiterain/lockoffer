@@ -8,11 +8,81 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import AsyncSessionLocal
 from app.models.library import LibraryChunk, LibraryDocument
-from app.providers.embedding import create_embedding_provider
-from app.services.rag.chunker import chunk_document
+from app.providers.embedding import EmbeddingProvider, create_embedding_provider
+from app.services.rag.chunker import DocumentChunk, chunk_document
+
+_PendingDocument = tuple[LibraryDocument, list[DocumentChunk]]
+
+
+def _prepare_documents(
+    records: list[dict[str, Any]], existing_urls: set[str]
+) -> list[_PendingDocument]:
+    """Reserve a URL only after successfully parsing its first usable document."""
+    pending: list[_PendingDocument] = []
+    for rec in records:
+        file_url = str(rec["file_url"])[:500]
+        if file_url in existing_urls:
+            continue
+        raw_bytes = str(rec["content"]).encode("utf-8")
+        try:
+            chunks = chunk_document("doc.md", raw_bytes)
+        except Exception:
+            continue
+        if not chunks:
+            continue
+        # Bound the number of chunks retained from very long books.
+        chunks = chunks[:24]
+        doc = LibraryDocument(
+            user_id=None,
+            visibility="system",
+            folder=str(rec.get("folder") or "notes")[:40],
+            title=str(rec.get("title") or "未命名知识文档")[:255],
+            file_type="md",
+            file_url=file_url,
+            file_size_bytes=len(raw_bytes),
+            parse_status="indexed",
+            chunk_count=len(chunks),
+        )
+        pending.append((doc, chunks))
+        existing_urls.add(file_url)
+    return pending
+
+
+async def _index_batch(
+    session: AsyncSession,
+    documents: list[_PendingDocument],
+    provider: EmbeddingProvider,
+    embed_batch_size: int,
+) -> int:
+    """Allocate document IDs and stage their vectors in the caller's transaction."""
+    for doc, _ in documents:
+        session.add(doc)
+    await session.flush()
+    chunks = [(doc, chunk) for doc, parts in documents for chunk in parts]
+    indexed = 0
+    for start in range(0, len(chunks), embed_batch_size):
+        batch = chunks[start : start + embed_batch_size]
+        vectors = await provider.embed([chunk.content for _, chunk in batch])
+        models = [
+            LibraryChunk(
+                document_id=doc.id,
+                user_id=None,
+                visibility="system",
+                chunk_index=chunk.chunk_index,
+                heading_path=chunk.heading_path,
+                content=chunk.content,
+                embedding=vec,
+                tsv=func.to_tsvector("simple", chunk.content),
+            )
+            for (doc, chunk), vec in zip(batch, vectors, strict=True)
+        ]
+        session.add_all(models)
+        indexed += len(models)
+    return indexed
 
 
 async def ingest_jsonl_records(
@@ -43,66 +113,14 @@ async def ingest_jsonl_records(
             ).all()
         )
 
-        pending_docs: list[tuple[LibraryDocument, list[Any]]] = []
-        for rec in records:
-            file_url = str(rec["file_url"])[:500]
-            if file_url in existing_urls:
-                continue
-            content = str(rec["content"])
-            raw_bytes = content.encode("utf-8")
-            try:
-                chunks = chunk_document("doc.md", raw_bytes)
-            except Exception:
-                continue
-            if not chunks:
-                continue
-            # Cap extremely long books/files to top 24 highest-signal chunks per doc
-            chunks = chunks[:24]
-            doc = LibraryDocument(
-                user_id=None,
-                visibility="system",
-                folder=str(rec.get("folder") or "notes")[:40],
-                title=str(rec.get("title") or "未命名知识文档")[:255],
-                file_type="md",
-                file_url=file_url,
-                file_size_bytes=len(raw_bytes),
-                parse_status="indexed",
-                chunk_count=len(chunks),
-            )
-            pending_docs.append((doc, chunks))
-            existing_urls.add(file_url)
+        pending_docs = _prepare_documents(records, existing_urls)
 
         # Commit in manageable transactions of 50 docs
         for start in range(0, len(pending_docs), 50):
             slice_docs = pending_docs[start : start + 50]
-            for doc, _ in slice_docs:
-                session.add(doc)
-            await session.flush()
-
-            flat_chunks: list[tuple[LibraryDocument, Any]] = []
-            for doc, chunks in slice_docs:
-                for chunk in chunks:
-                    flat_chunks.append((doc, chunk))
-
-            for c_start in range(0, len(flat_chunks), embed_batch_size):
-                c_batch = flat_chunks[c_start : c_start + embed_batch_size]
-                vectors = await embedding_provider.embed([c.content for _, c in c_batch])
-                chunk_models = [
-                    LibraryChunk(
-                        document_id=doc.id,
-                        user_id=None,
-                        visibility="system",
-                        chunk_index=chunk.chunk_index,
-                        heading_path=chunk.heading_path,
-                        content=chunk.content,
-                        embedding=vec,
-                        tsv=func.to_tsvector("simple", chunk.content),
-                    )
-                    for (doc, chunk), vec in zip(c_batch, vectors, strict=True)
-                ]
-                session.add_all(chunk_models)
-                chunks_ingested += len(chunk_models)
-
+            chunks_ingested += await _index_batch(
+                session, slice_docs, embedding_provider, embed_batch_size
+            )
             await session.commit()
             docs_ingested += len(slice_docs)
             if docs_ingested % 200 == 0 or docs_ingested == len(pending_docs):

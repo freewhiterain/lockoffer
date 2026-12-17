@@ -263,6 +263,13 @@ async def test_accept_suggestion_updates_exact_section_path(client, db_session) 
     assert result[1]["text"] == "补充的同级经历不应改变。"
     await db_session.refresh(suggestion)
     assert suggestion.status == "accepted"
+    claim = await db_session.scalar(
+        select(MemorySource).where(
+            MemorySource.ref_id == resume.id, MemorySource.is_superseded.is_(False)
+        )
+    )
+    assert claim is not None and claim.version == 2
+    assert result[0]["text"] in claim.content_text
 
 
 @pytest.mark.asyncio

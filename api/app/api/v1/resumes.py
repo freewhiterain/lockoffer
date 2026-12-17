@@ -21,7 +21,12 @@ from app.models import (
     ResumeRevision,
 )
 from app.providers.pdf_renderer import render_resume_pdf, verify_print_signature
-from app.schemas.resume import ResumeCreateBody, ResumePatchBody, ResumeStyleConfig
+from app.schemas.resume import (
+    ResumeCreateBody,
+    ResumeEditPrecondition,
+    ResumePatchBody,
+    ResumeStyleConfig,
+)
 from app.services.memory_engine.source import upsert_source
 from app.services.memory_recalculation import request_memory_recalculation
 
@@ -112,11 +117,31 @@ async def _owned_resume(
 ) -> Resume:
     statement = select(Resume).where(Resume.id == resume_id, Resume.user_id == user_id)
     if lock:
-        statement = statement.with_for_update()
+        statement = statement.with_for_update().execution_options(populate_existing=True)
     resume = await db.scalar(statement)
     if resume is None:
         raise APIError(404, 40401, "简历不存在")
     return resume
+
+
+def _check_edit_version(resume: Resume, expected_version: int | None) -> None:
+    """Run after taking the row lock so two saves cannot both claim the same version."""
+    if expected_version is None:
+        if resume.version == 1:
+            return
+        raise APIError(
+            428,
+            42801,
+            "请先读取最新简历，保存时带上 expected_version",
+            data={"current_version": resume.version},
+        )
+    if resume.version != expected_version:
+        raise APIError(
+            409,
+            40902,
+            "简历已更新，请获取最新版本并合并修改",
+            data={"expected_version": expected_version, "current_version": resume.version},
+        )
 
 
 async def _validate_job_owner(db: AsyncSession, job_id: UUID | None, user_id: UUID) -> None:
@@ -282,22 +307,23 @@ async def patch_resume(
     background_tasks: BackgroundTasks,
 ) -> dict[str, Any]:
     resume = await _owned_resume(db, resume_id, user.id, lock=True)
-    changes = body.model_dump(exclude_unset=True)
+    _check_edit_version(resume, body.expected_version)
+    changes = body.model_fields_set - {"expected_version"}
     if not changes:
         return _success(request, _resume_data(resume))
     for key in ("title", "template_id", "content_json", "style_config"):
-        if key in changes and changes[key] is None:
+        if key in changes and getattr(body, key) is None:
             raise APIError(400, 40001, f"{key} 不能为 null")
     if "target_job_id" in changes:
-        await _validate_job_owner(db, changes["target_job_id"], user.id)
-        resume.target_job_id = changes["target_job_id"]
+        await _validate_job_owner(db, body.target_job_id, user.id)
+        resume.target_job_id = body.target_job_id
     if "content_json" in changes and body.content_json is not None:
         resume.content_json = body.content_json.model_dump(mode="json")
     if "style_config" in changes and body.style_config is not None:
         resume.style_config = body.style_config.model_dump(mode="json")
     for key in ("title", "template_id"):
-        if key in changes and changes[key] is not None:
-            setattr(resume, key, changes[key])
+        if key in changes:
+            setattr(resume, key, getattr(body, key))
     resume.version += 1
     db.add(
         ResumeRevision(
@@ -367,7 +393,6 @@ async def delete_resume(
         resume.id,
         user.id,
         background_tasks=background_tasks,
-        updated_resume=resume,
     )
     await db.delete(resume)
     await db.commit()
@@ -400,8 +425,10 @@ async def restore_resume_revision(
     user: CurrentUser,
     db: Database,
     background_tasks: BackgroundTasks,
+    body: ResumeEditPrecondition | None = None,
 ) -> dict[str, Any]:
     resume = await _owned_resume(db, resume_id, user.id, lock=True)
+    _check_edit_version(resume, body.expected_version if body else None)
     revision = await db.scalar(
         select(ResumeRevision).where(
             ResumeRevision.id == revision_id,

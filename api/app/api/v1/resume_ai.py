@@ -301,6 +301,7 @@ async def decide_resume_suggestion(
         resume.id,
         user.id,
         background_tasks=background_tasks,
+        updated_resume=resume,
     )
     await db.commit()
     await db.refresh(resume)

@@ -138,7 +138,16 @@ class ResumeCreateBody(StrictModel):
     style_config: ResumeStyleConfig = Field(default_factory=ResumeStyleConfig)
 
 
-class ResumePatchBody(StrictModel):
+class ResumeEditPrecondition(StrictModel):
+    expected_version: int | None = Field(
+        default=None,
+        ge=1,
+        strict=True,
+        description="编辑所依据的简历版本号，仅允许在首次保存时省略。",
+    )
+
+
+class ResumePatchBody(ResumeEditPrecondition):
     title: Annotated[str, Field(min_length=1, max_length=120)] | None = None
     template_id: ResumeTemplateId | None = None
     target_job_id: UUID | None = None

@@ -156,6 +156,67 @@ async def test_create_update_resume_increments_version_and_revision(client, db_s
 
 
 @pytest.mark.asyncio
+async def test_stale_save_and_restore_preserve_latest_revision(client, db_session) -> None:
+    headers = await resume_auth(client)
+    doc = await create_resume(client, headers)
+    path = f"/api/v1/resumes/{doc['id']}"
+    first = (await client.get(path, headers=headers)).json()["data"]
+    stale = (await client.get(path, headers=headers)).json()["data"]
+    first["content_json"]["basics"]["name"] = "林澈"
+    stale["content_json"]["basics"]["city"] = "杭州"
+    saved = await client.patch(
+        path,
+        headers=headers,
+        json={"expected_version": first["version"], "content_json": first["content_json"]},
+    )
+    assert saved.status_code == 200
+    current = saved.json()["data"]
+    assert current["version"] == 2
+    outdated_write = {"expected_version": stale["version"], "content_json": stale["content_json"]}
+    conflict = await client.patch(path, headers=headers, json=outdated_write)
+    assert conflict.status_code == 409
+    assert conflict.json()["data"] == {"current_version": 2, "expected_version": 1}
+    unversioned = await client.patch(
+        path, headers=headers, json={"content_json": stale["content_json"]}
+    )
+    assert unversioned.status_code == 428
+    assert unversioned.json()["data"]["current_version"] == 2
+    revisions = (await client.get(f"{path}/revisions", headers=headers)).json()["data"]
+    assert [revision["version"] for revision in revisions] == [2, 1]
+    restore = f"{path}/revisions/{revisions[1]['id']}/restore"
+    assert (await client.post(restore, headers=headers)).status_code == 428
+    retry = await client.post(restore, headers=headers, json={"expected_version": 1})
+    assert retry.status_code == 409
+    no_changes = await client.patch(path, headers=headers, json={"expected_version": 2})
+    assert no_changes.status_code == 200
+    assert no_changes.json()["data"]["version"] == 2
+    latest = (await client.get(path, headers=headers)).json()["data"]
+    assert latest["content_json"] == first["content_json"]
+    latest["content_json"]["basics"]["city"] = "杭州"
+    merged = await client.patch(
+        path,
+        headers=headers,
+        json={"expected_version": latest["version"], "content_json": latest["content_json"]},
+    )
+    assert merged.status_code == 200
+    assert merged.json()["data"]["version"] == 3
+    assert merged.json()["data"]["content_json"]["basics"]["name"] == "林澈"
+
+    # Deletion must invalidate the latest source, not upsert a second copy of it.
+    assert (await client.delete(path, headers=headers)).status_code == 200
+    claims = (
+        await db_session.scalars(
+            select(MemorySource).where(
+                MemorySource.ref_id == doc["id"],
+                MemorySource.source_type == "resume_claim",
+            )
+        )
+    ).all()
+    assert sorted(claim.version for claim in claims) == [2, 3]
+    assert all(claim.is_superseded for claim in claims)
+
+
+@pytest.mark.asyncio
 async def test_switch_template_preserves_content_json(client) -> None:
     headers = await resume_auth(client)
     created = await create_resume(client, headers)
@@ -199,6 +260,7 @@ async def test_duplicate_and_restore_revision(client, db_session) -> None:
     restored = await client.post(
         f"/api/v1/resumes/{created['id']}/revisions/{first_revision['id']}/restore",
         headers=headers,
+        json={"expected_version": edited.json()["data"]["version"]},
     )
     assert restored.status_code == 200
     assert restored.json()["data"]["version"] == 3
@@ -244,6 +306,11 @@ async def test_delete_resume_invalidates_memory_source_and_requests_recalculatio
     assert response.status_code == 200
     await db_session.refresh(source)
     assert source.is_superseded is True
+    assert await db_session.scalar(
+        select(MemorySource).where(
+            MemorySource.ref_id == resume.id, MemorySource.is_superseded.is_(False)
+        )
+    ) is None
     assert len(calls) == 1 and calls[0][1] == user.id
     assert calls[0][2] is not None
 

@@ -23,6 +23,7 @@ Leave both empty for local-only operation.
 - API clients can POST `{"role_title":"芯片验证工程师","allow_web":true,"limit":5}` to `/api/v1/interviews/question-bank/discover`. The chat messages API also accepts this object as `question_search` alongside `content`. Check `web_status` for coverage, cache use or search failures.
 - For a web result, PUT `{"feedback":"useful"}` to `/api/v1/interviews/question-bank/candidates/{source_id}/feedback`. Use `irrelevant` or `incorrect` to hide it and `null` to undo feedback.
 - In the same chat, send `/有用 2`, `/不相关 2`, `/有误 2` or `/撤销反馈 2` for web question 2. Consecutive ratings keep the displayed numbers. A new answer or empty lookup ends the previous list.
+- Send `/抽题 游戏策划` to practice useful questions for one role or `/抽题` for all your roles. Unseen questions come first, followed by the least recently drawn. Drawing never calls the search service or creates an interview score.
 
 Web questions are excerpts from search results. They carry source links and never count toward assessments or shared question-bank entries. Useful candidates rank first among web results for that account and role. Unrated candidates stop appearing after seven days. Stored feedback and past chat citations survive this display window.
 

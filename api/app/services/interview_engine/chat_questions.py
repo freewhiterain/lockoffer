@@ -5,14 +5,16 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.responses import APIError
 from app.models import ChatMessage, ChatThread
+from app.providers.question_search import role_keyword
 from app.schemas.chat import ChatMessageCreateBody
-from app.schemas.question_search import DiscoveryResult
-from app.services.interview_engine.candidate_store import set_feedback
+from app.schemas.question_search import DiscoveryResult, QuestionDiscovery
+from app.services.interview_engine.candidate_store import draw_useful, set_feedback
 from app.services.interview_engine.discovery import discover_questions
 
 _RATINGS = {"有用": "useful", "不相关": "irrelevant", "有误": "incorrect", "撤销反馈": None}
@@ -94,11 +96,55 @@ async def _rate(
     message = (
         f"已撤销第 {index} 题的反馈。" if value is None else f"第 {index} 题已标为「{action}」。"
     )
+    if value == "useful":
+        message += "发送 /抽题 开始练习。"
     return QuestionReply(
         "feedback",
         message,
         {"feedback": {"source_id": str(row.id), "value": value}},
     )
+
+
+async def _practice(
+    db: AsyncSession, thread: ChatThread, body: ChatMessageCreateBody
+) -> QuestionReply:
+    command = re.fullmatch(r"/抽题(?:[ \t]+([^\r\n]+))?", body.content)
+    if not command or body.question_search or body.referenced_doc_ids:
+        raise APIError(400, 40001, "请单独发送 /抽题，可在后面加岗位名称")
+    try:
+        title = QuestionDiscovery(role_title=command[1]).role_title if command[1] else None
+    except ValidationError:
+        raise APIError(400, 40001, "请使用有效的岗位名称") from None
+    item, count = await draw_useful(
+        db, user_id=thread.user_id, role_key=role_keyword(title).casefold() if title else None
+    )
+    metadata = {"practice_count": count}
+    if item is None:
+        label = f"「{title}」" if title else ""
+        text = (
+            f"{label}还没有标为有用的题。先用 /联网找题 加上岗位名，再用 /有用 加上题号。"
+            if not count
+            else "正在抽题，请稍后再试。"
+        )
+        return QuestionReply("practice", text, metadata)
+    hint = f"也可以发送 {body.content} 换一题。" if count > 1 else ""
+    text = (
+        f"「{title or item.role_key}」随手练 · 共 {count} 题\n\n"
+        f"1. {item.question_text} [1]\n\n"
+        f"可以直接回答。{hint}联网题未经核实，不计入面试成绩。"
+    )
+    citation = {
+        "index": 1,
+        "source_type": "web",
+        "source_id": str(item.id),
+        "is_question": True,
+        "title": item.source_title,
+        "url": item.source_url,
+        "quote": item.question_text,
+        "feedback": item.feedback,
+        "fetched_at": item.fetched_at.isoformat(),
+    }
+    return QuestionReply("practice", text, metadata, [citation])
 
 
 async def question_reply(
@@ -107,6 +153,8 @@ async def question_reply(
     thread: ChatThread,
     body: ChatMessageCreateBody,
 ) -> QuestionReply | None:
+    if body.content.startswith("/抽题"):
+        return await _practice(db, thread, body)
     if body.content.startswith(tuple("/" + key for key in _RATINGS)):
         command = re.fullmatch(r"/(\S+)[ \t]+(10|[1-9])", body.content)
         if (

@@ -27,4 +27,5 @@ class QuestionCandidate(UUIDPrimaryKeyMixin, Base):
     source_title: Mapped[str] = mapped_column(String(180))
     source_url: Mapped[str] = mapped_column(String(2048))
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_drawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     feedback: Mapped[str | None] = mapped_column(String(16))

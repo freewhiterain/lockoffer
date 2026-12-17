@@ -197,12 +197,89 @@ async def test_numbers_in_mixed_results_cannot_rate_a_local_question(
     assert valid[-1][1]["feedback"]["source_id"] == response[2][1]["source_id"]
 
 
+async def test_practice_draw_uses_only_useful_owned_questions_and_rotates_before_repeat(
+    client, conversation, db_session, monkeypatch
+):
+    from app.models import InterviewSession, MemorySource
+
+    headers, url, calls, llm = conversation
+
+    async def post(text):
+        return events(await client.post(url, headers=headers, json={"content": text}))
+
+    async def search(self, keyword):
+        calls.append(keyword)
+        return [
+            WebQuestion(q, "验证面经", "https://example.org/interview")
+            for q in (
+                "如何设计时序测试用例？",
+                "如何评估功能覆盖率？",
+                "如何测试总线吞吐量？",
+            )
+        ]
+
+    monkeypatch.setattr(QuestionSearch, "search", search)
+    source = await post("/联网找题 芯片验证工程师")
+    original = [v["source_id"] for k, v in source if k == "citation"]
+    await post("/有用 1")
+    await post("/有用 3")
+    missing = await post("/抽题 游戏策划")
+    assert "没有" in missing[0][1]["content"]
+    assert all(k != "citation" for k, _ in missing)
+    assert (await client.post(url, headers=headers, json={"content": "/有误 1"})).status_code == 400
+    seen = []
+    for command in ["/抽题 芯片验证", "/抽题 高级芯片验证工程师", "/抽题"]:
+        result = await post(command)
+        assert result[-1][1]["practice_count"] == 2
+        assert command in result[0][1]["content"]
+        [cite] = [v for k, v in result if k == "citation"]
+        assert cite["index"] == 1 and cite["feedback"] == "useful"
+        assert cite["url"] == "https://example.org/interview"
+        seen.append(cite["source_id"])
+    assert set(seen[:2]) == {original[0], original[2]}
+    assert seen[2] == seen[0]
+    await post("/有误 1")
+    only = await post("/抽题")
+    assert only[-1][1]["practice_count"] == 1
+    assert "换一题" not in only[0][1]["content"]
+    assert only[1][1]["source_id"] == seen[1]
+    await post("/撤销反馈 1")
+    empty = await post("/抽题")
+    assert empty[-1][1]["practice_count"] == 0
+    assert not await db_session.scalar(select(InterviewSession))
+    assert not await db_session.scalar(select(MemorySource))
+    assert not llm.requests and calls == ["芯片验证"]
+
+
+async def test_practice_ignores_another_accounts_useful_questions(client, conversation):
+    headers, url, calls, llm = conversation
+    for text in ("/联网找题 芯片验证", "/有用 1"):
+        events(await client.post(url, headers=headers, json={"content": text}))
+    signup = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "second-user@example.org",
+            "name": "other",
+            "password": "ExamplePass123",
+        },
+    )
+    other = {"Authorization": "Bearer " + signup.json()["data"]["access_token"]}
+    new = await client.post("/api/v1/chat/threads", headers=other, json={})
+    other_url = "/api/v1/chat/threads/" + new.json()["data"]["thread"]["id"] + "/messages"
+    empty = events(await client.post(other_url, headers=other, json={"content": "/抽题"}))
+    assert empty[-1][1]["practice_count"] == 0
+    assert "芯片" not in empty[0][1]["content"]
+    assert not llm.requests and calls == ["芯片验证"]
+
+
 async def test_chat_requires_an_explicit_valid_public_label(client, conversation):
     headers, url, calls, llm = conversation
     for body in [
         {"content": "/联网找题"},
         {"content": "/联网找题 芯片验证\n我的个人经历"},
         {"content": "/联网找题 abc@example.com"},
+        {"content": "/抽题 abc@example.com"},
+        {"content": "/抽题", "question_search": {"role_title": "芯片验证", "allow_web": True}},
         {"content": "/联网找题 芯片验证", "referenced_doc_ids": [str(uuid4())]},
         {"content": "/联网找题 芯片验证", "question_search": {"role_title": "后端"}},
     ]:

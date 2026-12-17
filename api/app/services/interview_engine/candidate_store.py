@@ -99,3 +99,31 @@ async def last_fetch(db: AsyncSession, *, user_id: UUID, role_key: str) -> datet
             QuestionCandidate.user_id == user_id, QuestionCandidate.role_key == role_key
         )
     )
+
+
+async def draw_useful(
+    db: AsyncSession, *, user_id: UUID, role_key: str | None
+) -> tuple[QuestionCandidate | None, int]:
+    """Rotate unseen then least recently drawn items without creating a graded turn."""
+    item = QuestionCandidate
+    scope = [item.user_id == user_id, item.feedback == "useful"]
+    if role_key is not None:
+        scope.append(item.role_key == role_key)
+    selected = (
+        select(item.id)
+        .where(*scope)
+        .order_by(item.last_drawn_at.asc().nulls_first(), func.random())
+        .limit(1)
+        .with_for_update(skip_locked=True)
+        .scalar_subquery()
+    )
+    # Short-lived row lock until the caller also persists the chat reply.
+    row = await db.scalar(
+        update(item)
+        .where(item.id == selected)
+        .values(last_drawn_at=func.clock_timestamp())
+        .returning(item)
+        .execution_options(populate_existing=True)
+    )
+    count = await db.scalar(select(func.count(item.id)).where(*scope))
+    return row, count or 0

@@ -8,12 +8,12 @@ from uuid import UUID
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from app.api.v1 import jobs as jobs_api
 from app.api.v1.jobs import get_jobs_llm
 from app.main import app
-from app.models import JobDescription, MemorySource, User
+from app.models import Application, InterviewSchedule, JobDescription, MemorySource, Resume, User
 from app.providers.llm import MockLLMProvider
 from app.services.jd_fetcher import assert_safe_public_url, extract_jd_text, fetch_jd_html
 
@@ -276,11 +276,12 @@ async def test_kanban_move_order_and_suggest_schedule(client, db_session) -> Non
     headers = await _job_headers(client, "board-order@example.com")
     job = await _direct_job(db_session, email="board-order@example.com")
     created_ids: list[str] = []
-    for _ in range(2):
+    for position in range(2):
         response = await client.post(
             "/api/v1/applications", json={"job_id": str(job.id)}, headers=headers
         )
         assert response.status_code == 201
+        assert response.json()["data"]["position_order"] == position
         created_ids.append(response.json()["data"]["id"])
 
     moved = await client.patch(
@@ -312,6 +313,116 @@ async def test_kanban_move_order_and_suggest_schedule(client, db_session) -> Non
         "offers": 0,
         "interview_rate": 50.0,
     }
+
+
+@pytest.mark.asyncio
+async def test_board_preserves_creation_order_for_legacy_ties(client, db_session) -> None:
+    email = "board-ties@example.com"
+    headers = await _job_headers(client, email)
+    job = await _direct_job(db_session, email=email)
+    now = datetime.now(UTC)
+    # Old rows can all have position 0. Use IDs in reverse chronological order.
+    ids = [UUID(int=value) for value in (3, 2, 1)]
+    db_session.add_all(
+        [
+            Application(
+                id=key,
+                user_id=job.user_id,
+                job_id=job.id,
+                stage="wishlist",
+                position_order=0,
+                created_at=now + timedelta(seconds=index),
+            )
+            for index, key in enumerate(ids)
+        ]
+    )
+    await db_session.commit()
+
+    moved = await client.patch(
+        f"/api/v1/applications/{ids[2]}/move",
+        json={"target_stage": "wishlist", "target_order": 0},
+        headers=headers,
+    )
+    assert moved.status_code == 200
+    board = await client.get("/api/v1/applications/board", headers=headers)
+    items = board.json()["data"]["columns"][0]["items"]
+    assert [item["id"] for item in items] == [str(ids[2]), str(ids[0]), str(ids[1])]
+    assert [item["position_order"] for item in items] == [0, 1, 2]
+
+
+@pytest.mark.asyncio
+async def test_board_fetches_all_cards_in_one_query(client, db_session) -> None:
+    email = "board-query@example.com"
+    headers = await _job_headers(client, email)
+    job = await _direct_job(db_session, email=email)
+    db_session.add_all(
+        [
+            Application(user_id=job.user_id, job_id=job.id, stage="wishlist", position_order=order)
+            for order in range(20)
+        ]
+    )
+    await db_session.commit()
+    selects = []
+
+    def count_selects(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            selects.append(statement)
+
+    bind = db_session.get_bind()
+    event.listen(bind, "before_cursor_execute", count_selects)
+    try:
+        board = await client.get("/api/v1/applications/board", headers=headers)
+    finally:
+        event.remove(bind, "before_cursor_execute", count_selects)
+    assert board.json()["data"]["metrics"]["total"] == 20
+    assert len(selects) <= 2  # At most one user lookup plus one board query.
+
+
+@pytest.mark.asyncio
+async def test_board_and_card_agree_on_next_upcoming_interview(client, db_session) -> None:
+    email = "board-schedule@example.com"
+    headers = await _job_headers(client, email)
+    job = await _direct_job(db_session, email=email)
+    resume = Resume(user_id=job.user_id, title="后端简历", content_json={}, style_config={})
+    db_session.add(resume)
+    await db_session.flush()
+    card = Application(user_id=job.user_id, job_id=job.id, resume_id=resume.id, stage="applied")
+    other = Application(user_id=job.user_id, job_id=job.id, stage="wishlist")
+    db_session.add_all([card, other])
+    await db_session.flush()
+    now = datetime.now(UTC)
+    for day, kind, status in [
+        (-1, "interview", "upcoming"),
+        (1, "result_notice", "upcoming"),
+        (2, "written_test", "upcoming"),
+        (3, "interview", "cancelled"),
+        (5, "interview", "upcoming"),
+        (4, "interview", "upcoming"),
+    ]:
+        start = now + timedelta(days=day)
+        db_session.add(
+            InterviewSchedule(
+                user_id=job.user_id,
+                application_id=card.id,
+                title=kind,
+                event_type=kind,
+                status=status,
+                start_at=start,
+                end_at=start + timedelta(hours=1),
+            )
+        )
+    await db_session.commit()
+
+    patch = await client.patch(
+        f"/api/v1/applications/{card.id}", json={"notes": "已确认"}, headers=headers
+    )
+    board = await client.get("/api/v1/applications/board", headers=headers)
+    columns = board.json()["data"]["columns"]
+    assert columns[0]["items"][0]["next_interview_at"] is None
+    items = columns[1]["items"]
+    assert items == [patch.json()["data"]]
+    assert items[0]["resume_title"] == resume.title
+    assert datetime.fromisoformat(items[0]["next_interview_at"]) == now + timedelta(days=4)
 
 
 @pytest.mark.asyncio
@@ -428,7 +539,8 @@ async def test_schedule_conflict_detection_boundaries(client, db_session) -> Non
     details = overlapping.json()["data"]
     assert details["conflicting_event"] == details["conflicting_events"][0]
     assert [item["id"] for item in details["conflicting_events"]] == [
-        base.json()["data"]["id"], adjacent.json()["data"]["id"],
+        base.json()["data"]["id"],
+        adjacent.json()["data"]["id"],
     ]
     assert details["next_available"] == {
         "start_at": cancelled_end.isoformat(),

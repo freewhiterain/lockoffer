@@ -32,7 +32,11 @@ from app.models import (
 )
 from app.providers.llm import resolve_user_llm
 from app.providers.speech import MockSpeechProvider, SpeechProvider, create_speech_provider
-from app.schemas.interviews import InterviewAnswerBody, InterviewSessionCreateBody
+from app.schemas.interviews import (
+    InterviewAnswerBody,
+    InterviewSessionCreateBody,
+    InterviewTurnAnswerBody,
+)
 from app.schemas.question_search import (
     CandidateContribution,
     CandidateFeedback,
@@ -363,7 +367,7 @@ async def save_post_interview_checklist(
 async def submit_interview_answer(
     session_id: UUID,
     turn_id: UUID,
-    body: InterviewAnswerBody,
+    body: InterviewTurnAnswerBody,
     user: CurrentUser,
     db: Database,
 ) -> StreamingResponse:
@@ -373,6 +377,7 @@ async def submit_interview_answer(
         turn_id=turn_id,
         user_id=user.id,
         answer_text=body.answer_text,
+        expected_followup_index=body.expected_followup_index,
     )
     events = [_sse(result["event"], result)]
     if result.get("next_question"):
@@ -655,6 +660,7 @@ async def _submit_voice_answer(
         turn_id=active.id,
         user_id=user_id,
         answer_text=answer.text,
+        expected_followup_index=len(active.followups_json or []),
         audio_seconds=answer.audio_seconds,
         demo_transcript=answer.demo,
     )

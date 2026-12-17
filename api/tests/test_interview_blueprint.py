@@ -174,6 +174,27 @@ async def _register_interview_user(client: AsyncClient, email: str) -> dict[str,
 
 
 @pytest.mark.asyncio
+async def test_duplicate_answers_do_not_consume_followups(client, api_user):
+    base = "/api/v1/interviews/sessions"
+    data = (await client.post(base, json={"total_questions": 1})).json()["data"]
+    path = f"{base}/{data['session']['id']}"
+    endpoint = f"{path}/turns/{data['turns'][0]['id']}/answer"
+    answer = {"answer_text": "检查索引\n查看日志"}
+    assert (await client.post(endpoint, json=answer)).status_code == 200
+    assert (await client.post(endpoint, json=answer)).status_code == 409
+    stale = {"answer_text": "稍后到达的另一条回答", "expected_followup_index": 0}
+    assert (await client.post(endpoint, json=stale)).status_code == 409
+    current = {**answer, "expected_followup_index": 1}
+    assert (await client.post(endpoint, json=current)).status_code == 200
+    assert (await client.post(endpoint, json=current)).status_code == 409
+    turn = (await client.get(path)).json()["data"]["turns"][0]
+    assert len(turn["followups"]) == 2
+    assert turn["answer_text"] == "\n".join([answer["answer_text"]] * 2)
+    result = await client.post(endpoint, json={**answer, "expected_followup_index": 2})
+    assert "event: turn_complete" in result.text
+
+
+@pytest.mark.asyncio
 async def test_interview_session_lifecycle_followups_and_memory_writeback(
     client: AsyncClient,
     db_session: AsyncSession,

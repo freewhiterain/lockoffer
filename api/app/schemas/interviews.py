@@ -37,3 +37,9 @@ class InterviewAnswerBody(StrictInterviewModel):
         if not value.strip():
             raise ValueError("回答不能为空")
         return value.strip()
+
+
+class InterviewTurnAnswerBody(InterviewAnswerBody):
+    expected_followup_index: int | None = Field(
+        default=None, ge=0, le=2, description="当前回答的追问序号，原题为 0"
+    )

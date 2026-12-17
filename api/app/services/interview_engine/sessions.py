@@ -609,6 +609,7 @@ async def _lock_current_turn(
         select(InterviewTurn)
         .where(InterviewTurn.id == turn_id, InterviewTurn.session_id == session.id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if turn is None:
         raise APIError(404, 40401, "面试题目不存在")
@@ -618,6 +619,22 @@ async def _lock_current_turn(
         raise APIError(409, 40901, "请按顺序回答当前题目")
 
     return turn
+
+
+def _check_answer_step(turn: InterviewTurn, answer: str, expected: int | None) -> None:
+    followups = turn.followups_json or []
+    if expected is not None:
+        if expected != len(followups):
+            raise APIError(409, 40901, "题目已更新，请查看最新追问再回答")
+        return
+    if not followups:
+        return
+    # Older clients send no index. Do not interpret a replay of a submitted
+    # answer as a new response. Explicit step numbers allow intentional repeats.
+    previous = [item["answer"] for item in followups if item.get("answer")]
+    original = (turn.answer_text or "").removesuffix("".join(f"\n{a}" for a in previous))
+    if answer == original or answer in previous:
+        raise APIError(409, 40901, "该回答已提交，请查看最新追问")
 
 
 def _append_answer(
@@ -730,9 +747,11 @@ async def answer_turn(
     answer_text: str,
     audio_seconds: int | None = None,
     demo_transcript: bool = False,
+    expected_followup_index: int | None = None,
 ) -> dict[str, Any]:
     session = await get_owned_session(db, session_id=session_id, user_id=user_id, lock=True)
     turn = await _lock_current_turn(db, session, turn_id)
+    _check_answer_step(turn, answer_text, expected_followup_index)
     if demo_transcript:
         session.blueprint_json = {**(session.blueprint_json or {}), "demo_transcript": True}
     followups = _append_answer(turn, answer_text, audio_seconds)

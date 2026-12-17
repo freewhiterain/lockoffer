@@ -1,0 +1,75 @@
+.text {
+  font-size: 15px;
+  line-height: 1.82;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.text > :not(:first-child) {
+  margin-top: 0.9em;
+}
+.text :is(h1, h2, h3, h4) {
+  font-size: 1.1em;
+  line-height: 1.5;
+  font-weight: 660;
+}
+.text :is(h1, h2) {
+  font-size: 1.24em;
+}
+.text ul,
+.text ol {
+  padding-left: 1.6em;
+  list-style: disc;
+}
+.text ol {
+  list-style: decimal;
+}
+.text li + li {
+  margin-top: 0.25em;
+}
+.text a {
+  color: #096959;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.text blockquote {
+  padding: 4px 14px;
+  border-left: 3px solid #7ab7aa;
+  color: #536861;
+}
+.text pre,
+.wrap {
+  overflow: auto;
+  max-width: 100%;
+  border-radius: 10px;
+}
+.text code {
+  font-family: "JetBrains Mono Variable", monospace;
+  font-size: 0.88em;
+}
+.text :not(pre) > code {
+  padding: 0.15em 0.32em;
+  background: #21484313;
+  border-radius: 4px;
+}
+.text pre {
+  background: #123935;
+  color: #f4fffa;
+  padding: 16px;
+}
+.text table {
+  border-collapse: collapse;
+  width: 100%;
+  white-space: nowrap;
+}
+.text th,
+.text td {
+  border: 1px solid var(--line);
+  padding: 7px 12px;
+  text-align: left;
+}
+.text th {
+  background: var(--bg-subtle);
+}
+.text hr {
+  border-color: var(--line);
+}

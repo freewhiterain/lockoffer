@@ -5,6 +5,7 @@ import json
 import re
 from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import PurePosixPath
@@ -18,8 +19,8 @@ from app.core.config import get_settings
 from app.models import InterviewSession, InterviewTurn, KnowledgeState, MemorySource, User
 from app.providers.llm import LLMProvider, create_llm_provider
 from app.providers.speech import (
+    FileTranscriber,
     MockSpeechProvider,
-    SpeechProvider,
     TranscriptSegment,
     create_speech_provider,
     create_user_asr_provider,
@@ -193,22 +194,29 @@ def _fallback_segmentation(
         return None
 
 
+@dataclass(frozen=True)
+class _VerifiedTranscript:
+    turns: list[dict[str, Any]]
+    candidate_segments: list[TranscriptSegment]
+
+
 def _validate_segmentation(
     segmentation: AudioReviewSegmentation,
     segments: Sequence[TranscriptSegment],
-) -> list[dict[str, Any]] | None:
+) -> _VerifiedTranscript | None:
     speaker_names = {segment.speaker for segment in segments}
+    interviewer = segmentation.interviewer_speaker
+    candidate = segmentation.candidate_speaker
     if (
-        segmentation.interviewer_speaker not in speaker_names
-        or segmentation.candidate_speaker not in speaker_names
+        interviewer not in speaker_names
+        or candidate not in speaker_names
+        or _explicit_role(interviewer) == "candidate"
+        or _explicit_role(candidate) == "interviewer"
     ):
         return None
-    interviewer_text = _transcript_text(
-        [item for item in segments if item.speaker == segmentation.interviewer_speaker]
-    )
-    candidate_text = _transcript_text(
-        [item for item in segments if item.speaker == segmentation.candidate_speaker]
-    )
+    interviewer_text = _transcript_text([item for item in segments if item.speaker == interviewer])
+    candidate_segments = [item for item in segments if item.speaker == candidate]
+    candidate_text = _transcript_text(candidate_segments)
     if not interviewer_text.strip() or not candidate_text.strip():
         return None
     valid_turns: list[dict[str, Any]] = []
@@ -227,14 +235,24 @@ def _validate_segmentation(
                 "answer_text": answer,
             }
         )
-    return valid_turns or None
+    if not valid_turns:
+        return None
+    # With anonymous labels, require one verified pair unique to its speakers.
+    # A repeated answer or the order in which people spoke cannot assign roles.
+    distinct_pair = any(
+        turn["question_text"] not in candidate_text and turn["answer_text"] not in interviewer_text
+        for turn in valid_turns
+    )
+    if _explicit_role(candidate) is None and (len(speaker_names) != 2 or not distinct_pair):
+        candidate_segments = []
+    return _VerifiedTranscript(valid_turns, candidate_segments)
 
 
 async def _segment_transcript(
     segments: Sequence[TranscriptSegment],
     *,
     provider: LLMProvider,
-) -> list[dict[str, Any]]:
+) -> _VerifiedTranscript:
     if len({segment.speaker.strip() for segment in segments if segment.speaker.strip()}) < 2:
         raise ValueError("audio transcript is missing interviewer/candidate diarization")
     try:
@@ -369,7 +387,7 @@ def _verdict(score: int, weak_count: int) -> tuple[str, str]:
     return "needs_focus", "建议优先补强失分考点并准备项目证据"
 
 
-async def _recording_speech_provider(db: AsyncSession, user_id: UUID) -> SpeechProvider:
+async def _recording_speech_provider(db: AsyncSession, user_id: UUID) -> FileTranscriber:
     user = await db.get(User, user_id)
     config = resolve_user_speech_config(user) if user is not None else {}
     if config.get("asr_provider") in {"openai_compatible", "dashscope", "local_sensevoice"}:
@@ -378,7 +396,7 @@ async def _recording_speech_provider(db: AsyncSession, user_id: UUID) -> SpeechP
 
 
 async def _transcribe(
-    audio: bytes, extension: str, speech_provider: SpeechProvider
+    audio: bytes, extension: str, speech_provider: FileTranscriber
 ) -> list[TranscriptSegment]:
     raw_segments = await speech_provider.transcribe(audio, filename=f"recording{extension}")
     parsed = [TranscriptSegment.model_validate(item) for item in raw_segments]
@@ -397,11 +415,14 @@ async def _transcribe(
     return segments
 
 
-def _speaking_rate(segments: Sequence[TranscriptSegment]) -> int | None:
-    candidate_segments = [
-        segment for segment in segments if _explicit_role(segment.speaker) == "candidate"
-    ]
-    speaking_seconds = sum(s.end_seconds - s.start_seconds for s in candidate_segments)
+def _speaking_rate(candidate_segments: Sequence[TranscriptSegment]) -> int | None:
+    speaking_seconds = 0.0
+    previous_end = 0.0
+    for segment in candidate_segments:
+        if segment.start_seconds < previous_end or segment.end_seconds <= segment.start_seconds:
+            return None
+        speaking_seconds += segment.end_seconds - segment.start_seconds
+        previous_end = segment.end_seconds
     spoken_words = _word_count(_transcript_text(candidate_segments))
     if speaking_seconds <= 0 or not spoken_words:
         return None
@@ -539,7 +560,7 @@ async def process_audio_review(
     session_id: UUID,
     user_id: UUID,
     storage: StorageProvider | None = None,
-    speech_provider: SpeechProvider | None = None,
+    speech_provider: FileTranscriber | None = None,
     llm_provider: LLMProvider | None = None,
     progress_callback: ProgressCallback | None = None,
 ) -> dict[str, Any]:
@@ -575,13 +596,13 @@ async def process_audio_review(
     await report_progress(15)
     segments = await _transcribe(audio, extension, speech_provider)
     duration = duration or max(1.0, max(item.end_seconds for item in segments))
-    words_per_minute = None if is_demo else _speaking_rate(segments)
     await report_progress(45)
 
-    segmented_turns = await _segment_transcript(segments, provider=llm_provider)
+    transcript = await _segment_transcript(segments, provider=llm_provider)
+    words_per_minute = None if is_demo else _speaking_rate(transcript.candidate_segments)
     await db.execute(InterviewTurn.__table__.delete().where(InterviewTurn.session_id == session.id))
     turns: list[InterviewTurn] = []
-    for index, turn in enumerate(segmented_turns, start=1):
+    for index, turn in enumerate(transcript.turns, start=1):
         row = InterviewTurn(
             session_id=session.id,
             turn_index=index,
@@ -599,7 +620,7 @@ async def process_audio_review(
     await db.flush()
     await report_progress(70)
 
-    scored_turns, ability_scores = await _score_turns(segmented_turns, provider=llm_provider)
+    scored_turns, ability_scores = await _score_turns(transcript.turns, provider=llm_provider)
     memory_observations, report_turns, radar = _apply_scores(turns, scored_turns)
 
     session.total_score = round(sum(item["score"] for item in scored_turns) / len(scored_turns))
@@ -627,7 +648,7 @@ async def process_audio_review(
             unavailable_reason=(
                 "演示转写不计算语速"
                 if is_demo
-                else "缺少候选人有效语音时长"
+                else "无法核实候选人身份或有效语音时长"
                 if words_per_minute is None
                 else None
             ),

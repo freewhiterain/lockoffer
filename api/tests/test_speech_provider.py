@@ -4,11 +4,13 @@ import json
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from app.core.config import Settings
 from app.providers.speech import (
     DashScopeFileSpeechProvider,
     MockSpeechProvider,
+    TranscriptSegment,
     create_speech_provider,
 )
 
@@ -27,8 +29,14 @@ def test_speech_provider_factory_selects_configured_provider() -> None:
     assert isinstance(dashscope, DashScopeFileSpeechProvider)
 
 
+def test_nonfinite_transcript_time_cannot_reach_the_report() -> None:
+    with pytest.raises(ValidationError):
+        TranscriptSegment(start_seconds=0, end_seconds=float("inf"), speaker="speaker_0", text="ok")
+
+
+@pytest.mark.parametrize("model", ["paraformer-v2", "qwen-audio-3.1-asr-flash-filetrans"])
 @pytest.mark.asyncio
-async def test_dashscope_file_asr_uploads_audio_and_returns_diarized_segments() -> None:
+async def test_dashscope_file_asr_uploads_audio_and_returns_diarized_segments(model: str) -> None:
     requests: list[httpx.Request] = []
     task_queries = 0
 
@@ -37,7 +45,7 @@ async def test_dashscope_file_asr_uploads_audio_and_returns_diarized_segments() 
         requests.append(request)
         if request.url.path == "/api/v1/uploads":
             assert request.url.params["action"] == "getPolicy"
-            assert request.url.params["model"] == "paraformer-v2"
+            assert request.url.params["model"] == model
             return httpx.Response(
                 200,
                 json={
@@ -62,7 +70,7 @@ async def test_dashscope_file_asr_uploads_audio_and_returns_diarized_segments() 
             assert request.headers["X-DashScope-Async"] == "enable"
             assert request.headers["X-DashScope-OssResourceResolve"] == "enable"
             payload = json.loads(await request.aread())
-            assert payload["model"] == "paraformer-v2"
+            assert payload["model"] == model
             assert payload["parameters"]["diarization_enabled"] is True
             assert payload["parameters"]["speaker_count"] == 2
             assert payload["parameters"]["timestamp_alignment_enabled"] is True
@@ -122,7 +130,7 @@ async def test_dashscope_file_asr_uploads_audio_and_returns_diarized_segments() 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         provider = DashScopeFileSpeechProvider(
             api_key="test-key",
-            model="paraformer-v2",
+            model=model,
             api_base_url="https://dashscope.example/api/v1",
             http_client=client,
             poll_interval=0,

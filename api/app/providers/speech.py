@@ -17,7 +17,7 @@ from app.core.config import Settings, get_settings
 
 
 class TranscriptSegment(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, allow_inf_nan=False)
 
     start_seconds: float = Field(ge=0)
     end_seconds: float = Field(ge=0)
@@ -25,12 +25,19 @@ class TranscriptSegment(BaseModel):
     text: str
 
 
-class SpeechProvider(Protocol):
+class FileTranscriber(Protocol):
+    """Transcribe a complete recording. Playback is a separate capability."""
+
     async def transcribe(
-        self, audio: bytes, *, filename: str = "recording.wav"
+        self,
+        audio: bytes,
+        *,
+        filename: str = "recording.wav",
+        content_type: str = "application/octet-stream",
     ) -> Sequence[TranscriptSegment]: ...
 
-    async def synthesize(self, text: str) -> bytes: ...
+
+SpeechProvider = FileTranscriber
 
 
 class OpenAICompatibleASRProvider:
@@ -88,10 +95,6 @@ class OpenAICompatibleASRProvider:
             raise RuntimeError("ASR transcription request failed") from error
         return _segments_from_asr_payload(payload)
 
-    async def synthesize(self, text: str) -> bytes:
-        del text
-        raise NotImplementedError("ASR provider does not synthesize speech")
-
 
 class LocalSenseVoiceASRProvider:
     """Transcribe with a local SenseVoice/FunASR or OpenAI-compatible endpoint."""
@@ -141,10 +144,6 @@ class LocalSenseVoiceASRProvider:
         except (httpx.HTTPError, ValueError) as error:
             raise RuntimeError("local ASR transcription request failed") from error
         return _segments_from_asr_payload(payload)
-
-    async def synthesize(self, text: str) -> bytes:
-        del text
-        raise NotImplementedError("ASR provider does not synthesize speech")
 
 
 def _segments_from_asr_payload(payload: object) -> list[TranscriptSegment]:
@@ -217,7 +216,7 @@ def resolve_user_speech_config(user, settings: Settings | None = None) -> dict:
     return config
 
 
-def create_user_asr_provider(user, settings: Settings | None = None) -> SpeechProvider:
+def create_user_asr_provider(user, settings: Settings | None = None) -> FileTranscriber:
     settings = settings or get_settings()
     config = resolve_user_speech_config(user, settings)
     provider = config["asr_provider"]
@@ -264,9 +263,13 @@ async def synthesize_edge_tts(
 
 class MockSpeechProvider:
     async def transcribe(
-        self, audio: bytes, *, filename: str = "recording.wav"
+        self,
+        audio: bytes,
+        *,
+        filename: str = "recording.wav",
+        content_type: str = "application/octet-stream",
     ) -> list[TranscriptSegment]:
-        del audio, filename
+        del audio, filename, content_type
         return [
             TranscriptSegment(
                 start_seconds=0.0,
@@ -294,7 +297,7 @@ class MockSpeechProvider:
 
 
 class DashScopeFileSpeechProvider:
-    """Async Paraformer file transcription with diarization and temporary OSS upload."""
+    """Async DashScope file transcription with diarization and temporary OSS upload."""
 
     def __init__(
         self,
@@ -505,14 +508,8 @@ class DashScopeFileSpeechProvider:
             raise RuntimeError("DashScope transcription returned no usable segments")
         return segments
 
-    async def synthesize(self, text: str) -> bytes:
-        del text
-        raise NotImplementedError(
-            "DashScope synthesis is not part of the file transcription provider"
-        )
 
-
-def create_speech_provider(settings: Settings | None = None) -> SpeechProvider:
+def create_speech_provider(settings: Settings | None = None) -> FileTranscriber:
     settings = settings or get_settings()
     if settings.speech_provider == "mock":
         return MockSpeechProvider()

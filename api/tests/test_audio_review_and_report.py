@@ -91,13 +91,16 @@ class FakeReviewSpeechProvider:
     def __init__(self, segments: list[TranscriptSegment] | None = None) -> None:
         self.segments = segments or _TRANSCRIPT_SEGMENTS
 
-    async def transcribe(self, audio: bytes, *, filename: str = "recording.wav"):
+    async def transcribe(
+        self,
+        audio: bytes,
+        *,
+        filename: str = "recording.wav",
+        content_type: str = "application/octet-stream",
+    ):
         assert audio
         assert filename.endswith(".mp3")
         return self.segments
-
-    async def synthesize(self, text: str) -> bytes:
-        return text.encode()
 
 
 class FakeReviewLLMProvider:
@@ -106,9 +109,13 @@ class FakeReviewLLMProvider:
         *,
         invalid_quote: bool = False,
         timeout_assessment: bool = False,
+        interviewer: str = "interviewer",
+        candidate: str = "candidate",
     ) -> None:
         self.invalid_quote = invalid_quote
         self.timeout_assessment = timeout_assessment
+        self.interviewer = interviewer
+        self.candidate = candidate
         self.models: list[str] = []
 
     async def complete_structured(self, messages, *, response_model, **kwargs):
@@ -116,8 +123,8 @@ class FakeReviewLLMProvider:
         self.models.append(response_model.__name__)
         if response_model.__name__ == "AudioReviewSegmentation":
             payload = {
-                "interviewer_speaker": "interviewer",
-                "candidate_speaker": "candidate",
+                "interviewer_speaker": self.interviewer,
+                "candidate_speaker": self.candidate,
                 "turns": [
                     {
                         "question_text": _QUESTION,
@@ -323,11 +330,22 @@ async def test_upload_audio_validation(
     assert all(job.payload["storage_key"] in storage.objects for job in jobs)
 
 
+def _label_speakers(interviewer: str, candidate: str) -> list[TranscriptSegment]:
+    labels = {"interviewer": interviewer, "candidate": candidate}
+    return [s.model_copy(update={"speaker": labels[s.speaker]}) for s in _TRANSCRIPT_SEGMENTS]
+
+
+@pytest.mark.parametrize(
+    ("interviewer", "candidate"),
+    [("interviewer", "candidate"), ("speaker_1", "speaker_0")],
+)
 @pytest.mark.asyncio
 async def test_audio_review_pipeline_end_to_end_mock(
     client: AsyncClient,
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
+    interviewer: str,
+    candidate: str,
 ) -> None:
     await _register_audio_user(client, "audio-pipeline@example.com")
     user = await db_session.scalar(select(User).where(User.email == "audio-pipeline@example.com"))
@@ -351,8 +369,8 @@ async def test_audio_review_pipeline_end_to_end_mock(
     db_session.add(prior_state)
     await db_session.commit()
 
-    llm = FakeReviewLLMProvider()
-    speech = FakeReviewSpeechProvider()
+    llm = FakeReviewLLMProvider(interviewer=interviewer, candidate=candidate)
+    speech = FakeReviewSpeechProvider(_label_speakers(interviewer, candidate))
     review_module = importlib.import_module("app.services.interview_engine.audio_review")
     monkeypatch.setattr(review_module, "create_storage_provider", lambda: storage)
     monkeypatch.setattr(review_module, "create_speech_provider", lambda: speech)
@@ -393,6 +411,9 @@ async def test_audio_review_pipeline_end_to_end_mock(
         "candidate_words_per_min": report["speech_stats"]["words_per_min"],
     }
     assert report["speech_stats"]["followup_count"] == 1
+    # 47 spoken words over 6 + 8 seconds, excluding the interviewer's two questions.
+    assert report["speech_stats"]["words_per_min"] == 201
+    assert report["speech_stats"]["unavailable_reason"] is None
     assert report["topic_radar"][0]["target_score"] == 65
     assert report["topic_radar"][0]["passed"] is True
     assert len(report["general_abilities"]["current"]) == 6
@@ -436,6 +457,54 @@ async def test_audio_review_pipeline_end_to_end_mock(
     await db_session.refresh(updated_state)
     assert updated_state.status == report["memory_updates"][0]["after"]
     assert updated_state.mastery_score != 25
+
+
+async def test_candidate_can_speak_first_with_anonymous_labels() -> None:
+    from app.services.interview_engine.audio_review import _segment_transcript, _speaking_rate
+
+    segments = _label_speakers("speaker_0", "speaker_1")
+    segments[0] = segments[0].model_copy(update={"start_seconds": 1})
+    greeting = TranscriptSegment(start_seconds=0, end_seconds=1, speaker="speaker_1", text="你好")
+    llm = FakeReviewLLMProvider(interviewer="speaker_0", candidate="speaker_1")
+    transcript = await _segment_transcript([greeting, *segments], provider=llm)
+    assert _speaking_rate(transcript.candidate_segments) == round(49 * 60 / 15)
+
+
+async def test_anonymous_speakers_require_verified_transcript_roles() -> None:
+    from app.services.interview_engine.audio_review import _segment_transcript
+
+    segments = _label_speakers("speaker_0", "speaker_1")
+    swapped = FakeReviewLLMProvider(interviewer="speaker_1", candidate="speaker_0")
+    with pytest.raises(ValueError, match="could not be segmented safely"):
+        await _segment_transcript(segments, provider=swapped)
+
+
+async def test_repeated_quotes_do_not_identify_anonymous_speakers() -> None:
+    from app.services.interview_engine.audio_review import _segment_transcript, _speaking_rate
+
+    segments = _label_speakers("speaker_0", "speaker_1")
+    # Hearing the same answer from both people is insufficient to identify the candidate.
+    segments.append(
+        TranscriptSegment(
+            start_seconds=20,
+            end_seconds=30,
+            speaker="speaker_0",
+            text=f"{_ANSWER}\n{_FOLLOWUP_ANSWER}",
+        )
+    )
+    llm = FakeReviewLLMProvider(interviewer="speaker_0", candidate="speaker_1")
+    transcript = await _segment_transcript(segments, provider=llm)
+    assert transcript.turns[0]["question_text"] == _QUESTION
+    assert _speaking_rate(transcript.candidate_segments) is None
+
+
+@pytest.mark.parametrize(("start", "end"), [(12, 12), (9, 20)])
+def test_partial_or_overlapping_candidate_timestamps_omit_speaking_rate(start, end) -> None:
+    from app.services.interview_engine.audio_review import _speaking_rate
+
+    timing = {"start_seconds": start, "end_seconds": end}
+    second = _TRANSCRIPT_SEGMENTS[3].model_copy(update=timing)
+    assert _speaking_rate([_TRANSCRIPT_SEGMENTS[1], second]) is None
 
 
 @pytest.mark.asyncio

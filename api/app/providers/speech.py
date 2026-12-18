@@ -231,7 +231,10 @@ def create_user_asr_provider(user, settings: Settings | None = None) -> FileTran
             model=config["local_asr_model"],
         )
     if provider == "dashscope":
-        api_key = config["dashscope_api_key"] or settings.dashscope_api_key.get_secret_value()
+        # A server credential can be configured for allowlisted live interviews alone.
+        api_key = config["dashscope_api_key"]
+        if not api_key and settings.speech_provider == "dashscope":
+            api_key = settings.dashscope_api_key.get_secret_value()
         return DashScopeFileSpeechProvider(
             api_key=api_key,
             model=config["dashscope_model"],

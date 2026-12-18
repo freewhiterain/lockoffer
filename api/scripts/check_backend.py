@@ -77,6 +77,7 @@ def run_tests(storage: str) -> int:
             LLM_PROVIDER="mock",
             LLM_API_KEY="",
             SPEECH_PROVIDER="mock",
+            QWEN_REALTIME_USER_IDS="[]",
             DASHSCOPE_API_KEY="",
             EMBEDDING_API_KEY="",
             QUESTION_SEARCH_URL="",

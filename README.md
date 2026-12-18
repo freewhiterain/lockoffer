@@ -27,6 +27,47 @@ Append a path relative to `api/`, such as `tests/test_job_transactions.py`, to r
 a focused suite. Append `--cov=app --cov-branch` to measure coverage. Migration tests
 include a downgrade and require a disposable database.
 
+## Optional real-time interview audio
+
+Live dictation and question playback are off by default. To enable them for
+selected accounts, set `DASHSCOPE_API_KEY` on the API server, then set
+`QWEN_REALTIME_USER_IDS` to a JSON array of user UUIDs and restart the API.
+Use the account's `data.id` from authenticated `GET /api/v1/auth/me`.
+Keep the shared demo account out of the list. For example, a local
+`.env` entry with a placeholder account looks like this.
+
+```dotenv
+QWEN_REALTIME_USER_IDS='["00000000-0000-4000-8000-000000000001"]'
+```
+
+Open **设置 → 语音引擎** and select **实时听写**, **流式朗读**, or both.
+Saving either option authorizes sending the corresponding content to
+DashScope on the operator's account. Use HTTPS or localhost for microphone
+access. The proxy must support WebSocket upgrades and stream HTTP responses
+without buffering. The included Nginx and Docker configurations handle both.
+When running the Next.js standalone output manually, also copy `web/public`
+and `web/.next/static` into the standalone directory at `public` and
+`.next/static`.
+
+- **Dictation** streams up to three minutes of mono audio to
+  `qwen-audio-3.1-asr-flash-streaming`. Interim captions stay separate from
+  the answer. Review the final draft before submitting, or opt in to automatic
+  submission in the interview room. An interrupted recording requires review.
+- **Playback** uses `qwen-audio-3.1-tts-flash` for the current stored question
+  or follow-up. Automatic reading is on by default in voice mode. Each manual
+  replay starts a new task. Starting the microphone stops playback.
+- **Uploaded recordings** keep their own transcription settings. With
+  `SPEECH_PROVIDER=mock`, the server key cannot pay for file transcription.
+  Explicitly supplied personal keys still apply. Setting
+  `SPEECH_PROVIDER=dashscope` enables server-funded file transcription
+  independently of the live interview account list.
+
+Each API worker allows one live task of each kind per account, 20 starts per
+account per minute and 16 simultaneous tasks across accounts. These limits
+apply per worker and do not cap total spending. At INFO level, the adapter
+logs task IDs, timings, audio duration, status and available usage counts.
+Missing usage is unknown. Use provider billing records for actual charges.
+
 ## Chat history
 
 `GET /api/v1/chat/threads/{thread_id}/messages` returns the latest messages in

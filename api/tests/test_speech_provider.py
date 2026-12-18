@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -12,6 +13,7 @@ from app.providers.speech import (
     MockSpeechProvider,
     TranscriptSegment,
     create_speech_provider,
+    create_user_asr_provider,
 )
 
 
@@ -27,6 +29,20 @@ def test_speech_provider_factory_selects_configured_provider() -> None:
 
     assert isinstance(mock, MockSpeechProvider)
     assert isinstance(dashscope, DashScopeFileSpeechProvider)
+
+
+def test_realtime_key_does_not_silently_enable_paid_file_transcription() -> None:
+    config = {"asr_provider": "dashscope"}
+    user = SimpleNamespace(preferences={"_speech_config": config})
+    settings = Settings(speech_provider="mock", dashscope_api_key="realtime-only")
+    with pytest.raises(ValueError, match="DASHSCOPE_API_KEY"):
+        create_user_asr_provider(user, settings)
+
+    settings.speech_provider = "dashscope"
+    assert isinstance(create_user_asr_provider(user, settings), DashScopeFileSpeechProvider)
+    settings.speech_provider = "mock"
+    config["dashscope_api_key"] = "personal"
+    assert isinstance(create_user_asr_provider(user, settings), DashScopeFileSpeechProvider)
 
 
 def test_nonfinite_transcript_time_cannot_reach_the_report() -> None:

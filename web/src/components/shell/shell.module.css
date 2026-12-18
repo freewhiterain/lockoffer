@@ -21,9 +21,6 @@
   padding: 0 10px;
   letter-spacing: -0.9px;
 }
-.rail > :global(.brand) img {
-  width: 32px;
-}
 .nav {
   display: flex;
   flex-direction: column;

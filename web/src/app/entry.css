@@ -1,11 +1,16 @@
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   font-size: 25px;
   font-weight: 770;
   letter-spacing: -1.15px;
   color: #103c3c;
+}
+.brand img {
+  width: 1.92em;
+  height: auto;
+  flex-shrink: 0;
 }
 .welcome {
   max-width: 1660px;
@@ -282,9 +287,6 @@
   }
   .brand {
     font-size: 22px;
-  }
-  .brand img {
-    width: 30px;
   }
   .welcome-top > div {
     gap: 13px;

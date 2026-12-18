@@ -1,21 +1,37 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40" height="40">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-36 -166 610 610" width="64" height="64">
   <defs>
-    <linearGradient id="near-wing" x1="0" y1="0" x2="0.9" y2="0.65">
-      <stop stop-color="#2acfb0"/>
-      <stop offset="1" stop-color="#068778"/>
+    <linearGradient id="sky" x1=".15" y1="0" x2=".7" y2="1">
+      <stop stop-color="#5ea997"/>
+      <stop offset=".68" stop-color="#cde4ce"/>
+      <stop offset="1" stop-color="#ffdda1"/>
     </linearGradient>
-    <linearGradient id="far-wing" x1="0" y1="0.3" x2="0.55" y2="1">
-      <stop stop-color="#0f867b"/>
-      <stop offset="1" stop-color="#093c40"/>
+    <linearGradient id="sun" x1=".4" y1="0" x2=".6" y2="1">
+      <stop stop-color="#ffbe5d"/>
+      <stop offset="1" stop-color="#ffd481"/>
     </linearGradient>
+    <linearGradient id="wing" x2=".7" y2="1">
+      <stop stop-color="#fffef2"/>
+      <stop offset="1" stop-color="#d2e9e2"/>
+    </linearGradient>
+    <clipPath id="horizon">
+      <circle cx="311" cy="139" r="235"/>
+    </clipPath>
+    <filter id="shade" x="-.5" y="-.5" width="2" height="2">
+      <feDropShadow dx="0" dy="16" stdDeviation="16" flood-opacity=".3" flood-color="#103f42"/>
+    </filter>
   </defs>
-  <path fill="#0a4547" d="M12 21 39 3 24 24 11 36Z"/>
-  <path fill="#7ce0c1" d="M12 21 39 3 17.6 23 11 36Z"/>
-  <path fill="url(#far-wing)" d="M1 15 39 3 12 21Z"/>
-  <path fill="url(#near-wing)" d="M17.6 23 39 3 31 34Z"/>
-  <path fill="#c0f5dc" d="M17.6 23 39 3 19 24.15Z"/>
-  <g fill="none" stroke-width="2.5" stroke-linecap="round">
-    <path stroke="#13a48e" d="m1.7 30 5.1-4.6"/>
-    <path stroke="#f2aa43" d="m5.4 33.8 2.1-1.9"/>
+  <g clip-path="url(#horizon)">
+    <circle cx="311" cy="139" r="235" fill="url(#sky)"/>
+    <circle cx="381" cy="119" r="174" fill="url(#sun)"/>
+    <path d="M44 279Q83 274 147 206Q171 180 211 211T296 239Q335 226 381 191Q406 170 448 205T562 223V400H44Z" fill="#76afa2"/>
+    <path d="M50 311Q113 295 179 252Q216 231 261 264T370 282Q406 256 440 265T552 226V400H50Z" fill="#1d635e"/>
+  </g>
+  <g filter="url(#shade)">
+    <path d="M0 98 539 0 352 276 252 191 174 260 185 157Z" fill="#498d7e" stroke="#498d7e" stroke-width="11" stroke-linejoin="round"/>
+    <path d="M0 98 539 0 185 157Z" fill="#fdfdf4"/>
+    <path d="M185 157 539 0 174 260Z" fill="#90bfb5"/>
+    <path d="M174 260 254 150 539 0Z" fill="#265d5d"/>
+    <path d="M228 171 539 0 352 276Z" fill="url(#wing)"/>
+    <path d="M352 276 539 0 338 264Z" fill="#fffffb" opacity=".72"/>
   </g>
 </svg>

@@ -4,7 +4,7 @@ import Link from "next/link";
 export function Brand() {
   return (
     <Link href="/" className="brand" aria-label="LockOffer 首页">
-      <Image src="/icon.svg" alt="" width={37} height={37} unoptimized loading="eager" />
+      <Image src="/icon.svg" alt="" width={48} height={48} unoptimized loading="eager" />
       LockOffer
     </Link>
   );

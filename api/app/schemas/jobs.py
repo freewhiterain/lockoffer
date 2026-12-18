@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -84,7 +84,7 @@ class JobResponse(StrictJobModel):
     salary_range: str | None
     source_url: str | None
     raw_text: str
-    parsed_requirements: list[dict[str, Any]]
+    parsed_requirements: list[ParsedRequirement]
     created_at: datetime
     updated_at: datetime
     applications: list[JobApplicationSummary] = Field(default_factory=list)

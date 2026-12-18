@@ -4,8 +4,11 @@ from sqlalchemy import select
 
 from app.api.v1.jobs import get_jobs_llm
 from app.main import app
-from app.models import JobDescription, MemorySource
+from app.models import Application, JobDescription, MemorySource
 from app.providers.llm import MockLLMProvider
+from app.seeds.demo_seed import _seed_jobs
+from app.services.interview_engine.sessions import _job_candidates
+from app.services.memory_engine.taxonomy import TAXONOMY
 
 
 async def account(client, key):
@@ -97,3 +100,88 @@ async def test_unlabeled_job_text_requires_confirmation_in_offline_mode(client, 
     assert result.json()["data"]["reason"] == "missing_fields"
     assert result.json()["data"]["missing_fields"] == ["company", "title"]
     assert await db_session.scalar(select(JobDescription)) is None
+
+
+async def test_seed_requirements_are_editable_without_rewriting_stored_topics(
+    client, db_session, api_user
+):
+    await _seed_jobs(db_session, api_user.id)
+    await db_session.commit()
+    jobs = (await db_session.scalars(select(JobDescription))).all()
+    original = {str(job.id): [dict(row) for row in job.parsed_requirements] for job in jobs}
+    listing = (await client.get("/api/v1/jobs")).json()["data"]
+    assert listing["total"] == 3
+    for item in listing["items"]:
+        path = "/api/v1/jobs/" + item["id"]
+        rows = item["parsed_requirements"]
+        assert len(rows) == 3
+        topics = [row["topic_key"] for row in original[item["id"]]]
+        assert [row["text"] for row in rows] == [TAXONOMY[key].topic_label for key in topics]
+        assert [row["skill_tag"] for row in rows] == topics
+        assert all(row["type"] == "skill" and row["must_have"] is False for row in rows)
+        detail = await client.get(path)
+        assert detail.json()["data"]["parsed_requirements"] == rows
+    assert not db_session.dirty
+    for job in jobs:
+        await db_session.refresh(job)
+        assert job.parsed_requirements == original[str(job.id)]
+
+    # The editor can submit the response directly to the strict PATCH schema.
+    item = listing["items"][0]
+    path = "/api/v1/jobs/" + item["id"]
+    rows = item["parsed_requirements"]
+    rows[0]["text"] = "优先考虑相关项目经验"
+    patched = await client.patch(path, json={"parsed_requirements": rows})
+    assert patched.status_code == 200
+    assert patched.json()["data"]["parsed_requirements"] == rows
+    updated = next(job for job in jobs if str(job.id) == item["id"])
+    await db_session.refresh(updated)
+    assert [c["topic_key"] for c in _job_candidates(updated)] == [
+        row["topic_key"] for row in original[item["id"]]
+    ]
+
+
+async def test_job_projection_preserves_real_fields_and_maps_legacy_stage(
+    client, db_session, api_user
+):
+    explicit = {"text": "有验收经验", "skill_tag": "QA", "type": "experience", "must_have": True}
+    stored = [
+        explicit,
+        {"topic_key": "custom.tool", "weight": 1.0, "must_have": False},
+        {"text": "理解消息重试", "topic_key": "kafka.idempotency", "must_have": True},
+        {"text": "   "},
+        None,
+    ]
+    job = JobDescription(
+        user_id=api_user.id,
+        raw_text="岗位说明",
+        title="工程师",
+        company="一帆",
+        role_category="backend",
+        parsed_requirements=stored,
+    )
+    db_session.add(job)
+    await db_session.flush()
+    application = Application(user_id=api_user.id, job_id=job.id, stage="resume_screen")
+    db_session.add(application)
+    await db_session.commit()
+    path = f"/api/v1/jobs/{job.id}"
+    response = await client.get(path)
+    assert response.status_code == 200
+    detail = response.json()["data"]
+    rows = detail["parsed_requirements"]
+    assert len(rows) == 3
+    assert rows[0] == explicit
+    assert rows[1]["text"] and rows[1]["skill_tag"] == "custom.tool"
+    assert rows[1]["must_have"] is False
+    assert rows[2] == {
+        "text": "理解消息重试",
+        "skill_tag": "kafka.idempotency",
+        "must_have": True,
+        "type": "skill",
+    }
+    assert detail["applications"][0]["stage"] == "screening"
+    await db_session.refresh(application)
+    assert application.stage == "resume_screen"
+    await db_session.refresh(job)
+    assert job.parsed_requirements == stored

@@ -33,9 +33,10 @@ from app.schemas.jobs import (
     ManualJobBody,
 )
 from app.schemas.memory import AsyncJobResponse
+from app.services.application_board import display_stage
 from app.services.interview_engine.directions import match_role
 from app.services.jd_fetcher import extract_jd_text, fetch_jd_html
-from app.services.job_intake import parse_job_text
+from app.services.job_intake import parse_job_text, requirements_for_editor
 from app.services.memory_engine.source import upsert_source
 from app.services.memory_recalculation import request_memory_recalculation
 
@@ -70,13 +71,13 @@ def _job_data(
         salary_range=job.salary_range,
         source_url=job.source_url,
         raw_text=job.raw_text,
-        parsed_requirements=job.parsed_requirements,
+        parsed_requirements=requirements_for_editor(job.parsed_requirements),
         created_at=job.created_at,
         updated_at=job.updated_at,
         applications=[
             JobApplicationSummary(
                 id=application.id,
-                stage=application.stage,
+                stage=display_stage(application.stage),
                 resume_id=application.resume_id,
                 deadline_at=application.deadline_at,
             )

@@ -8,7 +8,7 @@ from app.core.responses import APIError
 from app.providers.llm import LLMProvider, StructuredOutputError
 from app.schemas.jobs import JobParseOutput, ParsedRequirement
 from app.services.interview_engine.directions import match_role
-from app.services.memory_engine.taxonomy import normalize_topic
+from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
 
 _TYPES = {
     "实习": "internship",
@@ -19,6 +19,37 @@ _TYPES = {
     "兼职": "part_time",
     "合同制": "contract",
 }
+
+
+def _label(value: object) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def requirements_for_editor(rows: object) -> list[ParsedRequirement]:
+    """Project stored JD rows onto the PATCH contract without changing the ORM's JSON."""
+    if not isinstance(rows, list):
+        return []
+    items: list[ParsedRequirement] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        # Older jobs store only a topic key and ranking weight. Retain the key for
+        # interview matching, but the weight is not evidence of a hiring constraint.
+        key = _label(row.get("topic_key"))
+        tag = _label(row.get("skill_tag")) or key
+        topic = TAXONOMY.get(key or tag)
+        text = _label(row.get("text")) or (topic.topic_label if topic else tag)
+        if not text:
+            continue
+        items.append(
+            ParsedRequirement(
+                text=text[:600],
+                skill_tag=tag[:80] or "未分类",
+                type=_label(row.get("type"))[:30] or "skill",
+                must_have=row.get("must_have") is True,
+            )
+        )
+    return items
 
 
 def _field(text: str, labels: str, limit: int = 120) -> str | None:

@@ -4,6 +4,7 @@ from app.api.v1.applications import router as applications_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.chat import router as chat_router
 from app.api.v1.dashboard import router as dashboard_router
+from app.api.v1.interview_media import router as interview_media_router
 from app.api.v1.interviews import router as interviews_router
 from app.api.v1.jobs import router as jobs_router
 from app.api.v1.library import router as library_router
@@ -29,6 +30,7 @@ api_v1_router.include_router(offers_router, prefix="/offers", tags=["offers"])
 api_v1_router.include_router(jobs_router, prefix="/jobs", tags=["jobs"])
 api_v1_router.include_router(library_router, prefix="/library", tags=["library"])
 api_v1_router.include_router(interviews_router, prefix="/interviews", tags=["interviews"])
+api_v1_router.include_router(interview_media_router, prefix="/interviews", tags=["interviews"])
 api_v1_router.include_router(schedules_router, prefix="/schedules", tags=["schedules"])
 api_v1_router.include_router(settings_router, prefix="/settings", tags=["settings"])
 api_v1_router.include_router(speech_router, prefix="/speech", tags=["speech"])

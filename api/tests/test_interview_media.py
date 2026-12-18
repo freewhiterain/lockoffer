@@ -1,0 +1,338 @@
+"""Exercise the actual browser protocols against a disposable database and a fake upstream."""
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from pydantic import SecretStr
+
+from app.api.v1 import interview_media as routes
+from app.core.config import get_settings
+from app.core.responses import APIError
+from app.core.security import create_token
+from app.main import app
+from app.models import User
+from app.providers.qwen_stream import SpeechStreamError, TranscriptUpdate
+
+
+class FakeProvider:
+    def __init__(self, db):
+        self.db = db
+        self.audio = []
+        self.prompts = []
+        self.finished = asyncio.Event()
+        self.closed = False
+        self.fail = False
+        self.opened = 0
+
+    @asynccontextmanager
+    async def dictation(self):
+        assert not self.db.in_transaction()
+        self.opened += 1
+        try:
+            yield self
+        finally:
+            self.closed = True
+
+    async def send_audio(self, frame):
+        self.audio.append(frame)
+
+    async def finish(self):
+        self.finished.set()
+
+    async def __aiter__(self):
+        await self.finished.wait()
+        yield TranscriptUpdate("已确认。临时", "已确认。")
+        if self.fail:
+            raise SpeechStreamError("private-provider-detail")
+        yield TranscriptUpdate("已确认。", "已确认。", True)
+
+    async def read_aloud(self, text):
+        assert not self.db.in_transaction()
+        self.prompts.append(text)
+        try:
+            if self.fail:
+                raise SpeechStreamError("private-provider-detail")
+            yield b"aa"
+            yield b"bb"
+        finally:
+            self.closed = True
+
+
+@pytest.fixture
+async def practice(client, api_user, db_session, monkeypatch):
+    uid = api_user.id
+    settings = get_settings()
+    monkeypatch.setattr(settings, "qwen_realtime_user_ids", frozenset([uid]))
+    monkeypatch.setattr(settings, "dashscope_api_key", SecretStr("offline-key"))
+    provider = FakeProvider(db_session)
+
+    def create(api_key):
+        assert api_key == "offline-key"
+        return provider
+
+    monkeypatch.setattr(routes, "QwenStream", create)
+    prefs = {"qwen_dictation": True, "qwen_read_aloud": True}
+    assert (await client.put("/api/v1/settings/speech", json=prefs)).status_code == 200
+    response = await client.post(
+        "/api/v1/interviews/sessions", json={"mode": "voice", "total_questions": 2}
+    )
+    snapshot = response.json()["data"]
+    base = "/api/v1/interviews/sessions/" + snapshot["session"]["id"]
+    turn = base + "/turns/" + snapshot["current_turn_id"]
+    return SimpleNamespace(
+        provider=provider,
+        base=base,
+        turn=turn,
+        initial=snapshot,
+        uid=uid,
+        token=client.headers["Authorization"].removeprefix("Bearer "),
+    )
+
+
+async def exchange(practice, *frames, hello=None):
+    messages = asyncio.Queue()
+    messages.put_nowait({"type": "websocket.connect"})
+
+    def enqueue(frame):
+        if frame is None:
+            messages.put_nowait({"type": "websocket.disconnect", "code": 1001})
+            return
+        key = "bytes" if isinstance(frame, bytes) else "text"
+        messages.put_nowait({"type": "websocket.receive", key: frame})
+
+    if hello is None:
+        hello = {"access_token": practice.token, "expected_followup_index": 0}
+    enqueue(json.dumps(hello))
+    sent = []
+
+    async def send(message):
+        if message["type"] == "websocket.send":
+            data = json.loads(message["text"])
+            sent.append(data)
+            if data["event"] == "ready":
+                for frame in frames:
+                    enqueue(frame)
+        elif message["type"] == "websocket.close":
+            sent.append(message["code"])
+
+    scope = {
+        "type": "websocket",
+        "scheme": "ws",
+        "path": practice.turn + "/dictation",
+        "headers": [],
+        "query_string": b"",
+    }
+    async with asyncio.timeout(3):
+        await app(scope, messages.get, send)
+    return sent
+
+
+FINISH = '{"event":"finish"}'
+STEP = {"expected_followup_index": 0}
+
+
+async def test_dictation_is_a_draft_and_never_answers_or_scores(client, practice):
+    events = await exchange(practice, bytes(3200), b"aa", FINISH)
+    assert events == [
+        {"event": "ready"},
+        {"event": "preview", "text": "已确认。临时", "confirmed": "已确认。"},
+        {"event": "final", "text": "已确认。", "confirmed": "已确认。"},
+        1000,
+    ]
+    assert practice.provider.closed and practice.provider.audio == [bytes(3200), b"aa"]
+    assert (await client.get(practice.base)).json()["data"] == practice.initial
+
+
+@pytest.mark.parametrize("bad", [b"", b"a", bytes(6402), "{}", FINISH, '{"event":"submit"}'])
+async def test_invalid_or_empty_input_cannot_finish(practice, bad):
+    events = await exchange(practice, bad)
+    assert events[1]["event"] == "error" and events[-1] == 4400
+    assert practice.provider.closed and not practice.provider.finished.is_set()
+
+
+async def test_provider_error_keeps_confirmed_preview_but_has_no_final(practice):
+    practice.provider.fail = True
+    events = await exchange(practice, b"aa", FINISH)
+    assert [e["event"] for e in events[:-1]] == ["ready", "preview", "error"]
+    assert events[1]["confirmed"] == "已确认。"
+    assert events[-1] == 1011 and "private" not in str(events)
+    assert practice.provider.closed
+
+
+async def test_disconnect_cancels_waiting_provider_and_releases_slot(practice):
+    assert await exchange(practice, b"aa", None) == [{"event": "ready"}]
+    assert practice.provider.closed and not practice.provider.finished.is_set()
+    assert (await exchange(practice, b"aa", FINISH))[-1] == 1000
+
+
+async def test_authentication_and_stale_steps_are_checked_before_connecting(client, practice):
+    for token in ("invalid", create_token(str(practice.uid), token_type="refresh")):
+        assert (await exchange(practice, hello={**STEP, "access_token": token}))[-1] == 4401
+    for hello in ({"access_token": practice.token}, {"expected_followup_index": True}):
+        assert (await exchange(practice, hello=hello))[-1] == 4400
+    wrong = {"expected_followup_index": 1}
+    assert (await exchange(practice, hello={**wrong, "access_token": practice.token}))[-1] == 4409
+    assert (await client.post(practice.turn + "/read-aloud", json=wrong)).status_code == 409
+    assert (await client.post(practice.turn + "/skip", json=STEP)).status_code == 200
+    assert (await exchange(practice))[-1] == 4409
+    assert not practice.provider.opened and not practice.provider.prompts
+
+
+async def test_no_access_to_other_users_prompts(client, practice, db_session, monkeypatch):
+    other = User(id=uuid4(), email="second@local.test", name="另一位", password_hash="unused")
+    other.preferences = {"_speech_config": {"qwen_dictation": True, "qwen_read_aloud": True}}
+    db_session.add(other)
+    await db_session.commit()
+    monkeypatch.setattr(get_settings(), "qwen_realtime_user_ids", frozenset([other.id]))
+    token = create_token(str(other.id), token_type="access")
+    assert (await exchange(practice, hello={**STEP, "access_token": token}))[-1] == 4404
+    client.headers["Authorization"] = f"Bearer {token}"
+    assert (await client.post(practice.turn + "/read-aloud", json=STEP)).status_code == 404
+    assert not practice.provider.opened and not practice.provider.prompts
+
+
+async def test_revocation_or_disabled_preferences_prevent_streams(client, practice, monkeypatch):
+    path = practice.turn + "/read-aloud"
+    cfg = {"qwen_dictation": False, "qwen_read_aloud": False}
+    await client.put("/api/v1/settings/speech", json=cfg)
+    assert (await exchange(practice))[-1] == 4403
+    assert (await client.post(path, json=STEP)).status_code == 403
+    await client.put("/api/v1/settings/speech", json={"qwen_dictation": True})
+    monkeypatch.setattr(get_settings(), "qwen_realtime_user_ids", frozenset())
+    assert (await exchange(practice))[-1] == 4403
+    assert not practice.provider.opened and not practice.provider.prompts
+
+
+async def test_read_aloud_uses_only_the_persisted_prompt_and_has_no_side_effect(client, practice):
+    path = practice.turn + "/read-aloud"
+    for bad in ({}, {**STEP, "text": "任意文字"}, {"expected_followup_index": False}):
+        assert (await client.post(path, json=bad)).status_code == 400
+    response = await client.post(path, json=STEP)
+    assert response.status_code == 200 and response.content == b"aabb"
+    assert response.headers["content-type"] == "audio/pcm"
+    assert response.headers["cache-control"] == "no-store"
+    assert practice.provider.closed
+    assert practice.provider.prompts == [practice.initial["turns"][0]["question_text"]]
+    assert (await client.get(practice.base)).json()["data"] == practice.initial
+    practice.provider.fail = True
+    response = await client.post(path, json=STEP)
+    assert response.status_code == 503 and "private" not in response.text
+
+
+async def test_reader_follows_the_versioned_followup_without_replaying_the_base(client, practice):
+    answer = await client.post(practice.turn + "/answer", json={**STEP, "answer_text": "查日志"})
+    assert answer.status_code == 200
+    current = (await client.get(practice.base)).json()["data"]
+    followup = current["turns"][0]["followups"][0]["question"]
+    path = practice.turn + "/read-aloud"
+    assert (await client.post(path, json=STEP)).status_code == 409
+    response = await client.post(path, json={"expected_followup_index": 1})
+    assert response.status_code == 200 and practice.provider.prompts == [followup]
+
+
+@pytest.mark.parametrize("started", [True, False])
+async def test_disconnect_stops_synthesis_even_before_first_audio(practice, monkeypatch, started):
+    provider = practice.provider
+    waiting = asyncio.Event()
+    messages = []
+
+    async def delayed(text):
+        try:
+            if started:
+                yield b"aa"
+            waiting.set()
+            await asyncio.Future()
+        finally:
+            provider.closed = True
+
+    async def receive():
+        await waiting.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        messages.append(message)
+
+    monkeypatch.setattr(provider, "read_aloud", delayed)
+    response = routes.QuestionAudio(practice.uid, "题目")
+    async with asyncio.timeout(1):
+        await response({"type": "http"}, receive, send)
+    assert provider.closed and bool(messages) == started
+    assert (practice.uid, "qwen_read_aloud") not in routes.slots.active
+
+
+async def test_reject_overlapping_or_burst_audio_before_paying_again(client, practice):
+    with routes.slots.acquire(practice.uid, "qwen_dictation"):
+        assert (await exchange(practice))[-1] == 4429
+    with routes.slots.acquire(practice.uid, "qwen_read_aloud"):
+        assert (await client.post(practice.turn + "/read-aloud", json=STEP)).status_code == 429
+    assert not practice.provider.opened and not practice.provider.prompts
+    events = await exchange(practice, *([bytes(6400)] * 15))
+    assert events[-1] == 4429 and practice.provider.closed
+    assert not practice.provider.finished.is_set()
+
+
+def test_audio_and_attempt_limits_expire(monkeypatch):
+    budget = routes.AudioBudget(size=180 * 32000)
+    with pytest.raises(APIError) as error:
+        budget.account(b"aa")
+    assert error.value.status_code == 413
+    slots = routes.MediaSlots()
+    uid = uuid4()
+    monkeypatch.setattr("app.services.interview_engine.media.monotonic", lambda: 1.0)
+    for _ in range(20):
+        with slots.acquire(uid, "qwen_dictation"):
+            pass
+    with pytest.raises(APIError), slots.acquire(uid, "qwen_read_aloud"):
+        pytest.fail("Rate limit did not apply")
+    monkeypatch.setattr("app.services.interview_engine.media.monotonic", lambda: 61.0)
+    with slots.acquire(uid, "qwen_dictation"):
+        assert len(slots.active) == 1
+
+
+async def test_midstream_failure_must_not_send_normal_eof_through_middleware(practice, monkeypatch):
+    async def interrupted(text):
+        yield b"aa"
+        raise SpeechStreamError("interrupted")
+
+    monkeypatch.setattr(practice.provider, "read_aloud", interrupted)
+    requests = asyncio.Queue()
+    requests.put_nowait({"type": "http.request", "body": json.dumps(STEP).encode()})
+    sent = []
+
+    async def send(event):
+        sent.append(event)
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": practice.turn + "/read-aloud",
+        "query_string": b"",
+        "headers": [
+            (b"authorization", f"Bearer {practice.token}".encode()),
+            (b"content-type", b"application/json"),
+        ],
+    }
+    async with asyncio.timeout(2):
+        with pytest.raises(SpeechStreamError):
+            await app(scope, requests.get, send)
+    assert sent[0]["status"] == 200 and b"x-request-id" in dict(sent[0]["headers"])
+    assert sent[1:] == [{"type": "http.response.body", "body": b"aa", "more_body": True}]
+    assert (practice.uid, "qwen_read_aloud") not in routes.slots.active
+
+
+async def test_slow_client_cannot_hold_the_speech_slot(practice, monkeypatch):
+    monkeypatch.setattr(routes, "_SEND_TIMEOUT", 0.02)
+
+    async def blocked(*args):
+        await asyncio.Future()
+
+    response = routes.QuestionAudio(practice.uid, "题目")
+    async with asyncio.timeout(1):
+        with pytest.raises(TimeoutError):
+            await response({"type": "http"}, blocked, blocked)
+    assert practice.provider.closed
+    assert (practice.uid, "qwen_read_aloud") not in routes.slots.active

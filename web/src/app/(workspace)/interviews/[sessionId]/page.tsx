@@ -45,7 +45,7 @@ export default function InterviewSessionPage() {
   const current = turns.find((t) => t.id === current_turn_id);
   const voiceMode = voice ?? session.blueprint?.mode === "voice";
   const step = current?.followups.length ?? 0;
-  const key = current?.id + "." + step;
+  const key = sessionId + "." + current?.id + "." + step;
   const prompt = current?.followups.at(-1)?.question || current?.question_text || "";
   const answer = draft.key === key ? draft.text : "";
   const setAnswer = (text: string) => setDraft({ key, text });
@@ -69,6 +69,15 @@ export default function InterviewSessionPage() {
         </div>
       </div>
     );
+  function reconcile(error: unknown): never {
+    if (error instanceof ApiError && error.status < 500) {
+      if (error.status === 409) reload();
+      throw error;
+    }
+    // The write may already have committed. Only read the authoritative snapshot.
+    reload();
+    throw new Error("未收到完整回复，已重新读取面试进度。请核对当前题目。");
+  }
   const submit = (text: string) =>
     task.run(async () => {
       if (!current || !text.trim() || text.length > 10000) return;
@@ -81,18 +90,17 @@ export default function InterviewSessionPage() {
             if (event.event === "done") done = true;
           },
         );
-        if (!done) throw new Error("回复中断，请先刷新本场题目确认提交状态。");
+        if (!done) throw new Error("未收到提交确认");
         setAnswer("");
         reload();
       } catch (e) {
-        if (e instanceof ApiError && e.status === 409) reload();
-        throw e;
+        reconcile(e);
       }
     });
   function finish() {
     return task.run(async () => {
       setConfirm(null);
-      await post(path + "/finish");
+      await post(path + "/finish").catch(reconcile);
       router.replace(reportPath);
     });
   }
@@ -100,7 +108,9 @@ export default function InterviewSessionPage() {
     return task.run(async () => {
       setConfirm(null);
       if (!current) return;
-      await post(path + "/turns/" + current.id + "/skip");
+      await post(path + "/turns/" + current.id + "/skip", {
+        expected_followup_index: step,
+      }).catch(reconcile);
       setAnswer("");
       reload();
     });
@@ -138,6 +148,12 @@ export default function InterviewSessionPage() {
         >
           {task.error}
         </Notice>
+      )}
+      {task.error && draft.text && draft.key.startsWith(sessionId + ".") && draft.key !== key && (
+        <details className="panel stack">
+          <summary>查看上一轮草稿</summary>
+          <p className={s.answer}>{draft.text}</p>
+        </details>
       )}
       <div className="split">
         {current && !complete ? (

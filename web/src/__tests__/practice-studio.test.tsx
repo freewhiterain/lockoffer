@@ -229,6 +229,62 @@ describe("模拟面试", () => {
     expect(answers).toEqual([{ expected_followup_index: 1, answer_text: "双方同意分批发布" }]);
     await waitFor(() => expect(nav.replace).toHaveBeenCalledWith("/interviews/abc/report"));
   });
+  it.each([true, false])("提交回执中断时只核对进度，服务端已推进为 %s", async (advanced) => {
+    const user = userEvent.setup();
+    let submits = 0;
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url.endsWith("/answer")) {
+        submits += 1;
+        return new Response("event: followup\ndata: {}\n\n");
+      }
+      return ok({
+        session: { status: "active", interview_type: "tech_1" },
+        current_turn_id: "first",
+        turns: [{
+          id: "first", turn_index: 1, status: "active", topic_key: "beh.conflict",
+          question_text: "你怎么找到瓶颈？",
+          followups: advanced && submits ? [{ question: "你怎样验证改进？" }] : [],
+        }],
+      });
+    });
+    render(<Session />);
+    await user.type(await screen.findByRole("textbox", { name: "你的回答" }), "分析执行计划");
+    await user.click(screen.getByRole("button", { name: "提交回答" }));
+    await screen.findByText(/已重新读取面试进度/);
+    expect(submits).toBe(1);
+    expect(screen.getByRole("textbox", { name: "你的回答" })).toHaveValue(
+      advanced ? "" : "分析执行计划",
+    );
+    if (advanced) {
+      expect(screen.getByText("你怎样验证改进？")).toBeVisible();
+      await user.click(screen.getByText("查看上一轮草稿"));
+      expect(screen.getByText("分析执行计划")).toBeVisible();
+    }
+  });
+  it("跳题携带当前追问序号，版本冲突后显示新追问", async () => {
+    const user = userEvent.setup();
+    const skips: unknown[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (url.endsWith("/skip")) {
+        skips.push(JSON.parse(String(init.body)));
+        return Response.json({ code: 40901, message: "题目已更新" }, { status: 409 });
+      }
+      return ok({
+        session: { status: "active", interview_type: "tech_1" },
+        current_turn_id: "first",
+        turns: [{
+          id: "first", turn_index: 1, status: "active", topic_key: "beh.conflict",
+          question_text: "你做了什么？",
+          followups: [{ question: "具体怎么做？" }, ...(skips.length ? [{ question: "如何量化？" }] : [])],
+        }],
+      });
+    });
+    render(<Session />);
+    await user.click(await screen.findByRole("button", { name: "跳过本题" }));
+    await user.click(screen.getByRole("button", { name: "确认跳过" }));
+    expect(await screen.findByText("如何量化？")).toBeVisible();
+    expect(skips).toEqual([{ expected_followup_index: 1 }]);
+  });
   it("复习保留岗位与考点，使用服务端提供的练习参数", async () => {
     const user = userEvent.setup();
     nav.params.set("tab", "review");

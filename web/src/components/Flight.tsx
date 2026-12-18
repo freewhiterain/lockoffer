@@ -1,14 +1,10 @@
+import Image from "next/image";
 import Link from "next/link";
 
 export function Brand() {
   return (
     <Link href="/" className="brand" aria-label="LockOffer 首页">
-      <svg width="37" height="37" viewBox="0 0 40 40" fill="none" aria-hidden="true">
-        <path d="M2 11 38 3 24 37l-6-16Z" fill="#0f3d3e" />
-        <path d="M2 11 38 3 15 17Z" fill="#17a591" />
-        <path d="M15 17 38 3 18 21l-5 9Z" fill="#76cdbc" />
-        <path d="M13 30 18 21l2 5Z" fill="#e5a042" />
-      </svg>
+      <Image src="/icon.svg" alt="" width={37} height={37} unoptimized loading="eager" />
       LockOffer
     </Link>
   );

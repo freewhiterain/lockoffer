@@ -1,0 +1,237 @@
+"""Exercise actual transaction boundaries with separate PostgreSQL sessions."""
+
+import asyncio
+import json
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+from fastapi import BackgroundTasks
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from app.core.responses import APIError
+from app.models import InterviewSession, InterviewTurn, User
+from app.providers.llm import MockLLMProvider
+from app.services.interview_engine import sessions
+
+
+@pytest.fixture
+async def practice(test_engine):
+    factory = async_sessionmaker(test_engine, expire_on_commit=False)
+    async with factory.begin() as db:
+        user = User(name="学生", email="practice@example.com", password_hash="unused")
+        db.add(user)
+        await db.flush()
+        session = InterviewSession(user_id=user.id, session_kind="mock_interview", status="active")
+        db.add(session)
+        await db.flush()
+        turn = InterviewTurn(
+            session_id=session.id,
+            turn_index=1,
+            topic_key="database.postgresql",
+            quota_type="foundation",
+            difficulty_level=1,
+            question_text="你如何优化慢查询？",
+        )
+        db.add(turn)
+        await db.flush()
+        target = dict(session_id=session.id, user_id=user.id, turn_id=turn.id)
+    return factory, target
+
+
+def _response(question=None):
+    return json.dumps(
+        dict(
+            score=84,
+            strengths=["执行计划"],
+            improvements=["考虑回滚"],
+            needs_followup=bool(question),
+            followup_question=question,
+        )
+    )
+
+
+class PausedModel(MockLLMProvider):
+    def __init__(self):
+        super().__init__([_response()])
+        self.started = asyncio.Event()
+        self.resume = asyncio.Event()
+        self.calls = 0
+
+    async def complete_structured(self, *args, **kwargs):
+        self.calls += 1
+        self.started.set()
+        await self.resume.wait()
+        return await super().complete_structured(*args, **kwargs)
+
+
+async def _submit(factory, target, model):
+    async with factory() as db:
+        model.db = db
+        return await sessions.answer_turn(
+            db, **target, answer_text="原回答", expected_followup_index=0
+        )
+
+
+@pytest.fixture
+async def evaluating(practice, monkeypatch):
+    factory, target = practice
+    model = PausedModel()
+    monkeypatch.setattr(sessions, "_evaluation_provider", lambda user: model)
+    task = asyncio.create_task(_submit(factory, target, model))
+    try:
+        await asyncio.wait_for(model.started.wait(), timeout=3)
+        yield factory, target, model, task
+    finally:
+        model.resume.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_pending_evaluation_does_not_block_other_connections_or_charge_twice(evaluating):
+    factory, target, model, task = evaluating
+    assert not model.db.in_transaction()
+    async with factory() as reader:
+        row = await reader.get(InterviewTurn, target["turn_id"])
+        assert row.evaluation_id and row.answer_text is None
+        assert row.evaluation_json is None and row.followups_json == []
+
+    async with asyncio.timeout(3):
+        for operation in ("answer", "skip", "finish"):
+            async with factory() as other:
+                with pytest.raises(APIError) as busy:
+                    if operation == "answer":
+                        await sessions.answer_turn(other, **target, answer_text="重复提交")
+                    elif operation == "skip":
+                        await sessions.skip_turn(other, **target)
+                    else:
+                        await sessions.finish_session(
+                            other,
+                            session_id=target["session_id"],
+                            user_id=target["user_id"],
+                            background_tasks=BackgroundTasks(),
+                        )
+            assert busy.value.status_code == 409 and "评分" in busy.value.message
+    assert model.calls == 1
+    model.resume.set()
+    assert (await task)["score"] == 84
+    async with factory() as reader:
+        row = await reader.get(InterviewTurn, target["turn_id"])
+        assert row.answer_text == "原回答"
+        assert row.evaluation_id is None and row.evaluation_expires_at is None
+
+
+async def test_cancel_releases_lease_without_saving_partial_answer(evaluating):
+    factory, target, _, task = evaluating
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    async with factory() as db:
+        row = await db.get(InterviewTurn, target["turn_id"])
+        assert row.evaluation_id is None and row.evaluation_expires_at is None
+        assert row.answer_text is None and row.evaluation_json is None
+        assert (await sessions.skip_turn(db, **target))["skipped"] is True
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_superseded_worker_cannot_overwrite_or_release_new_lease(evaluating, cancel):
+    factory, target, model, task = evaluating
+    owner = uuid4()
+    async with factory.begin() as other:
+        row = await other.get(InterviewTurn, target["turn_id"])
+        row.evaluation_id = owner
+    if cancel:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        model.resume.set()
+        with pytest.raises(APIError) as conflict:
+            await task
+        assert conflict.value.status_code == 409
+    async with factory() as reader:
+        row = await reader.get(InterviewTurn, target["turn_id"])
+        assert row.evaluation_id == owner and row.answer_text is None
+
+
+async def test_expired_evaluation_can_be_replaced_and_late_result_is_rejected(
+    evaluating, monkeypatch
+):
+    factory, target, model, task = evaluating
+    async with factory.begin() as db:
+        row = await db.get(InterviewTurn, target["turn_id"])
+        row.evaluation_expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    replacement = MockLLMProvider([_response("你对比过哪些性能指标？")])
+    monkeypatch.setattr(sessions, "_evaluation_provider", lambda user: replacement)
+    async with factory() as db:
+        result = await sessions.answer_turn(db, **target, answer_text="新回答")
+        assert result["followup_index"] == 1
+    model.resume.set()
+    with pytest.raises(APIError) as stale:
+        await task
+    assert stale.value.status_code == 409
+    async with factory() as reader:
+        row = await reader.get(InterviewTurn, target["turn_id"])
+        assert row.answer_text == "新回答" and row.evaluation_id is None
+        assert row.followups_json == [{"question": "你对比过哪些性能指标？", "answer": ""}]
+
+
+async def test_evaluation_receives_actual_question_pairs_across_requests(practice, monkeypatch):
+    factory, target = practice
+    questions = ["你对比过哪些指标？", "线上如何确认？"]
+    replies = ["查看慢查询日志\n分析执行计划", "P99 和吞吐量", "对比两个版本的监控"]
+    model = MockLLMProvider([_response(q) for q in questions] + [_response()])
+    monkeypatch.setattr(sessions, "_evaluation_provider", lambda user: model)
+    for step, text in enumerate(replies):
+        async with factory() as db:
+            result = await sessions.answer_turn(
+                db,
+                **target,
+                answer_text=text,
+                expected_followup_index=step,
+                audio_seconds=3 if step != 1 else None,
+            )
+            assert result["event"] == ("followup" if step < 2 else "turn_complete")
+        message = model.requests[step][-1]["content"]
+        data = json.loads(message.split("<untrusted_candidate_answer>")[1].split("</")[0])
+        assert data["answer_text"] == replies[0]
+        assert data["followups"] == [
+            {"question": questions[i], "answer": replies[i + 1]} for i in range(step)
+        ]
+    async with factory() as reader:
+        row = await reader.get(InterviewTurn, target["turn_id"])
+        assert row.answer_text == "\n".join(replies)
+        assert row.score == 84 and row.audio_duration_sec is None
+
+
+async def test_invalid_model_result_uses_local_score_without_resending(practice, monkeypatch):
+    factory, target = practice
+    model = MockLLMProvider(["malformed", _response()])
+    monkeypatch.setattr(sessions, "_evaluation_provider", lambda user: model)
+    async with factory() as db:
+        result = await sessions.answer_turn(
+            db, **target, answer_text="我检查慢查询日志并分析执行计划" * 5
+        )
+        assert result["evaluation"]["used_fallback"]
+    assert len(model.requests) == 1
+    async with factory() as reader:
+        row = await reader.get(InterviewTurn, target["turn_id"])
+        assert row.evaluation_id is None and row.evaluation_expires_at is None
+
+
+async def test_interrupted_write_clears_only_its_reservation(practice, monkeypatch):
+    factory, target = practice
+    model = MockLLMProvider([_response()])
+    monkeypatch.setattr(sessions, "_evaluation_provider", lambda user: model)
+
+    async def interrupted(db, turn, *_):
+        await db.flush()
+        raise RuntimeError("write interrupted")
+
+    monkeypatch.setattr(sessions, "_complete_turn", interrupted)
+    async with factory() as db:
+        with pytest.raises(RuntimeError, match="write interrupted"):
+            await sessions.answer_turn(db, **target, answer_text="这次提交中断了")
+    async with factory() as reader:
+        row = await reader.get(InterviewTurn, target["turn_id"])
+        assert row.evaluation_id is None and row.evaluation_expires_at is None
+        assert row.answer_text is None and row.evaluation_json is None

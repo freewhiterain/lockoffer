@@ -1,71 +1,165 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
-import { AudioLines, Check, Eye, EyeOff, Mic2, Plus, RefreshCw, Settings2, ShieldCheck, Trash2, Volume2, X } from "lucide-react";
-import { apiRequest } from "@/lib/api";
-import { loadAuthSession, saveAuthSession, type AuthSession } from "@/lib/auth";
-import { LEVEL_OPTIONS, normalizeRoleOption, ROLE_OPTIONS, formatShortDate } from "@/lib/format";
-import { fetchTtsAudioBlob } from "@/lib/voice";
-import type { ModelProfile, ModelSettingsResponse, MemoryIssueItem, MemorySourceItem, SpeechSettings } from "@/lib/types";
-import AppSelect from "@/components/ui/AppSelect";
-import Modal from "@/components/ui/Modal";
-import { Button, EmptyState, Spinner, StatusAlert } from "@/components/ui/Primitives";
+import { Suspense, useState, type FormEvent } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { AudioLines, BookOpenCheck, BrainCircuit, CircleUserRound, Database, Mail } from "lucide-react";
+import { Loading, Notice } from "@/components/kit";
+import { save, useAction, useResource } from "@/components/career/workflow";
+import { loadAuthSession, saveAuthSession, type AuthUser } from "@/lib/auth";
+import { ROLE_OPTIONS, LEVEL_OPTIONS } from "@/lib/format";
+import Models from "@/components/settings/Models";
+import Speech from "@/components/settings/Speech";
+import { Issues, Sources } from "@/components/settings/Memory";
+import s from "@/components/settings/settings.module.css";
 
-type Tab = "profile" | "models" | "speech" | "memory" | "issues";
-const tabs: Array<{ id: Tab; label: string; icon: typeof Settings2 }> = [{ id: "profile", label: "个人资料", icon: Settings2 }, { id: "models", label: "模型配置", icon: ShieldCheck }, { id: "speech", label: "语音引擎", icon: AudioLines }, { id: "memory", label: "记忆来源", icon: RefreshCw }, { id: "issues", label: "问题清单", icon: Mic2 }];
-const presets = [{ name: "OpenAI", base_url: "https://api.openai.com/v1", model_fast: "gpt-4o-mini", model_strong: "gpt-4o" }, { name: "DeepSeek", base_url: "https://api.deepseek.com/v1", model_fast: "deepseek-chat", model_strong: "deepseek-reasoner" }, { name: "OpenRouter", base_url: "https://openrouter.ai/api/v1", model_fast: "openai/gpt-4o-mini", model_strong: "openai/gpt-4o" }, { name: "硅基流动", base_url: "https://api.siliconflow.cn/v1", model_fast: "Qwen/Qwen2.5-7B-Instruct", model_strong: "Qwen/Qwen2.5-72B-Instruct" }, { name: "阿里云百炼", base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model_fast: "qwen-turbo", model_strong: "qwen-plus" }, { name: "本地 Ollama", base_url: "http://localhost:11434/v1", model_fast: "qwen2.5:7b", model_strong: "qwen2.5:14b" }];
-const voices = [{ value: "zh-CN-YunxiNeural", label: "云希 · 温和男声" }, { value: "zh-CN-XiaoxiaoNeural", label: "晓晓 · 清晰女声" }, { value: "zh-CN-YunjianNeural", label: "云健 · 沉稳男声" }, { value: "zh-CN-XiaoyiNeural", label: "晓伊 · 亲切女声" }];
+function Profile() {
+  const profile = useResource<AuthUser>("/auth/me");
+  const [saved, setSaved] = useState<AuthUser>();
+  const [success, setSuccess] = useState(false);
+  const task = useAction();
+  const person = saved ?? profile.data;
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const name = String(fields.get("name")).trim();
+    const role = String(fields.get("target_role")).trim();
+    void task.run(async () => {
+      if (!name) throw new Error("请填写你的称呼");
+      const updated = await save<AuthUser>("/auth/me", "PATCH", {
+        name,
+        target_role: role || null,
+        target_level: fields.get("target_level") || null,
+      });
+      const auth = loadAuthSession();
+      if (auth && auth.user.id === updated.id) {
+        saveAuthSession({ ...auth, user: updated });
+        window.dispatchEvent(new Event("lockoffer:profile"));
+      }
+      setSaved(updated);
+      setSuccess(true);
+    });
+  }
+  if (profile.error) return <Notice retry={profile.reload}>{profile.error}</Notice>;
+  if (!person) return <Loading />;
+  const level = person.target_level;
+  return (
+    <div className={s.profile}>
+      <aside>
+        <span className={s.avatar} aria-hidden>
+          {Array.from(person.name ?? "")[0] || "L"}
+        </span>
+        <h2>{person.name}</h2>
+        <p className="muted">
+          <Mail size={14} />
+          {person.email}
+        </p>
+      </aside>
+      <form
+        className="panel stack"
+        onSubmit={submit}
+        onChange={() => {
+          task.clear();
+          setSuccess(false);
+        }}
+        key={JSON.stringify([person.name, person.target_role, person.target_level])}
+      >
+        <h2>个人资料</h2>
+        <fieldset disabled={task.busy} className="stack">
+          <label className="field">
+            称呼
+            <input
+              name="name"
+              type="text"
+              required
+              maxLength={80}
+              defaultValue={person.name}
+              autoComplete="name"
+            />
+          </label>
+          <label className="field">
+            目标岗位
+            <input
+              name="target_role"
+              list="role-options"
+              maxLength={80}
+              defaultValue={person.target_role ?? ""}
+              placeholder="例如 后端工程师"
+            />
+            <datalist id="role-options">
+              {ROLE_OPTIONS.map((role) => (
+                <option value={role.label} key={role.value} />
+              ))}
+            </datalist>
+          </label>
+          <label className="field">
+            求职阶段
+            <select name="target_level" defaultValue={level ?? ""}>
+              <option value="">暂不指定</option>
+              {level && !LEVEL_OPTIONS.some((option) => option.value === level) && (
+                <option value={level}>{level}</option>
+              )}
+              {LEVEL_OPTIONS.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </fieldset>
+        {task.error && <Notice>{task.error}</Notice>}
+        <div className={s.footer}>
+          {success && (
+            <span role="status" className={s.feedback}>
+              资料已保存
+            </span>
+          )}
+          <button className="button" disabled={task.busy}>
+            {task.busy ? "保存中…" : "保存资料"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
 
-function Field({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) { return <label className="block"><span className="mb-1.5 block text-xs font-medium text-slate-600">{label}</span>{children}{hint && <span className="mt-1 block text-[11px] text-slate-400">{hint}</span>}</label>; }
-const inputClass = "h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none transition focus:border-teal-500 focus:ring-2 focus:ring-teal-500/10";
-function Panel({ title, description, children, action }: { title: string; description: string; children: React.ReactNode; action?: React.ReactNode }) { return <section className="rounded-2xl border border-slate-200 bg-white shadow-sm shadow-slate-900/[.02]"><header className="flex items-start justify-between gap-4 border-b border-slate-100 px-5 py-4"><div><h2 className="text-base font-semibold text-slate-900">{title}</h2><p className="mt-1 text-xs leading-5 text-slate-500">{description}</p></div>{action}</header><div className="p-5">{children}</div></section>; }
+const sections = [
+  { id: "profile", label: "个人资料", icon: CircleUserRound, view: Profile },
+  { id: "models", label: "模型配置", icon: BrainCircuit, view: Models },
+  { id: "speech", label: "语音引擎", icon: AudioLines, view: Speech },
+  { id: "memory", label: "记忆来源", icon: Database, view: Sources },
+  { id: "issues", label: "待改进项", icon: BookOpenCheck, view: Issues },
+];
+
+function Preferences() {
+  const id = useSearchParams().get("tab");
+  const active = sections.find((section) => section.id === id) ?? sections[0];
+  const View = active.view;
+  return (
+    <div className={"page " + s.root}>
+      <h1>设置</h1>
+      <nav className={s.nav} aria-label="设置分区">
+        {sections.map(({ id, label, icon: Icon }) => (
+          <Link
+            key={id}
+            href={"/settings?tab=" + id}
+            scroll={false}
+            aria-current={active.id === id ? "page" : undefined}
+          >
+            <Icon size={17} />
+            {label}
+          </Link>
+        ))}
+      </nav>
+      <View />
+    </div>
+  );
+}
 
 export default function SettingsPage() {
-  const router = useRouter(); const searchParams = useSearchParams();
-  const requested = searchParams.get("tab") as Tab | null;
-  const [tab, setTab] = useState<Tab>(tabs.some((item) => item.id === requested) ? requested! : "profile");
-  const [busy, setBusy] = useState(false); const [error, setError] = useState(""); const [success, setSuccess] = useState("");
-  const session = useMemo(() => loadAuthSession(), []);
-  const [name, setName] = useState(session?.user.name ?? ""); const [role, setRole] = useState(normalizeRoleOption(session?.user.target_role)); const [level, setLevel] = useState(session?.user.target_level ?? "campus");
-  const [models, setModels] = useState<ModelSettingsResponse | null>(null); const [modelModal, setModelModal] = useState(false); const [editing, setEditing] = useState<ModelProfile | null>(null); const [showKey, setShowKey] = useState(false); const [modelPingNotice, setModelPingNotice] = useState("");
-  const [modelForm, setModelForm] = useState({ name: "", base_url: "", api_key: "", model_fast: "", model_strong: "", reasoning_effort: "", set_active: true });
-  const [speech, setSpeech] = useState<SpeechSettings | null>(null); const [speechKey, setSpeechKey] = useState(""); const [dashKey, setDashKey] = useState(""); const [playing, setPlaying] = useState(false);
-  const [sources, setSources] = useState<MemorySourceItem[]>([]); const [issues, setIssues] = useState<MemoryIssueItem[]>([]);
-
-  const loadModels = useCallback(async () => { try { setModels(await apiRequest<ModelSettingsResponse>("/settings/models")); } catch (err) { setError(err instanceof Error ? err.message : "模型配置载入失败"); } }, []);
-  const loadSpeech = useCallback(async () => { try { setSpeech(await apiRequest<SpeechSettings>("/settings/speech")); } catch (err) { setError(err instanceof Error ? err.message : "语音配置载入失败"); } }, []);
-  const loadSources = useCallback(async () => { try { setSources(await apiRequest<MemorySourceItem[]>("/memory/sources")); } catch (err) { setError(err instanceof Error ? err.message : "记忆来源载入失败"); } }, []);
-  const loadIssues = useCallback(async () => { try { setIssues(await apiRequest<MemoryIssueItem[]>("/memory/issues")); } catch (err) { setError(err instanceof Error ? err.message : "问题清单载入失败"); } }, []);
-  useEffect(() => { const next = tabs.some((item) => item.id === requested) ? requested! : "profile"; setTab(next); }, [requested]);
-  useEffect(() => { if (tab === "models") void loadModels(); if (tab === "speech") void loadSpeech(); if (tab === "memory") void loadSources(); if (tab === "issues") void loadIssues(); }, [tab, loadModels, loadSpeech, loadSources, loadIssues]);
-  function selectTab(next: Tab) { setTab(next); router.replace(`/settings?tab=${next}`, { scroll: false }); setError(""); setSuccess(""); }
-  function announce(message: string) { setError(""); setSuccess(message); }
-
-  async function saveProfile(event: FormEvent) { event.preventDefault(); setBusy(true); setError(""); setSuccess(""); try { const updated = await apiRequest<AuthSession["user"]>("/auth/me", { method: "PATCH", body: JSON.stringify({ name, target_role: role, target_level: level }) }); const current = loadAuthSession(); if (current) saveAuthSession({ ...current, user: { ...current.user, ...updated, name, target_role: role, target_level: level } }); announce("个人资料已保存"); } catch (err) { setError(err instanceof Error ? err.message : "保存失败"); } finally { setBusy(false); } }
-  function startModel(profile?: ModelProfile) { setEditing(profile ?? null); setShowKey(false); setModelForm(profile ? { name: profile.name, base_url: profile.base_url ?? "", api_key: "", model_fast: profile.model_fast, model_strong: profile.model_strong ?? "", reasoning_effort: profile.reasoning_effort ?? "", set_active: false } : { name: "", base_url: "", api_key: "", model_fast: "", model_strong: "", reasoning_effort: "", set_active: true }); setModelModal(true); }
-  function applyPreset(preset: typeof presets[number]) { setModelForm((form) => ({ ...form, ...preset, name: form.name || preset.name })); }
-  async function pingModel() { setBusy(true); setModelPingNotice(""); try { const result = await apiRequest<{ message?: string }>("/settings/ai-ping", { method: "POST", body: JSON.stringify({ base_url: modelForm.base_url, api_key: modelForm.api_key || undefined, model: modelForm.model_fast }) }); setModelPingNotice(result?.message ?? "连接测试成功"); } catch (err) { setModelPingNotice(err instanceof Error ? err.message : "连通性测试失败"); } finally { setBusy(false); } }
-  async function saveModel(event: FormEvent) { event.preventDefault(); setBusy(true); setError(""); const body = { name: modelForm.name, base_url: modelForm.base_url, api_key: modelForm.api_key || undefined, model_fast: modelForm.model_fast, model_strong: modelForm.model_strong || undefined, reasoning_effort: modelForm.reasoning_effort || undefined }; try { if (editing) { await apiRequest(`/settings/models/${editing.id}`, { method: "PATCH", body: JSON.stringify(body) }); if (modelForm.set_active) await apiRequest("/settings/models/active", { method: "POST", body: JSON.stringify({ profile_id: editing.id }) }); } else await apiRequest("/settings/models", { method: "POST", body: JSON.stringify({ ...body, set_active: modelForm.set_active }) }); setModelModal(false); await loadModels(); announce("模型配置已保存"); } catch (err) { setError(err instanceof Error ? err.message : "保存模型失败"); } finally { setBusy(false); } }
-  async function setActive(id: string) { try { await apiRequest("/settings/models/active", { method: "POST", body: JSON.stringify({ profile_id: id }) }); await loadModels(); announce("当前模型已更新"); } catch (err) { setError(err instanceof Error ? err.message : "切换模型失败"); } }
-  async function deleteModel(profile: ModelProfile) { if (!window.confirm(`确定删除模型「${profile.name}」吗？`)) return; try { await apiRequest(`/settings/models/${profile.id}`, { method: "DELETE" }); await loadModels(); announce("模型已删除"); } catch (err) { setError(err instanceof Error ? err.message : "删除失败"); } }
-  async function saveSpeech() { if (!speech) return; setBusy(true); setError(""); const body = { asr_provider: speech.asr_provider, asr_base_url: speech.asr_base_url, asr_api_key: speechKey || undefined, asr_model: speech.asr_model, dashscope_api_key: dashKey || undefined, dashscope_model: speech.dashscope_model, local_asr_url: speech.local_asr_url, local_asr_model: speech.local_asr_model, tts_provider: speech.tts_provider, tts_voice: speech.tts_voice, tts_rate: speech.tts_rate, auto_vad: speech.auto_vad, vad_silence_ms: speech.vad_silence_ms }; try { await apiRequest("/settings/speech", { method: "PUT", body: JSON.stringify(body) }); setSpeechKey(""); setDashKey(""); await loadSpeech(); announce("语音配置已保存"); } catch (err) { setError(err instanceof Error ? err.message : "保存语音配置失败"); } finally { setBusy(false); } }
-  async function previewVoice() { if (!speech) return; setPlaying(true); if (speech.tts_provider === "browser") { fallbackSpeak(); return; } try { const blob = await fetchTtsAudioBlob("你好，我是你的面试练习搭档。我们可以从最近一次项目经历开始。", { voice: speech.tts_voice, rate: speech.tts_rate }); const url = URL.createObjectURL(blob); const audio = new Audio(url); audio.onended = () => { URL.revokeObjectURL(url); setPlaying(false); }; audio.onerror = () => { URL.revokeObjectURL(url); fallbackSpeak(); }; await audio.play(); } catch { fallbackSpeak(); } }
-  function fallbackSpeak() { if (typeof window !== "undefined" && "speechSynthesis" in window) { window.speechSynthesis.cancel(); const utterance = new SpeechSynthesisUtterance("你好，我是你的面试练习搭档。我们可以从最近一次项目经历开始。"); utterance.lang = "zh-CN"; utterance.onend = () => setPlaying(false); window.speechSynthesis.speak(utterance); } else setPlaying(false); }
-  async function removeSource(source: MemorySourceItem) { if (!window.confirm("删除这个记忆来源，并重算相关记忆？")) return; try { await apiRequest(`/memory/sources/${source.id}`, { method: "DELETE" }); await loadSources(); announce("记忆来源已删除"); } catch (err) { setError(err instanceof Error ? err.message : "删除失败"); } }
-  async function recompute() { setBusy(true); try { await apiRequest("/memory/recompute", { method: "POST" }); await loadSources(); announce("记忆已重新计算"); } catch (err) { setError(err instanceof Error ? err.message : "重新计算失败"); } finally { setBusy(false); } }
-  async function toggleIssue(issue: MemoryIssueItem) { const active = issue.status === "open" || issue.status === "recurred"; try { if (active) await apiRequest(`/memory/issues/${issue.id}`, { method: "PATCH", body: JSON.stringify({ status: "dismissed" }) }); else await apiRequest("/memory/recompute", { method: "POST" }); await loadIssues(); if (!active) announce("记忆已重新计算；符合证据门槛的问题会重新进入追踪。"); } catch (err) { setError(err instanceof Error ? err.message : "问题状态更新失败"); } }
-
-  const modelList = models ? [models.default_profile, ...models.profiles] : [];
-  const activeName = modelList.find((profile) => profile.id === models?.active_profile_id)?.name ?? "系统默认模型";
-  return <div className="mx-auto max-w-5xl space-y-5 pb-8"><header><h1 className="text-2xl font-semibold tracking-tight text-slate-900">设置</h1><p className="mt-1 text-sm text-slate-500">管理个人信息、AI 能力与长期记忆。</p></header>
-    <div className="grid items-start gap-5 lg:grid-cols-[210px_minmax(0,1fr)]"><nav className="rounded-2xl border border-slate-200 bg-white p-2 shadow-sm shadow-slate-900/[.02]">{tabs.map(({ id, label, icon: Icon }) => <button key={id} onClick={() => selectTab(id)} className={`mb-1 flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm last:mb-0 ${tab === id ? "bg-[#eaf3ef] font-medium text-[#0F3D3E]" : "text-slate-600 hover:bg-slate-50"}`}><Icon size={16} />{label}</button>)}</nav><div className="min-w-0 space-y-4">{error && <StatusAlert>{error}</StatusAlert>}{success && <StatusAlert tone="success">{success}</StatusAlert>}
-      {tab === "profile" && <Panel title="个人资料" description="让 LockOffer 的练习建议贴合你的求职方向。"><form onSubmit={(event) => void saveProfile(event)} className="space-y-4"><Field label="邮箱"><input value={session?.user.email ?? ""} disabled className={`${inputClass} bg-slate-50 text-slate-400`} /></Field><Field label="昵称"><input value={name} onChange={(e) => setName(e.target.value)} className={inputClass} /></Field><div className="grid gap-4 sm:grid-cols-2"><Field label="主攻岗位方向"><AppSelect value={role} options={ROLE_OPTIONS.map((item) => ({ value: item.value, label: item.label }))} onChange={setRole} ariaLabel="主攻岗位方向" /></Field><Field label="目标职级"><AppSelect value={level} options={LEVEL_OPTIONS.map((item) => ({ value: item.value, label: item.label }))} onChange={setLevel} ariaLabel="目标职级" /></Field></div><div className="flex justify-end pt-2"><Button variant="brand" type="submit" disabled={busy}>{busy ? "保存中…" : "保存资料"}</Button></div></form></Panel>}
-      {tab === "models" && <div className="space-y-4">{!models ? <Panel title="模型配置" description="正在读取当前模型设置…"><Spinner label="载入模型" /></Panel> : <><section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#0F3D3E] p-5 text-white"><div><p className="text-xs text-white/65">当前使用模型</p><p className="mt-1 text-lg font-semibold">{activeName}</p><p className="mt-1 text-xs text-white/65">{modelList.find((profile) => profile.id === models.active_profile_id)?.model_fast ?? "系统模型"}</p></div><Button variant="secondary" onClick={() => startModel()}><Plus size={15} />添加自定义模型</Button></section>{modelList.map((profile, index) => <article key={profile.id} className="flex flex-wrap items-center gap-4 rounded-2xl border border-slate-200 bg-white p-4"><span className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-50 text-teal-800"><ShieldCheck size={18} /></span><div className="min-w-[160px] flex-1"><div className="flex items-center gap-2"><h3 className="text-sm font-semibold text-slate-900">{index === 0 ? "系统默认模型" : profile.name}</h3>{models.active_profile_id === profile.id && <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] text-emerald-700">当前使用中</span>}</div><p className="mt-1 text-xs text-slate-500">{profile.base_url_host ?? profile.base_url ?? "兼容接口"} · {profile.model_fast}</p></div>{models.active_profile_id !== profile.id && <Button variant="secondary" size="sm" onClick={() => void setActive(profile.id)}>设为当前</Button>}{index > 0 && <><Button variant="secondary" size="sm" onClick={() => { setEditing(profile); setModelForm({ name: profile.name, base_url: profile.base_url ?? "", api_key: "", model_fast: profile.model_fast, model_strong: profile.model_strong ?? "", reasoning_effort: profile.reasoning_effort ?? "", set_active: false }); setModelModal(true); }}>编辑</Button><Button variant="ghost" size="sm" onClick={() => void deleteModel(profile)} aria-label={`删除${profile.name}`}><Trash2 size={14} /></Button></>}</article>)}</>}</div>}
-      {tab === "speech" && <Panel title="语音引擎" description="选择识别与播报方式，让语音练习适配你的设备与服务。" action={speech && <Button variant="brand" onClick={() => void saveSpeech()} disabled={busy}>{busy ? "保存中…" : "保存语音配置"}</Button>}>{!speech ? <Spinner label="载入语音设置" /> : <div className="grid gap-5 xl:grid-cols-[1.1fr_.9fr]"><section><h3 className="mb-3 text-sm font-semibold text-slate-800">语音识别</h3><div className="grid gap-2">{[{ value: "browser", title: "浏览器原生语音", detail: "使用浏览器内置识别" }, { value: "openai_compatible", title: "OpenAI 兼容 ASR", detail: "硅基流动、OpenAI 或 Groq" }, { value: "dashscope", title: "阿里云 DashScope", detail: "Paraformer 语音识别" }, { value: "local_sensevoice", title: "本地开源识别", detail: "SenseVoice / FunASR" }].map((item) => <button key={item.value} onClick={() => setSpeech({ ...speech, asr_provider: item.value as SpeechSettings["asr_provider"] })} className={`flex items-start gap-3 rounded-xl border p-3 text-left ${speech.asr_provider === item.value ? "border-teal-300 bg-teal-50/60" : "border-slate-200 hover:bg-slate-50"}`}><span className={`mt-0.5 flex h-4 w-4 items-center justify-center rounded-full border ${speech.asr_provider === item.value ? "border-teal-700 bg-teal-700 text-white" : "border-slate-300"}`}>{speech.asr_provider === item.value && <Check size={10} />}</span><span><span className="block text-sm font-medium text-slate-800">{item.title}</span><span className="mt-0.5 block text-xs text-slate-500">{item.detail}</span></span></button>)}</div>{speech.asr_provider === "openai_compatible" && <div className="mt-3 flex flex-wrap gap-2"><span className="w-full text-[11px] text-slate-500">快速配置服务</span>{[{ label: "硅基流动", url: "https://api.siliconflow.cn/v1", model: "FunAudioLLM/SenseVoiceSmall" }, { label: "OpenAI", url: "https://api.openai.com/v1", model: "gpt-4o-mini-transcribe" }, { label: "Groq", url: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo" }].map((preset) => <button key={preset.label} type="button" onClick={() => setSpeech({ ...speech, asr_base_url: preset.url, asr_model: preset.model })} className="rounded-full border border-slate-200 px-2.5 py-1 text-[11px] text-slate-600 hover:border-teal-300 hover:bg-teal-50">{preset.label}</button>)}</div>}{speech.asr_provider === "openai_compatible" && <div className="mt-3 space-y-3 rounded-xl bg-slate-50 p-3"><Field label="服务地址"><input value={speech.asr_base_url} onChange={(e) => setSpeech({ ...speech, asr_base_url: e.target.value })} className={inputClass} /></Field><Field label="识别模型"><input value={speech.asr_model} onChange={(e) => setSpeech({ ...speech, asr_model: e.target.value })} className={inputClass} /></Field><Field label="服务密钥" hint={speech.asr_api_key_configured ? `已配置：${speech.asr_api_key_masked ?? "••••••"}` : "尚未配置密钥"}><input type="password" value={speechKey} onChange={(e) => setSpeechKey(e.target.value)} placeholder="输入新密钥以更新" className={inputClass} /></Field></div>}{speech.asr_provider === "dashscope" && <div className="mt-3 space-y-3 rounded-xl bg-slate-50 p-3"><Field label="模型"><input value={speech.dashscope_model} onChange={(e) => setSpeech({ ...speech, dashscope_model: e.target.value })} className={inputClass} /></Field><Field label="DashScope 密钥" hint={speech.dashscope_api_key_configured ? `已配置：${speech.dashscope_api_key_masked ?? "••••••"}` : "尚未配置密钥"}><input type="password" value={dashKey} onChange={(e) => setDashKey(e.target.value)} placeholder="输入新密钥" className={inputClass} /></Field></div>}{speech.asr_provider === "local_sensevoice" && <div className="mt-3 space-y-3 rounded-xl bg-slate-50 p-3"><Field label="本地识别地址"><input value={speech.local_asr_url} onChange={(e) => setSpeech({ ...speech, local_asr_url: e.target.value })} className={inputClass} /></Field><Field label="识别模型"><input value={speech.local_asr_model} onChange={(e) => setSpeech({ ...speech, local_asr_model: e.target.value })} className={inputClass} /></Field></div>}</section><section className="space-y-4"><h3 className="text-sm font-semibold text-slate-800">语音播报与停顿</h3><div className="flex rounded-xl bg-slate-100 p-1"><button onClick={() => setSpeech({ ...speech, tts_provider: "edge_tts" })} className={`flex-1 rounded-lg px-2 py-2 text-xs ${speech.tts_provider === "edge_tts" ? "bg-white font-medium text-teal-800 shadow-sm" : "text-slate-500"}`}>Edge-TTS 拟真神经语音</button><button onClick={() => setSpeech({ ...speech, tts_provider: "browser" })} className={`flex-1 rounded-lg px-2 py-2 text-xs ${speech.tts_provider === "browser" ? "bg-white font-medium text-teal-800 shadow-sm" : "text-slate-500"}`}>浏览器默认朗读</button></div><Field label="面试官音色"><AppSelect value={speech.tts_voice} options={voices} onChange={(value) => setSpeech({ ...speech, tts_voice: value })} ariaLabel="面试官音色" /></Field><Field label="播报语速"><AppSelect value={speech.tts_rate} options={["-10%", "+0%", "+10%", "+15%"].map((value) => ({ value, label: value }))} onChange={(value) => setSpeech({ ...speech, tts_rate: value })} ariaLabel="播报语速" /></Field><Button variant="secondary" onClick={() => void previewVoice()} disabled={playing}><Volume2 size={15} />{playing ? "正在试听…" : "试听当前音色"}</Button><div className="border-t border-slate-100 pt-3"><label className="flex items-center gap-2 text-sm text-slate-700"><input type="checkbox" checked={speech.auto_vad} onChange={(e) => setSpeech({ ...speech, auto_vad: e.target.checked })} className="accent-teal-700" />自动停顿检测（无需部署模型）</label>{speech.auto_vad && <div className="mt-3"><Field label="停顿时长"><AppSelect value={String(speech.vad_silence_ms)} options={[1500, 2000, 3000].map((value) => ({ value: String(value), label: `${value} 毫秒` }))} onChange={(value) => setSpeech({ ...speech, vad_silence_ms: Number(value) })} ariaLabel="停顿时长" /></Field></div>}</div></section></div>}</Panel>}
-      {tab === "memory" && <Panel title="记忆来源" description="这些经历为你的能力图谱提供证据。删除来源后，相关记忆会重新计算。" action={<Button variant="secondary" onClick={() => void recompute()} disabled={busy}><RefreshCw size={14} />全量重算记忆</Button>}>{sources.length ? <div className="space-y-2">{sources.map((source) => <article key={source.id} className="flex items-start gap-3 rounded-xl border border-slate-200 p-3.5"><span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-teal-50 text-teal-700"><AudioLines size={15} /></span><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><h3 className="text-sm font-medium text-slate-800">{source.source_type === "mock_interview" ? "模拟面试" : source.source_type}</h3><span className="text-[10px] text-slate-400">{formatShortDate(source.occurred_at)} · 可信度 {Math.round(source.reliability * 100)}%</span>{source.is_superseded && <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] text-slate-500">已被更新</span>}</div><p className="mt-1 line-clamp-2 text-xs leading-5 text-slate-500">{source.content_preview}</p></div><Button variant="ghost" size="sm" onClick={() => void removeSource(source)} aria-label="删除记忆来源"><Trash2 size={14} /></Button></article>)}</div> : <EmptyState title="还没有记忆来源" description="完成模拟面试或资料复盘后，相关证据会记录在这里。" />}</Panel>}
-      {tab === "issues" && <Panel title="问题清单" description="跟踪需要补强的能力，也可以暂时收起不急于处理的提示。">{issues.length ? <div className="space-y-2">{issues.map((issue) => <article key={issue.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 p-3.5"><span className={`h-2.5 w-2.5 rounded-full ${issue.severity === "high" ? "bg-rose-500" : "bg-amber-400"}`} /><div className="min-w-0 flex-1"><h3 className="text-sm font-medium text-slate-800">{issue.title}</h3><p className="mt-1 text-xs text-slate-400">{issue.topic_key} · {issue.issue_type === "knowledge_gap" ? "知识缺口" : issue.issue_type}</p></div><span className={`rounded-full px-2 py-1 text-[10px] ${["open", "recurred"].includes(issue.status) ? "bg-amber-50 text-amber-800" : "bg-slate-100 text-slate-500"}`}>{["open", "recurred"].includes(issue.status) ? "追踪中" : "暂不提醒"}</span><Button variant="secondary" size="sm" onClick={() => void toggleIssue(issue)}>{["open", "recurred"].includes(issue.status) ? "暂不提醒" : "恢复追踪"}</Button></article>)}</div> : <EmptyState title="问题清单很干净" description="暂时没有需要处理的能力提示。" />}</Panel>}
-    </div></div>
-    <Modal open={modelModal} title={editing ? "编辑自定义模型" : "添加自定义模型"} subtitle="配置兼容 OpenAI API 的服务" onClose={() => setModelModal(false)} maxWidthClass="max-w-2xl" footer={<><Button variant="secondary" onClick={() => setModelModal(false)}>取消</Button><Button variant="brand" onClick={() => document.getElementById("model-form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }))} disabled={busy}>保存模型</Button></>}><form id="model-form" onSubmit={(event) => void saveModel(event)} className="space-y-4"><div className="flex flex-wrap gap-2">{presets.map((preset) => <button key={preset.name} type="button" onClick={() => applyPreset(preset)} className="rounded-full border border-slate-200 px-3 py-1.5 text-xs text-slate-600 hover:border-teal-300 hover:bg-teal-50 hover:text-teal-800">{preset.name}</button>)}</div><Field label="配置名称"><input required value={modelForm.name} onChange={(e) => setModelForm({ ...modelForm, name: e.target.value })} className={inputClass} /></Field><Field label="Base URL"><input required value={modelForm.base_url} onChange={(e) => setModelForm({ ...modelForm, base_url: e.target.value })} placeholder="https://api.example.com/v1" className={inputClass} /></Field><Field label="API Key" hint={editing?.api_key_configured ? `已配置：${editing.api_key_masked ?? "••••••"}；留空保留现有密钥` : undefined}><div className="relative"><input type={showKey ? "text" : "password"} value={modelForm.api_key} onChange={(e) => setModelForm({ ...modelForm, api_key: e.target.value })} className={`${inputClass} pr-10`} /><button type="button" onClick={() => setShowKey((value) => !value)} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400">{showKey ? <EyeOff size={15} /> : <Eye size={15} />}</button></div></Field><div className="grid gap-3 sm:grid-cols-2"><Field label="极速模型"><input required value={modelForm.model_fast} onChange={(e) => setModelForm({ ...modelForm, model_fast: e.target.value })} className={inputClass} /></Field><Field label="深度模型"><input value={modelForm.model_strong} onChange={(e) => setModelForm({ ...modelForm, model_strong: e.target.value })} className={inputClass} /></Field></div><div className="flex flex-wrap items-center justify-between gap-3"><label className="flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" checked={modelForm.set_active} onChange={(e) => setModelForm({ ...modelForm, set_active: e.target.checked })} className="accent-teal-700" />保存后立即设为当前使用模型</label><Button variant="secondary" size="sm" type="button" onClick={() => void pingModel()} disabled={busy}>先测连通性</Button></div>{modelPingNotice && <p className="rounded-lg bg-teal-50 px-3 py-2 text-xs text-teal-800">{modelPingNotice}</p>}</form></Modal>
-  </div>;
+  return (
+    <Suspense fallback={<Loading />}>
+      <Preferences />
+    </Suspense>
+  );
 }

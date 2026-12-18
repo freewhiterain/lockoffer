@@ -603,7 +603,7 @@ async def _seed_turns(session: AsyncSession, user_id: UUID) -> None:
         {
             "key": "turn-byte-index",
             "session_key": "session-byte-mock",
-            "turn_index": 0,
+            "turn_index": 1,
             "quota_type": "foundation",
             "topic_key": "mysql.index",
             "difficulty_level": 2,
@@ -618,7 +618,7 @@ async def _seed_turns(session: AsyncSession, user_id: UUID) -> None:
         {
             "key": "turn-byte-redis-retry",
             "session_key": "session-byte-mock",
-            "turn_index": 1,
+            "turn_index": 2,
             "quota_type": "jd",
             "topic_key": "redis.persistence",
             "difficulty_level": 2,
@@ -635,7 +635,7 @@ async def _seed_turns(session: AsyncSession, user_id: UUID) -> None:
         {
             "key": "turn-meituan-design",
             "session_key": "session-meituan-mock",
-            "turn_index": 0,
+            "turn_index": 1,
             "quota_type": "system_design",
             "topic_key": "arch.system_design",
             "difficulty_level": 3,

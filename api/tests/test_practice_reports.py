@@ -5,6 +5,32 @@ from app.services.interview_engine.practice_report import build_practice_report
 from app.services.interview_engine.reporting import ABILITY_DIMENSIONS, compare_sessions
 
 
+async def test_legacy_report_numbers_stay_aligned_without_rewriting_turns(db_session):
+    session = InterviewSession(
+        session_kind="mock",
+        total_score=78,
+        blueprint_json={"demo_transcript": True},
+        report_json={"summary": "示例", "is_demo": True},
+    )
+    turns = [
+        InterviewTurn(
+            turn_index=index,
+            topic_key=key,
+            question_text="谈谈项目经历",
+            answer_text="结合执行计划和线上日志确认。",
+            score=score,
+        )
+        for index, key, score in [(0, "mysql.index", 88), (1, "redis.persistence", 52)]
+    ]
+    report = await build_practice_report(db_session, session, turns)
+    assert report.is_demo
+    assert [turn.turn_index for turn in report.turns] == [1, 2]
+    assert [topic.turn_index for topic in report.topic_radar] == [1, 2]
+    assert [topic.turn_index for topic in report.weak_topics] == [2]
+    assert report.general_abilities.evidence_turns["专业深度"] == [1, 2]
+    assert [turn.turn_index for turn in turns] == [0, 1]
+
+
 async def test_only_prior_comparable_rounds_contribute_to_history(db_session):
     owner, other = [
         User(name=key, password_hash="unused", email=f"{key}@example.org")

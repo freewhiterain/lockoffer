@@ -120,6 +120,17 @@ async def test_demo_seed_is_complete_and_idempotent(tmp_path: Path) -> None:
                 == 1
             )
 
+            for practice_id in await session.scalars(
+                select(InterviewSession.id).where(InterviewSession.user_id == user.id)
+            ):
+                indices = await session.scalars(
+                    select(InterviewTurn.turn_index)
+                    .where(InterviewTurn.session_id == practice_id)
+                    .order_by(InterviewTurn.turn_index)
+                )
+                numbers = list(indices)
+                assert numbers and numbers == list(range(1, len(numbers) + 1))
+
             schedule = await session.scalar(
                 select(InterviewSchedule).where(InterviewSchedule.user_id == user.id)
             )

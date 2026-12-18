@@ -44,7 +44,7 @@ class PracticeReport(AudioReviewReport):
     answered_count: int
 
 
-def _turn_report(turn: InterviewTurn) -> AudioReviewTurnReport:
+def _turn_report(number: int, turn: InterviewTurn) -> AudioReviewTurnReport:
     evaluation = turn.evaluation_json or {}
     topic = TAXONOMY.get(turn.topic_key)
     answer = turn.answer_text or ""
@@ -52,7 +52,7 @@ def _turn_report(turn: InterviewTurn) -> AudioReviewTurnReport:
     if not isinstance(quote, str) or quote not in answer or not verify_quote(quote, answer):
         quote = None
     return AudioReviewTurnReport(
-        turn_index=turn.turn_index,
+        turn_index=number,
         topic_key=turn.topic_key,
         topic_label=topic.topic_label if topic else turn.topic_key,
         question_text=turn.question_text,
@@ -73,10 +73,12 @@ def _turn_report(turn: InterviewTurn) -> AudioReviewTurnReport:
     )
 
 
-def _abilities(turns: list[InterviewTurn], history: list[int | None]) -> GeneralAbilities:
+def _abilities(
+    numbered_turns: list[tuple[int, InterviewTurn]], history: list[int | None]
+) -> GeneralAbilities:
     evidence: dict[str, list[int]] = {label: [] for label in ABILITY_DIMENSIONS}
     scores = {}
-    for turn in turns:
+    for number, turn in numbered_turns:
         topic = TAXONOMY.get(turn.topic_key)
         if topic is None or turn.score is None or not turn.answer_text:
             continue
@@ -86,8 +88,8 @@ def _abilities(turns: list[InterviewTurn], history: list[int | None]) -> General
         if label is None and topic.role_category != "behavior":
             label = "专业深度"
         if label:
-            evidence[label].append(turn.turn_index)
-            scores[turn.turn_index] = turn.score
+            evidence[label].append(number)
+            scores[number] = turn.score
     return GeneralAbilities(
         dimensions=list(ABILITY_DIMENSIONS),
         current=[
@@ -124,7 +126,10 @@ async def build_practice_report(
         score = int(old.get("overall_score", old.get("total_score", 0)))
     is_demo = bool((session.blueprint_json or {}).get("demo_transcript"))
     history = await compare_sessions(db, session, is_demo=is_demo)
-    answers = [_turn_report(turn) for turn in turns]
+    # Early demo sessions started at zero. All report links use one-based numbers.
+    offset = 1 if any(turn.turn_index == 0 for turn in turns) else 0
+    numbered_turns = [(turn.turn_index + offset, turn) for turn in turns]
+    answers = [_turn_report(number, turn) for number, turn in numbered_turns]
     radar = [
         TopicRadarItem(
             turn_index=t.turn_index,
@@ -146,7 +151,7 @@ async def build_practice_report(
         previous_score=history.previous_score,
         comparable_sessions=history.prior_count,
         mastery_trend=history.trend,
-        general_abilities=_abilities(turns, history.historical_avg),
+        general_abilities=_abilities(numbered_turns, history.historical_avg),
         speech_stats=_speech_stats(turns, is_demo=is_demo),
         topic_radar=radar,
         weak_topics=sorted((t for t in radar if t.score < 75), key=lambda t: t.score),

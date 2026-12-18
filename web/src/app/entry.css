@@ -121,6 +121,11 @@
   grid-template-columns: repeat(5, 1fr);
   gap: clamp(14px, 2.5vw, 52px);
 }
+.demo-note {
+  margin: 14px 0;
+  color: var(--pine);
+  font-size: 14px;
+}
 .stops button {
   display: grid;
   grid-template-columns: 24px 1fr;
@@ -351,6 +356,13 @@
   }
 }
 @media (max-width: 400px) {
+  .welcome-top .brand {
+    font-size: 19px;
+    gap: 5px;
+  }
+  .intro > p:not(.edition) {
+    text-wrap: pretty;
+  }
   .welcome-top .button svg {
     display: none;
   }
@@ -366,5 +378,19 @@
   .intro .button {
     font-size: 13px;
     padding-inline: 12px;
+  }
+}
+@media (max-width: 355px) {
+  .welcome-top {
+    padding: 0;
+  }
+  .welcome-top .button {
+    padding: 8px;
+  }
+  .intro .button {
+    padding-inline: 9px;
+  }
+  .intro > .row {
+    gap: 7px;
   }
 }

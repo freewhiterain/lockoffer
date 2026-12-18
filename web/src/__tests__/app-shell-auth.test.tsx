@@ -73,6 +73,22 @@ beforeEach(() => {
 });
 
 describe("LandingPage", () => {
+  it("keeps local examples available when demo access is disabled", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(response("演示体验暂未开放", 404)),
+    );
+    render(<LandingPage />);
+    fireEvent.click(screen.getByRole("button", { name: /Demo/ }));
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "演示账号暂未开放",
+    );
+    expect(screen.getByRole("link", { name: "创建工作台" })).toHaveAttribute(
+      "href",
+      "/register",
+    );
+    expect(loadAuthSession()).toBeNull();
+  });
   it("renders the hero and capability cards, then logs into the demo", async () => {
     const user = userEvent.setup();
     render(<LandingPage />);

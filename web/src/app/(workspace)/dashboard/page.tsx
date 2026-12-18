@@ -72,7 +72,9 @@ function NextStep({ overview }: { overview: DashboardOverview }) {
               ? event.application_id
                 ? "进入面试冲刺"
                 : "查看日程"
-              : "开始模拟面试"}
+              : href.includes("focus=")
+                ? "开始专项练习"
+                : "开始模拟面试"}
             <ArrowRight size={16} />
           </Link>
           {event?.application_id && <Link href="/schedule">查看日程</Link>}
@@ -151,27 +153,30 @@ export default function Dashboard() {
   if (!overview) return <Loading />;
   return (
     <div className="page">
-      <header className="heading">
+      <header className={"heading " + css.greeting}>
         <div>
           <h1>你好，{user?.name || "求职者"}</h1>
           <p>
             {now.toLocaleDateString("zh-CN", {
               month: "long",
               day: "numeric",
-              weekday: "long",
-            })}
+            })}{" "}
+            {now.toLocaleDateString("zh-CN", { weekday: "long" })}
             {user?.target_role ? "　·　" + user.target_role : ""}
           </p>
         </div>
         <div className="row">
-          <Link href="/schedule" className="button secondary">
-            <CalendarDays size={17} />
-            我的日程
-          </Link>
-          <Link className="button" href="/interviews">
-            <MessagesSquare size={17} />
-            模拟面试
-          </Link>
+          {!overview.urgent_interview ? (
+            <Link href="/schedule" className="button secondary">
+              <CalendarDays size={17} />
+              我的日程
+            </Link>
+          ) : (
+            <Link className="button" href="/interviews">
+              <MessagesSquare size={17} />
+              模拟面试
+            </Link>
+          )}
         </div>
       </header>
       <div className={css.columns}>

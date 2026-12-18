@@ -1,3 +1,7 @@
+.greeting > div:first-child {
+  overflow-wrap: anywhere;
+  flex: 1;
+}
 .columns {
   display: grid;
   grid-template-columns: minmax(0, 1.9fr) minmax(295px, 1fr);
@@ -422,27 +426,28 @@
   }
 }
 @media (max-width: 580px) {
+  .greeting > :global(.row) {
+    display: none;
+  }
+  .greeting p {
+    font-size: 13px;
+  }
   .feature {
     align-items: start;
     min-height: 285px;
   }
   .feature > div {
     max-width: 100%;
-    padding: 24px 20px 102px;
+    padding: 22px 20px 120px;
   }
   .feature > svg {
     width: 100%;
-    height: 70%;
+    height: 158px;
     top: auto;
+    mask-image: linear-gradient(transparent, black 46%);
   }
   .feature:before {
-    background: linear-gradient(
-      160deg,
-      #e5f2ec 0%,
-      #e5f2ec 43%,
-      #e5f2ecbc 55%,
-      transparent 74%
-    );
+    background: linear-gradient(115deg, #e5f2ec 0%, transparent 62%);
   }
   .feature h2 {
     font-size: 23px;

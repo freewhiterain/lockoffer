@@ -184,12 +184,16 @@ async def test_initial_migration_round_trip_creates_schema_and_vector_index() ->
                     "SELECT table_name, column_name, udt_name, is_nullable "
                     "FROM information_schema.columns WHERE table_schema = 'public' "
                     "AND (table_name, column_name) IN "
-                    "(('chat_messages', 'reply_kind'), ('question_candidates', 'last_drawn_at'))"
+                    "(('chat_messages', 'reply_kind'), ('question_candidates', 'last_drawn_at'),"
+                    " ('interview_turns', 'evaluation_id'),"
+                    " ('interview_turns', 'evaluation_expires_at'))"
                 )
             )
             assert set(direct_replies) == {
                 ("chat_messages", "reply_kind", "varchar", "YES"),
                 ("question_candidates", "last_drawn_at", "timestamptz", "YES"),
+                ("interview_turns", "evaluation_id", "uuid", "YES"),
+                ("interview_turns", "evaluation_expires_at", "timestamptz", "YES"),
             }
     finally:
         await engine.dispose()

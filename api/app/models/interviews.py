@@ -65,6 +65,8 @@ class InterviewTurn(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     answer_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     audio_duration_sec: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    evaluation_id: Mapped[UUID | None] = mapped_column(nullable=True)
+    evaluation_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     score: Mapped[int | None] = mapped_column(Integer, nullable=True)
     evaluation_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     retry_question_text: Mapped[str | None] = mapped_column(Text, nullable=True)

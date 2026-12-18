@@ -109,6 +109,8 @@ def test_interview_turns_cascade_and_preserve_retry_fields() -> None:
         "followups_json",
         "answer_text",
         "audio_duration_sec",
+        "evaluation_id",
+        "evaluation_expires_at",
         "score",
         "evaluation_json",
         "retry_question_text",
@@ -128,9 +130,13 @@ def test_interview_turns_cascade_and_preserve_retry_fields() -> None:
     assert table.c.question_text.nullable is False
     assert isinstance(table.c.followups_json.type, JSONB)
     assert table.c.followups_json.server_default.arg.text == "'[]'"
+    assert isinstance(table.c.evaluation_id.type, Uuid)
+    assert table.c.evaluation_expires_at.type.timezone is True
     for name in (
         "answer_text",
         "audio_duration_sec",
+        "evaluation_id",
+        "evaluation_expires_at",
         "score",
         "evaluation_json",
         "retry_question_text",

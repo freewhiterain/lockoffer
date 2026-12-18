@@ -15,10 +15,15 @@ import {
 import { Loading, Notice } from "@/components/kit";
 import { apiRequest } from "@/lib/api";
 import { formatBytes, formatShortDate } from "@/lib/format";
-import { DeleteDocument, ReadDocument, Upload } from "@/components/library/DocumentDialogs";
+import {
+  DeleteDocument,
+  ReadDocument,
+  Upload,
+} from "@/components/library/DocumentDialogs";
 import {
   endpoint,
   folders,
+  formatFileType,
   message,
   scopes,
   statuses,
@@ -31,11 +36,27 @@ import {
 } from "@/components/library/catalog";
 import css from "@/components/library/library.module.css";
 
-type Filters = { scope: Scope; folder: Folder | ""; status: string; query: string; page: number };
-const initial: Filters = { scope: "private", folder: "", status: "", query: "", page: 1 };
+type Filters = {
+  scope: Scope;
+  folder: Folder | "";
+  status: string;
+  query: string;
+  page: number;
+};
+const initial: Filters = {
+  scope: "private",
+  folder: "",
+  status: "",
+  query: "",
+  page: 1,
+};
 
 function catalogPath({ scope, folder, status, query, page }: Filters) {
-  const params = new URLSearchParams({ scope, page: String(page), page_size: "12" });
+  const params = new URLSearchParams({
+    scope,
+    page: String(page),
+    page_size: "12",
+  });
   if (folder) params.set("folder", folder);
   if (status) params.set("parse_status", status);
   if (query) params.set("q", query);
@@ -79,26 +100,35 @@ function DocumentRow({
           {match?.field === "title" ? <Excerpt hit={match} /> : title}
         </button>
         <p className="muted">
-          {shared ? "系统" : "个人"} · {folders[item.folder]} · {item.file_type.toUpperCase()} ·{" "}
-          {formatBytes(item.file_size_bytes)} · {formatShortDate(item.updated_at)}
+          {shared ? "系统" : "个人"} · {folders[item.folder]} ·{" "}
+          {formatFileType(item.file_type)} · {formatBytes(item.file_size_bytes)}{" "}
+          · {formatShortDate(item.updated_at)}
         </p>
         {match && match.field !== "title" && (
           <button
             className={css.hit}
-            onClick={() => open({ id, title, chunk: match.chunk_id ?? undefined })}
+            onClick={() =>
+              open({ id, title, chunk: match.chunk_id ?? undefined })
+            }
           >
             <span className="eyebrow">
               {match.field === "heading" ? "小节" : "正文"}
-              {match.chunk_index != null ? " · 片段 " + (match.chunk_index + 1) : ""}
+              {match.chunk_index != null
+                ? " · 片段 " + (match.chunk_index + 1)
+                : ""}
             </span>
             <Excerpt hit={match} />
           </button>
         )}
       </div>
       <div className={css.state}>
-        <span data-state={item.parse_status}>{statuses[item.parse_status]}</span>
+        <span data-state={item.parse_status}>
+          {statuses[item.parse_status]}
+        </span>
         <span className="muted">
-          {item.parse_status === "failed" ? "请核对原文件" : item.chunk_count + " 个片段"}
+          {item.parse_status === "failed"
+            ? "请核对原文件"
+            : item.chunk_count + " 个片段"}
         </span>
       </div>
       {!shared && (
@@ -168,7 +198,12 @@ function Library() {
   }, [path, revision]);
 
   useEffect(() => {
-    if (loading || error || !data?.items.some((item) => item.parse_status === "pending")) return;
+    if (
+      loading ||
+      error ||
+      !data?.items.some((item) => item.parse_status === "pending")
+    )
+      return;
     const timer = setTimeout(() => refresh((n) => n + 1), 5000);
     return () => clearTimeout(timer);
   }, [data, error, loading]);
@@ -213,7 +248,11 @@ function Library() {
               </button>
             ))}
           </div>
-          <button className="button ghost" disabled={loading} onClick={() => refresh((n) => n + 1)}>
+          <button
+            className="button ghost"
+            disabled={loading}
+            onClick={() => refresh((n) => n + 1)}
+          >
             <RefreshCw size={15} />
             刷新状态
           </button>
@@ -257,7 +296,10 @@ function Library() {
           </select>
         </div>
         <div role="group" aria-label="文件夹" className={css.folders}>
-          <button aria-pressed={!filters.folder} onClick={() => change({ folder: "" })}>
+          <button
+            aria-pressed={!filters.folder}
+            onClick={() => change({ folder: "" })}
+          >
             全部资料
           </button>
           {(Object.keys(folders) as Folder[]).map((id) => (
@@ -267,7 +309,9 @@ function Library() {
               onClick={() => change({ folder: id })}
             >
               {folders[id]}
-              {data?.folder_counts && <small> {data.folder_counts[id] ?? 0}</small>}
+              {data?.folder_counts && (
+                <small> {data.folder_counts[id] ?? 0}</small>
+              )}
             </button>
           ))}
         </div>
@@ -282,7 +326,8 @@ function Library() {
           <div aria-busy={loading}>
             <div className={"between " + css.caption}>
               <p className="muted" role="status">
-                {filters.query && "“" + filters.query + "” · "}共 {data.total} 份资料
+                {filters.query && "“" + filters.query + "” · "}共 {data.total}{" "}
+                份资料
               </p>
               {hasFilters && <button onClick={() => reset()}>清除筛选</button>}
             </div>
@@ -341,7 +386,10 @@ function Library() {
           onClose={() => setUpload(false)}
           done={(item) => {
             setUpload(false);
-            reset("private", "已上传「" + item.title + "」。解析状态会自动刷新。");
+            reset(
+              "private",
+              "已上传「" + item.title + "」。解析状态会自动刷新。",
+            );
           }}
         />
       )}
@@ -352,7 +400,12 @@ function Library() {
           done={() => {
             setRemove(undefined);
             change(
-              { page: data?.items.length === 1 ? Math.max(1, filters.page - 1) : filters.page },
+              {
+                page:
+                  data?.items.length === 1
+                    ? Math.max(1, filters.page - 1)
+                    : filters.page,
+              },
               "已删除「" + remove.title + "」。",
             );
           }}

@@ -54,7 +54,8 @@ function CardEditor({
   updated: () => void;
   remove: () => void;
 }) {
-  const resumes = useResource<{ id: string; title: string; version: number }[]>("/resumes");
+  const resumes =
+    useResource<{ id: string; title: string; version: number }[]>("/resumes");
   const action = useAction();
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -71,28 +72,46 @@ function CardEditor({
     });
   }
   return (
-    <Dialog title={card.company + " · " + card.title} onClose={() => !action.busy && close()}>
+    <Dialog
+      title={card.company + " · " + card.title}
+      onClose={() => !action.busy && close()}
+    >
       <form className="stack" onSubmit={submit}>
         <div className="row">
-          <Link className="button secondary" href={"/interviews?application_id=" + card.id}>
+          <Link
+            className="button secondary"
+            href={"/interviews?application_id=" + card.id}
+          >
             模拟面试
           </Link>
-          <Link className="button secondary" href={"/schedule?application_id=" + card.id}>
+          <Link
+            className="button secondary"
+            href={"/schedule?application_id=" + card.id}
+          >
             安排日程
           </Link>
           <Link className="button secondary" href={"/sprint/" + card.id}>
             冲刺包
           </Link>
-          <Link className="button secondary" href={"/resumes?job_id=" + card.job_id}>
+          <Link
+            className="button secondary"
+            href={"/resumes?job_id=" + card.job_id}
+          >
             定制简历
           </Link>
         </div>
         {resumes.pending && <Loading />}
-        {resumes.error && <Notice retry={resumes.reload}>{resumes.error}</Notice>}
+        {resumes.error && (
+          <Notice retry={resumes.reload}>{resumes.error}</Notice>
+        )}
         {resumes.data && (
           <label className="field">
             投递简历
-            <select data-initial-focus name="resume" defaultValue={card.resume_id ?? ""}>
+            <select
+              data-initial-focus
+              name="resume"
+              defaultValue={card.resume_id ?? ""}
+            >
               <option value="">暂不关联</option>
               {resumes.data.map((r) => (
                 <option key={r.id} value={r.id}>
@@ -122,7 +141,12 @@ function CardEditor({
         </label>
         {action.error && <Notice>{action.error}</Notice>}
         <div className="row between">
-          <button type="button" disabled={action.busy} onClick={remove} className="button ghost">
+          <button
+            type="button"
+            disabled={action.busy}
+            onClick={remove}
+            className="button ghost"
+          >
             <Trash2 size={16} />
             移除投递
           </button>
@@ -148,10 +172,20 @@ function Lane({
 }) {
   const { setNodeRef, isOver } = useDroppable({ id });
   return (
-    <section ref={setNodeRef} className={css.lane} data-target={isOver}>
+    <section
+      ref={setNodeRef}
+      className={css.lane}
+      data-target={isOver}
+      data-lane={id}
+    >
       <h2>
         {title} <small>{count}</small>
       </h2>
+      {count === 0 && (
+        <p className={css.dropHint}>
+          {isOver ? "松开放到这里" : "拖放投递卡片到这里"}
+        </p>
+      )}
       {children}
     </section>
   );
@@ -178,7 +212,9 @@ function Ticket({
   const hours = card.next_interview_at
     ? Math.ceil((Date.parse(card.next_interview_at) - now) / 3600000)
     : 0;
-  const deadline = card.deadline_at ? Math.ceil((Date.parse(card.deadline_at) - now) / 3600000) : 0;
+  const deadline = card.deadline_at
+    ? Math.ceil((Date.parse(card.deadline_at) - now) / 3600000)
+    : 0;
   return (
     <article
       ref={drop.setNodeRef}
@@ -188,7 +224,11 @@ function Ticket({
     >
       <div ref={drag.setNodeRef} className={css.cardBody}>
         <div className={css.cardHead}>
-          <button className={css.ticketTitle} onClick={() => edit()} disabled={disabled}>
+          <button
+            className={css.ticketTitle}
+            onClick={() => edit()}
+            disabled={disabled}
+          >
             <span>
               <strong>{card.company}</strong>
               <small>{card.title}</small>
@@ -207,7 +247,9 @@ function Ticket({
         <div className={css.meta}>
           <div className="row">
             {card.employment_type !== "unspecified" && (
-              <span className="badge">{employment[card.employment_type] ?? card.employment_type}</span>
+              <span className="badge">
+                {employment[card.employment_type] ?? card.employment_type}
+              </span>
             )}
             {hours > 0 && hours <= 48 && (
               <Link className={css.urgent} href={"/sprint/" + card.id}>
@@ -223,10 +265,16 @@ function Ticket({
           )}
           <Link href={"/schedule?application_id=" + card.id}>
             <CalendarDays size={14} />
-            {card.next_interview_at ? "面试 " + formatShortDate(card.next_interview_at) : "安排日程"}
+            {card.next_interview_at
+              ? "面试 " + formatShortDate(card.next_interview_at)
+              : "安排日程"}
           </Link>
           {card.deadline_at && (
-            <span className={deadline > 0 && deadline <= 48 ? css.urgent : undefined}>
+            <span
+              className={
+                deadline > 0 && deadline <= 48 ? css.urgent : undefined
+              }
+            >
               截止 {formatShortDate(card.deadline_at)}
             </span>
           )}
@@ -275,7 +323,12 @@ export default function BoardPage() {
   const [schedule, setSchedule] = useState<Card>();
   const [status, setStatus] = useState("");
   const [query, setQuery] = useState("");
-  const [mode, setMode] = useState<"board" | "list">("board");
+  const [mode, setMode] = useState<"board" | "list">(() =>
+    typeof window !== "undefined" &&
+    window.matchMedia?.("(max-width: 760px)").matches
+      ? "list"
+      : "board",
+  );
   const [dragged, setDragged] = useState<string>();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -284,14 +337,19 @@ export default function BoardPage() {
   }, []);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+    }),
   );
   const action = useAction();
   const cards = allCards(board.data);
   const metrics = board.data?.metrics;
   const moving = cards.find((card) => card.id === dragged);
   const visible = (item: Card) =>
-    [item.title, item.company, item.notes].join(" ").toLowerCase().includes(query.trim().toLowerCase());
+    [item.title, item.company, item.notes]
+      .join(" ")
+      .toLowerCase()
+      .includes(query.trim().toLowerCase());
 
   function changed(text: string) {
     setStatus(text);
@@ -300,7 +358,10 @@ export default function BoardPage() {
     board.reload();
   }
   function move(item: Card, stage: string, order = 0) {
-    if (item.stage === stage && order === cards.filter((card) => card.stage === stage).indexOf(item))
+    if (
+      item.stage === stage &&
+      order === cards.filter((card) => card.stage === stage).indexOf(item)
+    )
       return;
     setStatus("");
     void action.run(async () => {
@@ -322,12 +383,19 @@ export default function BoardPage() {
     if (!over || !item || over.id === active.id) return;
     const target = cards.find((card) => card.id === over.id);
     const column = board.data?.columns.find((column) => column.id === over.id);
-    const stage = target?.stage ?? (column?.stages.includes(item.stage) ? item.stage : column?.stages[0]);
+    const stage =
+      target?.stage ??
+      (column?.stages.includes(item.stage) ? item.stage : column?.stages[0]);
     if (!stage) return;
-    const peers = cards.filter((card) => card.stage === stage && card.id !== item.id);
+    const peers = cards.filter(
+      (card) => card.stage === stage && card.id !== item.id,
+    );
     const rect = active.rect.current.translated;
-    const after = rect && rect.top + rect.height / 2 > over.rect.top + over.rect.height / 2;
-    const order = target ? peers.indexOf(target) + (after ? 1 : 0) : peers.length;
+    const after =
+      rect && rect.top + rect.height / 2 > over.rect.top + over.rect.height / 2;
+    const order = target
+      ? peers.indexOf(target) + (after ? 1 : 0)
+      : peers.length;
     move(item, stage, order);
   }
   return (
@@ -372,22 +440,36 @@ export default function BoardPage() {
                   onChange={(e) => setQuery(e.target.value)}
                 />
               </label>
-              <div className={"tabs " + css.modes} role="group" aria-label="显示方式">
-                <button aria-pressed={mode === "board"} onClick={() => setMode("board")}>
+              <div
+                className={"tabs " + css.modes}
+                role="group"
+                aria-label="显示方式"
+              >
+                <button
+                  aria-pressed={mode === "board"}
+                  onClick={() => setMode("board")}
+                >
                   看板
                 </button>
-                <button aria-pressed={mode === "list"} onClick={() => setMode("list")}>
+                <button
+                  aria-pressed={mode === "list"}
+                  onClick={() => setMode("list")}
+                >
                   列表
                 </button>
               </div>
             </div>
-            {!cards.some(visible) && <p className="empty">没有符合条件的记录</p>}
+            {!cards.some(visible) && (
+              <p className="empty">没有符合条件的记录</p>
+            )}
             <DndContext
               sensors={sensors}
               collisionDetection={(args) => {
                 if (!args.pointerCoordinates) return closestCenter(args);
                 const hits = pointerWithin(args);
-                const card = hits.find((hit) => cards.some((card) => card.id === hit.id));
+                const card = hits.find((hit) =>
+                  cards.some((card) => card.id === hit.id),
+                );
                 return card ? [card] : hits;
               }}
               onDragStart={({ active }) => setDragged(String(active.id))}
@@ -405,12 +487,19 @@ export default function BoardPage() {
                   const filtered = column.items.filter(visible);
                   if (mode === "list" && !filtered.length) return null;
                   return (
-                    <Lane key={column.id} id={column.id} title={column.title} count={filtered.length}>
+                    <Lane
+                      key={column.id}
+                      id={column.id}
+                      title={column.title}
+                      count={filtered.length}
+                    >
                       {filtered.map((card) => (
                         <Ticket
                           key={card.id}
                           card={card}
-                          group={column.items.filter((item) => item.stage === card.stage)}
+                          group={column.items.filter(
+                            (item) => item.stage === card.stage,
+                          )}
                           move={move}
                           edit={() => setEditing(card)}
                           disabled={action.busy || board.pending}
@@ -455,13 +544,20 @@ export default function BoardPage() {
         <Dialog title="安排下一场面试" onClose={() => setSchedule(undefined)}>
           <div className="stack">
             <p>
-              {schedule.company} · {schedule.title} 的阶段已更新，要把时间记到日程里吗？
+              {schedule.company} · {schedule.title}{" "}
+              的阶段已更新，要把时间记到日程里吗？
             </p>
             <div className={css.actions}>
-              <button className="button secondary" onClick={() => setSchedule(undefined)}>
+              <button
+                className="button secondary"
+                onClick={() => setSchedule(undefined)}
+              >
                 稍后
               </button>
-              <Link className="button" href={"/schedule?application_id=" + schedule.id}>
+              <Link
+                className="button"
+                href={"/schedule?application_id=" + schedule.id}
+              >
                 安排日程
               </Link>
             </div>

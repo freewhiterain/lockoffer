@@ -1,4 +1,16 @@
 export const endpoint = "/library/documents";
+export function formatFileType(raw: string) {
+  const mime = raw.split(";")[0].trim().toLowerCase();
+  const names: Record<string, string> = {
+    "text/markdown": "Markdown",
+    md: "Markdown",
+    "text/plain": "TXT",
+    "application/pdf": "PDF",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+      "DOCX",
+  };
+  return names[mime] ?? mime.split("/").at(-1)?.toUpperCase();
+}
 export const folders = {
   project: "项目文档",
   interview_exp: "面经",
@@ -12,7 +24,11 @@ export const statuses = {
   completed: "已完成",
   failed: "解析失败",
 };
-export const scopes = { private: "我的资料", system: "系统知识库", all: "全部来源" };
+export const scopes = {
+  private: "我的资料",
+  system: "系统知识库",
+  all: "全部来源",
+};
 export type Folder = keyof typeof folders;
 export type Scope = keyof typeof scopes;
 export type Hit = {

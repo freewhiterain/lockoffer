@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import type { ReactNode } from "react";
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import SchedulePage from "@/app/(workspace)/schedule/page";
 import OffersPage from "@/app/(workspace)/offers/page";
@@ -10,9 +16,13 @@ import JobsPage from "@/app/(workspace)/jobs/page";
 import BoardPage from "@/app/(workspace)/board/page";
 
 vi.mock("next/link", () => ({
-  default: ({ children, href }: { children: ReactNode; href: string }) => <a href={href}>{children}</a>,
+  default: ({ children, href }: { children: ReactNode; href: string }) => (
+    <a href={href}>{children}</a>
+  ),
 }));
-vi.mock("next/navigation", () => ({ useParams: () => ({ applicationId: "app1" }) }));
+vi.mock("next/navigation", () => ({
+  useParams: () => ({ applicationId: "app1" }),
+}));
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -37,13 +47,23 @@ const card = {
   employment_type: "full_time",
 };
 const board = {
-  columns: [{ id: "wishlist", title: "待投递", stages: ["wishlist"], items: [card] }],
-  metrics: { total: 1, active: 1, offers: 0, interviewed: 0, interview_rate: 0 },
+  columns: [
+    { id: "wishlist", title: "待投递", stages: ["wishlist"], items: [card] },
+  ],
+  metrics: {
+    total: 1,
+    active: 1,
+    offers: 0,
+    interviewed: 0,
+    interview_rate: 0,
+  },
 };
 function response(data: unknown, status = 200, code = 0, message = "") {
   return new Response(JSON.stringify({ data, code, message }), { status });
 }
-function mockApi(handle: (path: string, method: string, data: unknown) => Response) {
+function mockApi(
+  handle: (path: string, method: string, data: unknown) => Response,
+) {
   const requests: { path: string; method: string; data: unknown }[] = [];
   vi.stubGlobal(
     "fetch",
@@ -57,7 +77,8 @@ function mockApi(handle: (path: string, method: string, data: unknown) => Respon
   );
   return requests;
 }
-const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+const click = (name: string) =>
+  fireEvent.click(screen.getByRole("button", { name }));
 const fill = (label: string | RegExp, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
@@ -89,10 +110,20 @@ it("新增岗位，保存要求并把对应岗位加入看板", async () => {
     data: {
       company: job.company,
       raw_text: job.raw_text,
-      parsed_requirements: [{ text: "熟悉 React", skill_tag: "React", type: "skill", must_have: true }],
+      parsed_requirements: [
+        {
+          text: "熟悉 React",
+          skill_tag: "React",
+          type: "skill",
+          must_have: true,
+        },
+      ],
     },
   });
-  expect(screen.getByText("定制简历")).toHaveAttribute("href", "/resumes?job_id=job1");
+  expect(screen.getByText("定制简历")).toHaveAttribute(
+    "href",
+    "/resumes?job_id=job1",
+  );
   click("加入看板");
   expect(await screen.findByText("针对岗位模拟")).toHaveAttribute(
     "href",
@@ -131,6 +162,27 @@ it("解析建议先供核对，确认后只提交改动字段", async () => {
   });
 });
 
+it("窄屏优先显示有记录的阶段，也可手动切回拖放看板", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  mockApi(() =>
+    response({
+      ...board,
+      columns: [
+        { id: "applied", title: "投递中", stages: ["applied"], items: [] },
+        ...board.columns,
+      ],
+    }),
+  );
+  render(<BoardPage />);
+  await screen.findByText("青山");
+  expect(screen.getByRole("button", { name: "列表" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  expect(screen.queryByText("拖放投递卡片到这里")).toBeNull();
+  click("看板");
+  expect(screen.getByText("拖放投递卡片到这里")).toBeInTheDocument();
+});
 it("修改投递阶段失败后可重试，成功时提示排期并关联投递", async () => {
   let failure = true;
   const requests = mockApi((path) =>
@@ -155,12 +207,17 @@ it("修改投递阶段失败后可重试，成功时提示排期并关联投递"
     method: "PATCH",
     data: { target_stage: "interview_1", target_order: 0 },
   });
-  expect(screen.getAllByText("安排日程").at(-1)).toHaveAttribute("href", "/schedule?application_id=app1");
+  expect(screen.getAllByText("安排日程").at(-1)).toHaveAttribute(
+    "href",
+    "/schedule?application_id=app1",
+  );
 });
 
 it("投递卡保存所用简历、备注和带时区的截止时间", async () => {
   const requests = mockApi((path) =>
-    path === "/resumes" ? response([{ id: "cv", title: "技术简历", version: 2 }]) : response(board),
+    path === "/resumes"
+      ? response([{ id: "cv", title: "技术简历", version: 2 }])
+      : response(board),
   );
   render(<BoardPage />);
   fireEvent.click(await screen.findByText("青山"));
@@ -177,47 +234,56 @@ it("投递卡保存所用简历、备注和带时区的截止时间", async () =
   });
 });
 
-const interval = { start_at: "2027-09-01T04:00:00.000Z", end_at: "2027-09-01T05:00:00.000Z" };
-it.each([true, false])("日程冲突后，按用户选择保存并明确是否允许重叠 %s", async (force) => {
-  window.history.replaceState(null, "", "/schedule?application_id=app1");
-  let attempts = 0;
-  const requests = mockApi((path, method) => {
-    if (path === "/applications/board") return response(board);
-    if (method === "GET") return response([]);
-    if (!attempts++)
-      return response(
-        { conflicting_events: [{ id: "old", title: "青山二面", ...interval }], next_available: interval },
-        409,
-        40901,
-        "时间冲突",
-      );
-    return response({}, 201);
-  });
-  render(<SchedulePage />);
-  await screen.findByRole("dialog", { name: "安排日程" });
-  expect(screen.getByLabelText("关联投递")).toHaveValue("app1");
-  fill("标题", "产品初面");
-  click("保存日程");
-  expect(await screen.findByRole("alert")).toHaveTextContent("青山二面");
-  if (force) click("仍按原时间保存");
-  else {
-    fireEvent.click(screen.getByRole("button", { name: /改到/ }));
+const interval = {
+  start_at: "2027-09-01T04:00:00.000Z",
+  end_at: "2027-09-01T05:00:00.000Z",
+};
+it.each([true, false])(
+  "日程冲突后，按用户选择保存并明确是否允许重叠 %s",
+  async (force) => {
+    window.history.replaceState(null, "", "/schedule?application_id=app1");
+    let attempts = 0;
+    const requests = mockApi((path, method) => {
+      if (path === "/applications/board") return response(board);
+      if (method === "GET") return response([]);
+      if (!attempts++)
+        return response(
+          {
+            conflicting_events: [{ id: "old", title: "青山二面", ...interval }],
+            next_available: interval,
+          },
+          409,
+          40901,
+          "时间冲突",
+        );
+      return response({}, 201);
+    });
+    render(<SchedulePage />);
+    await screen.findByRole("dialog", { name: "安排日程" });
+    expect(screen.getByLabelText("关联投递")).toHaveValue("app1");
+    fill("标题", "产品初面");
     click("保存日程");
-  }
-  await screen.findByText("日程已保存");
-  const writes = requests.filter((r) => r.method === "POST");
-  expect(writes).toHaveLength(2);
-  expect(writes[0].data).toMatchObject({
-    application_id: "app1",
-    force_overlap: false,
-    title: "产品初面",
-  });
-  expect(writes[1].data).toEqual({
-    ...(writes[0].data as object),
-    ...(force ? {} : interval),
-    force_overlap: force,
-  });
-});
+    expect(await screen.findByRole("alert")).toHaveTextContent("青山二面");
+    if (force) click("仍按原时间保存");
+    else {
+      fireEvent.click(screen.getByRole("button", { name: /改到/ }));
+      click("保存日程");
+    }
+    await screen.findByText("日程已保存");
+    const writes = requests.filter((r) => r.method === "POST");
+    expect(writes).toHaveLength(2);
+    expect(writes[0].data).toMatchObject({
+      application_id: "app1",
+      force_overlap: false,
+      title: "产品初面",
+    });
+    expect(writes[1].data).toEqual({
+      ...(writes[0].data as object),
+      ...(force ? {} : interval),
+      force_overlap: force,
+    });
+  },
+);
 
 it("周视图请求七天，日程编辑可以清空投递关联", async () => {
   const requests = mockApi((path) =>
@@ -245,7 +311,10 @@ it("周视图请求七天，日程编辑可以清空投递关联", async () => {
   const from = new Date(range.get("from")!);
   from.setDate(from.getDate() + 7);
   expect(from.toISOString()).toBe(range.get("to"));
-  expect(screen.getByText("模拟面试")).toHaveAttribute("href", "/interviews?application_id=app1");
+  expect(screen.getByText("模拟面试")).toHaveAttribute(
+    "href",
+    "/interviews?application_id=app1",
+  );
   fireEvent.click(screen.getByText("会议"));
   fill("关联投递", "");
   fill("状态", "completed");
@@ -271,7 +340,12 @@ it("保存月薪、薪资月数与主观评分时使用数值", async () => {
   await screen.findByText("已录入 Offer");
   expect(requests.find((r) => r.method === "POST")).toMatchObject({
     path: "/offers",
-    data: { company: "青山", base_monthly_k: 24.5, months: 13, growth_score: 82 },
+    data: {
+      company: "青山",
+      base_monthly_k: 24.5,
+      months: 13,
+      growth_score: 82,
+    },
   });
 });
 
@@ -297,7 +371,10 @@ it("分析使用未保存的权重，保留规则测算标记，确认后持久�
           tradeoffs: ["核对绩效"],
           negotiation_tips: ["确认签字费"],
         })
-      : response({ items: [item, { ...item, id: "b", company: "海岸" }], weights }),
+      : response({
+          items: [item, { ...item, id: "b", company: "海岸" }],
+          weights,
+        }),
   );
   render(<OffersPage />);
   await screen.findByText("综合排序");
@@ -347,7 +424,9 @@ it("仅首次生成时显示入口，生成后能展开提纲和定向练习", a
   click("生成冲刺包");
   await screen.findByText("怎样选择索引？");
   click("展开全部提纲");
-  expect(screen.getByText("分析查询条件").closest("details")).toHaveAttribute("open");
+  expect(screen.getByText("分析查询条件").closest("details")).toHaveAttribute(
+    "open",
+  );
   expect(screen.getByText("单独练习这个考点")).toHaveAttribute(
     "href",
     "/interviews?application_id=app1&focus=db.index",
@@ -378,12 +457,16 @@ it("重复收录的岗位在首屏外也可确认，搜索延迟不会替换删�
   });
   click("解析并保存");
   await screen.findByRole("heading", { name: "移动开发" });
-  await waitFor(() => expect(screen.getByRole("button", { name: "删除岗位" })).toBeEnabled());
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "删除岗位" })).toBeEnabled(),
+  );
   fill("搜索岗位", "青山");
   click("删除岗位");
   expect(screen.getByRole("dialog")).toHaveAccessibleName(/移动开发/);
   await new Promise((resolve) => setTimeout(resolve, 300));
   click("确认删除");
   await screen.findByText("已删除岗位");
-  expect(requests.find((r) => r.method === "DELETE")?.path).toBe("/jobs/outside");
+  expect(requests.find((r) => r.method === "DELETE")?.path).toBe(
+    "/jobs/outside",
+  );
 });

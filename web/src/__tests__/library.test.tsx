@@ -1,13 +1,39 @@
 // @vitest-environment jsdom
 import React from "react";
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import LibraryPage from "@/app/(workspace)/library/page";
+import { formatFileType } from "@/components/library/catalog";
 
-const nav = vi.hoisted(() => ({ params: new URLSearchParams(), replace: vi.fn() }));
-vi.mock("next/navigation", () => ({ useSearchParams: () => nav.params, useRouter: () => nav }));
+it("已上传文件和示例资料使用一致的文件类型", () => {
+  expect(formatFileType("text/markdown; charset=UTF-8")).toBe(
+    formatFileType("md"),
+  );
+  expect(
+    formatFileType(
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ),
+  ).toBe("DOCX");
+  expect(formatFileType("pdf")).toBe("PDF");
+});
+
+const nav = vi.hoisted(() => ({
+  params: new URLSearchParams(),
+  replace: vi.fn(),
+}));
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => nav.params,
+  useRouter: () => nav,
+}));
 const ok = (data: unknown) =>
   new Response(JSON.stringify({ code: 0, data }), {
     status: 200,
@@ -26,8 +52,13 @@ const documentItem = {
   updated_at: "2026-01-01",
 };
 const page = { items: [documentItem], total: 1, page: 1, page_size: 12 };
-const preview = { document: documentItem, content: "# 预览标题\n\n正文内容", chunks: 3 };
-const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
+const preview = {
+  document: documentItem,
+  content: "# 预览标题\n\n正文内容",
+  chunks: 3,
+};
+const click = (name: string | RegExp) =>
+  fireEvent.click(screen.getByRole("button", { name }));
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -41,19 +72,29 @@ describe("资料库", () => {
       const url = new URL(String(input), "http://localhost");
       if (url.pathname.endsWith("/preview")) return ok(preview);
       return ok(
-        url.searchParams.get("scope") === "system" ? { ...page, items: [], total: 0 } : page,
+        url.searchParams.get("scope") === "system"
+          ? { ...page, items: [], total: 0 }
+          : page,
       );
     });
     vi.stubGlobal("fetch", fetchMock);
     render(<LibraryPage />);
     await user.click(await screen.findByRole("button", { name: "系统知识库" }));
     await waitFor(() =>
-      expect(fetchMock.mock.calls.some(([url]) => String(url).includes("scope=system"))).toBe(true),
+      expect(
+        fetchMock.mock.calls.some(([url]) =>
+          String(url).includes("scope=system"),
+        ),
+      ).toBe(true),
     );
     await user.click(screen.getByRole("button", { name: "我的资料" }));
-    await user.click(await screen.findByRole("button", { name: "预览 分布式系统笔记" }));
+    await user.click(
+      await screen.findByRole("button", { name: "预览 分布式系统笔记" }),
+    );
     const dialog = await screen.findByRole("dialog");
-    expect(await within(dialog).findByRole("heading", { name: "预览标题" })).toBeInTheDocument();
+    expect(
+      await within(dialog).findByRole("heading", { name: "预览标题" }),
+    ).toBeInTheDocument();
     expect(within(dialog).getByText("正文内容")).toBeInTheDocument();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -95,8 +136,12 @@ describe("资料库", () => {
     render(<LibraryPage />);
     click("系统知识库");
     click("项目文档");
-    fireEvent.change(screen.getByLabelText("解析状态"), { target: { value: "indexed" } });
-    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "索引" } });
+    fireEvent.change(screen.getByLabelText("解析状态"), {
+      target: { value: "indexed" },
+    });
+    fireEvent.change(screen.getByRole("searchbox"), {
+      target: { value: "索引" },
+    });
     click("搜索");
     await screen.findByText("第 1 / 2 页");
     click("下一页");
@@ -140,12 +185,16 @@ describe("资料库", () => {
     click("上传资料");
     const file = new File(["内容"], "笔记.md");
     await userEvent.setup().upload(screen.getByLabelText("选择文件"), file);
-    fireEvent.change(screen.getByLabelText("保存到我的资料"), { target: { value: "project" } });
+    fireEvent.change(screen.getByLabelText("保存到我的资料"), {
+      target: { value: "project" },
+    });
     click("确认上传");
     await screen.findByText("已上传「分布式系统笔记」。解析状态会自动刷新。");
     expect(upload!.get("folder")).toBe("project");
     expect(upload!.get("file")).toBe(file);
-    expect(await screen.findByText("解析中", { selector: "span" })).toBeInTheDocument();
+    expect(
+      await screen.findByText("解析中", { selector: "span" }),
+    ).toBeInTheDocument();
     item = documentItem;
     click("刷新状态");
     await screen.findByText("已完成", { selector: "span" });
@@ -166,7 +215,9 @@ describe("资料库", () => {
         if (!url.endsWith("/doc1/chunks/part")) return ok(page);
         if (failed) return ok({ chunk_index: 4, content: "引用段落" });
         failed = true;
-        return new Response(JSON.stringify({ message: "服务繁忙" }), { status: 503 });
+        return new Response(JSON.stringify({ message: "服务繁忙" }), {
+          status: 503,
+        });
       }),
     );
     render(<LibraryPage />);

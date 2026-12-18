@@ -239,10 +239,46 @@
   border-radius: 14px;
 }
 .board .lane {
-  flex: 1 0 clamp(232px, 20vw, 300px);
+  flex: 1 0 clamp(238px, calc((100% - 42px) / 4), 300px);
   background: #ebf0ed;
   min-height: 350px;
   scroll-snap-align: start;
+}
+.dropHint {
+  text-align: center;
+  margin-top: 3px;
+  border: 1px dashed #b8cac3;
+  border-radius: 10px;
+  color: #63776f;
+  padding: 16px 4px;
+  font-size: 12px;
+}
+.list .lane {
+  padding: 6px 0 14px;
+}
+.lane h2::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 9px;
+  background: #89a39a;
+}
+.lane[data-lane="applied"] h2::before {
+  background: #4c89b5;
+}
+.lane[data-lane="written_test"] h2::before {
+  background: #d8932e;
+}
+.lane[data-lane^="interview"] h2::before,
+.lane[data-lane="hr"] h2::before {
+  background: var(--jade);
+}
+.lane h2 small {
+  margin-left: auto;
+  background: #ffffffb0;
+  padding: 1px 7px;
+  border-radius: 6px;
 }
 .lane[data-target="true"] {
   outline: 2px dashed var(--jade);

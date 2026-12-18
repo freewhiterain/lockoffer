@@ -9,11 +9,12 @@ export interface TranscribeResult {
 
 export async function fetchTtsAudioBlob(
   text: string,
-  options: { accessToken?: string; voice?: string; rate?: string } = {},
+  options: { accessToken?: string; voice?: string; rate?: string; signal?: AbortSignal } = {},
 ): Promise<Blob> {
   return apiBlobRequest("/speech/tts", {
     method: "POST",
     accessToken: options.accessToken,
+    signal: options.signal,
     body: JSON.stringify({
       text,
       voice: options.voice,
@@ -24,7 +25,7 @@ export async function fetchTtsAudioBlob(
 
 export async function transcribeAudioBlob(
   blob: Blob,
-  options: { accessToken?: string; filename?: string; provider?: string } = {},
+  options: { accessToken?: string; filename?: string; provider?: string; signal?: AbortSignal } = {},
 ): Promise<TranscribeResult> {
   const form = new FormData();
   form.append("file", blob, options.filename ?? "voice-answer.webm");
@@ -34,6 +35,7 @@ export async function transcribeAudioBlob(
   return apiRequest<TranscribeResult>("/speech/transcribe", {
     method: "POST",
     accessToken: options.accessToken,
+    signal: options.signal,
     body: form,
   });
 }
@@ -74,10 +76,15 @@ export function createMicMonitor(
   }
 
   const context = new AudioCtx();
-  const source = context.createMediaStreamSource(stream);
-  const analyser = context.createAnalyser();
-  analyser.fftSize = 1024;
-  source.connect(analyser);
+  let analyser: AnalyserNode;
+  try {
+    analyser = context.createAnalyser();
+    analyser.fftSize = 1024;
+    context.createMediaStreamSource(stream).connect(analyser);
+  } catch (error) {
+    void context.close();
+    throw error;
+  }
 
   const samples = new Float32Array(analyser.fftSize);
   let frame = 0;
@@ -113,7 +120,7 @@ export function createMicMonitor(
         quietSince = null;
       }
     }
-    frame = window.requestAnimationFrame(tick);
+    if (!stopped) frame = window.requestAnimationFrame(tick);
   };
 
   frame = window.requestAnimationFrame(tick);

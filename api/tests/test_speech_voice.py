@@ -5,9 +5,40 @@ import json
 import httpx
 import pytest
 from httpx import AsyncClient
+from pydantic import SecretStr
 
 from app.api.v1 import speech as speech_routes
+from app.core.config import get_settings
 from app.providers.speech import LocalSenseVoiceASRProvider, OpenAICompatibleASRProvider
+
+
+async def test_realtime_access_needs_server_key_account_and_explicit_consent(
+    client, api_user, monkeypatch
+):
+    path = "/api/v1/settings/speech"
+    settings = get_settings()
+    monkeypatch.setattr(settings, "qwen_realtime_user_ids", frozenset())
+    selected = {"qwen_dictation": True, "qwen_read_aloud": True}
+    assert (await client.put(path, json=selected)).status_code == 403
+    monkeypatch.setattr(settings, "qwen_realtime_user_ids", frozenset([api_user.id]))
+    monkeypatch.setattr(settings, "dashscope_api_key", SecretStr(""))
+    assert not (await client.get(path)).json()["data"]["qwen_available"]
+    monkeypatch.setattr(settings, "dashscope_api_key", SecretStr("server-private"))
+    initial = (await client.get(path)).json()["data"]
+    assert initial["qwen_available"] and not initial["qwen_dictation"]
+    assert not initial["qwen_read_aloud"]
+    assert (await client.put(path, json={"qwen_dictation": "yes"})).status_code == 400
+    saved = await client.put(path, json={**selected, "asr_provider": "local_sensevoice"})
+    assert "server-private" not in saved.text
+    assert saved.json()["data"]["qwen_dictation"]
+    assert saved.json()["data"]["qwen_read_aloud"]
+    monkeypatch.setattr(settings, "qwen_realtime_user_ids", frozenset())
+    revoked = (await client.get(path)).json()["data"]
+    assert not revoked["qwen_available"] and revoked["qwen_dictation"]
+    assert (await client.put(path, json={"qwen_read_aloud": True})).status_code == 403
+    disabled = await client.put(path, json={"qwen_dictation": False, "qwen_read_aloud": False})
+    assert disabled.json()["data"]["asr_provider"] == "local_sensevoice"
+    assert disabled.json()["data"]["tts_provider"] == "edge_tts"
 
 
 async def _register(client: AsyncClient) -> dict[str, str]:

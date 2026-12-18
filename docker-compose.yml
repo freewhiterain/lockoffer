@@ -44,6 +44,7 @@ services:
       EMBEDDING_DIM: ${EMBEDDING_DIM:-1024}
       SPEECH_PROVIDER: ${SPEECH_PROVIDER:-mock}
       DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      QWEN_REALTIME_USER_IDS: ${QWEN_REALTIME_USER_IDS:-[]}
       DASHSCOPE_ASR_BASE_URL: ${DASHSCOPE_ASR_BASE_URL:-https://dashscope.aliyuncs.com/api/v1}
       ASR_MODEL: ${ASR_MODEL:-paraformer-realtime-v2}
       ASR_FILE_MODEL: ${ASR_FILE_MODEL:-paraformer-v2}

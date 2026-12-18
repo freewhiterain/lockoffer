@@ -186,6 +186,8 @@ def _segments_from_asr_payload(payload: object) -> list[TranscriptSegment]:
 
 
 DEFAULT_USER_SPEECH_CONFIG = {
+    "qwen_dictation": False,
+    "qwen_read_aloud": False,
     "asr_provider": "browser",
     "asr_base_url": "https://api.siliconflow.cn/v1",
     "asr_api_key": "",

@@ -32,6 +32,8 @@ _CURATED_TTS_VOICES = [
 class SpeechConfigBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    qwen_dictation: bool | None = Field(default=None, strict=True)
+    qwen_read_aloud: bool | None = Field(default=None, strict=True)
     asr_provider: str | None = None
     asr_base_url: str | None = Field(default=None, max_length=500)
     asr_api_key: str | None = Field(default=None, max_length=2000)
@@ -260,6 +262,7 @@ def _speech_config_public(user) -> dict[str, Any]:
     dashscope_key = str(config.pop("dashscope_api_key", "") or "")
     return {
         **config,
+        "qwen_available": get_settings().qwen_available(user.id),
         "asr_api_key_masked": _masked_key(asr_key),
         "asr_api_key_configured": bool(asr_key.strip()),
         "dashscope_api_key_masked": _masked_key(dashscope_key),
@@ -507,6 +510,8 @@ async def update_speech_settings(
     user: CurrentUser,
     db: Database,
 ) -> dict[str, Any]:
+    if (body.qwen_dictation or body.qwen_read_aloud) and not get_settings().qwen_available(user.id):
+        raise APIError(403, 40301, "当前账号未开通千问实时语音")
     config = resolve_user_speech_config(user)
     values = body.model_dump(exclude_unset=True)
     clear_asr_key = values.pop("clear_asr_api_key", False)

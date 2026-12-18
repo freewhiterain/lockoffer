@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from uuid import UUID
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -39,6 +40,7 @@ class Settings(BaseSettings):
 
     speech_provider: Literal["dashscope", "mock"] = "mock"
     dashscope_api_key: SecretStr = SecretStr("")
+    qwen_realtime_user_ids: frozenset[UUID] = frozenset()
     dashscope_asr_base_url: str = "https://dashscope.aliyuncs.com/api/v1"
     asr_model: str = "paraformer-realtime-v2"
     asr_file_model: str = "paraformer-v2"
@@ -50,6 +52,11 @@ class Settings(BaseSettings):
     s3_bucket: str | None = None
     s3_region: str | None = None
     s3_endpoint_url: str | None = None
+
+    def qwen_available(self, user_id: UUID) -> bool:
+        return user_id in self.qwen_realtime_user_ids and bool(
+            self.dashscope_api_key.get_secret_value().strip()
+        )
 
     @model_validator(mode="after")
     def reject_development_secrets_in_production(self) -> "Settings":

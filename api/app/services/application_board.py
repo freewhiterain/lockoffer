@@ -30,6 +30,13 @@ _KNOWN_STAGES = {stage for column in _STAGE_COLUMNS for stage in column["stages"
 _ACTIVE_STAGES = _KNOWN_STAGES - _CLOSED_STAGES
 
 
+def display_stage(stage: str) -> str:
+    """Keep legacy screening applications visible without modifying stored records."""
+    if stage == "resume_screen":
+        return "screening"
+    return stage if stage in _KNOWN_STAGES else "archived"
+
+
 async def load_cards(
     db: AsyncSession, *, user_id: UUID, application_id: UUID | None = None
 ) -> list[dict[str, Any]]:
@@ -78,10 +85,14 @@ async def load_cards(
         query = query.where(Application.id == application_id)
     else:
         query = query.order_by(Application.stage, *CARD_ORDER)
-    return [dict(row) for row in (await db.execute(query)).mappings()]
+    return [
+        {**row, "stage": display_stage(row["stage"])}
+        for row in (await db.execute(query)).mappings()
+    ]
 
 
 def board_metrics(stages: list[str]) -> dict[str, int | float]:
+    stages = [display_stage(stage) for stage in stages]
     total = len(stages)
     offers = stages.count("offer")
     interviewed = sum(stage in INTERVIEW_STAGES for stage in stages) + offers
@@ -97,8 +108,6 @@ def board_metrics(stages: list[str]) -> dict[str, int | float]:
 def board_data(items: list[dict[str, Any]]) -> dict[str, Any]:
     by_stage: dict[str, list[dict[str, Any]]] = {}
     for item in items:
-        if item["stage"] not in _KNOWN_STAGES:
-            item = {**item, "stage": "archived"}
         by_stage.setdefault(item["stage"], []).append(item)
     columns = [
         {

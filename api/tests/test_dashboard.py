@@ -216,8 +216,23 @@ async def test_overview_is_user_scoped_and_aggregates_home_cards(
 
 
 @pytest.mark.asyncio
-async def test_archived_applications_are_not_counted_as_active(
-    client: AsyncClient, db_session: AsyncSession
+@pytest.mark.parametrize(
+    ("stage", "visible", "active", "interviewed"),
+    [
+        ("archived", "archived", 0, 0),
+        ("resume_screen", "screening", 1, 0),
+        ("unknown", "archived", 0, 0),
+        ("hr", "hr", 1, 1),
+        ("offer", "offer", 0, 1),
+    ],
+)
+async def test_overview_and_board_classify_stages_identically(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    stage: str,
+    visible: str,
+    active: int,
+    interviewed: int,
 ) -> None:
     user, headers = await make_user(db_session, "archived-dashboard@example.com")
     job = JobDescription(
@@ -234,7 +249,7 @@ async def test_archived_applications_are_not_counted_as_active(
         Application(
             user_id=user.id,
             job_id=job.id,
-            stage="archived",
+            stage=stage,
             position_order=0,
         )
     )
@@ -243,7 +258,12 @@ async def test_archived_applications_are_not_counted_as_active(
     response = await client.get("/api/v1/dashboard/overview", headers=headers)
 
     assert response.status_code == 200
-    assert "进行中 0" in envelope(response)["quick_cards"]["board"]["summary"]
+    summary = envelope(response)["quick_cards"]["board"]["summary"]
+    assert summary == f"进行中 {active} · 进入面试 {interviewed}"
+    board = envelope(await client.get("/api/v1/applications/board", headers=headers))
+    assert board["metrics"]["active"] == active
+    assert board["metrics"]["interviewed"] == interviewed
+    assert [item["stage"] for col in board["columns"] for item in col["items"]] == [visible]
 
 
 @pytest.mark.asyncio

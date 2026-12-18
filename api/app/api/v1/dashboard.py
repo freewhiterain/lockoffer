@@ -24,6 +24,7 @@ from app.models import (
     MemorySource,
     Resume,
 )
+from app.services.application_board import board_metrics
 from app.services.memory_engine.corrections import public_evidence_ids
 from app.services.memory_engine.gate import STATUS_LABELS
 
@@ -180,9 +181,8 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
             )
         ).all()
     )
-    applications = list(
-        (await db.scalars(select(Application).where(Application.user_id == user.id))).all()
-    )
+    stages = await db.scalars(select(Application.stage).where(Application.user_id == user.id))
+    metrics = board_metrics(list(stages))
     completed_sessions = int(
         await db.scalar(select(func.count(InterviewSession.id)).where(*completed)) or 0
     )
@@ -217,8 +217,6 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
     resume_summary = (
         f"{len(resumes)} 份版本 · 主简历 {resumes[0].title}" if resumes else "暂无简历 · 创建第一份"
     )
-    active_count = sum(app.stage not in {"offer", "rejected", "archived"} for app in applications)
-    interview_count = sum(app.stage.startswith("interview") for app in applications)
     library_summary = (
         f"已索引 {documents_count} 份资料" if documents_count else "暂无资料 · 添加复习材料"
     )
@@ -236,7 +234,7 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
         "resumes": {"label": "我的简历", "summary": resume_summary, "href": "/resumes"},
         "board": {
             "label": "投递看板",
-            "summary": f"进行中 {active_count} · 进入面试 {interview_count}",
+            "summary": f"进行中 {metrics['active']} · 进入面试 {metrics['interviewed']}",
             "href": "/board",
         },
         "library": {"label": "资料库", "summary": library_summary, "href": "/library"},

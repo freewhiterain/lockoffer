@@ -496,7 +496,7 @@ async def _seed_applications(session: AsyncSession, user_id: UUID, anchor: datet
             "key": "application-meituan",
             "jd_key": "jd-meituan-infra",
             "resume_id": _PRIMARY_RESUME_ID,
-            "stage": "resume_screen",
+            "stage": "screening",
             "position_order": 2,
             "notes": "跟进基础架构岗位投递进度。",
         },

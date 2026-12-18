@@ -37,9 +37,6 @@ class FileTranscriber(Protocol):
     ) -> Sequence[TranscriptSegment]: ...
 
 
-SpeechProvider = FileTranscriber
-
-
 class OpenAICompatibleASRProvider:
     """Transcribe audio through an OpenAI-compatible transcription endpoint."""
 

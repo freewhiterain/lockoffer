@@ -72,7 +72,18 @@ async def _current(client, practice):
     return response.json()["data"]
 
 
-@pytest.mark.parametrize("frame", ["{", "[]", "null", '{"answer_text":null}', '{"answer_text":9}'])
+@pytest.mark.parametrize(
+    "frame",
+    [
+        "{",
+        "[]",
+        "null",
+        '{"answer_text":null}',
+        '{"answer_text":9}',
+        r'{"answer_text":"\ud800"}',
+        r'{"answer_text":"\u0000"}',
+    ],
+)
 async def test_invalid_message_recovers_and_accepts_close(client, practice, frame):
     error, closing, close = await _exchange(practice, frame, FINISH)
     assert error == {"type": "error", "message": "语音消息格式无效"}
@@ -192,3 +203,145 @@ async def test_short_response_gets_followup_on_same_turn(client, practice, monke
     snapshot = await _current(client, practice)
     assert snapshot["current_turn_id"] == practice[2]["current_turn_id"]
     assert snapshot["turns"][0]["score"] is None
+
+
+@pytest.mark.parametrize("action", ["skip", "answer"])
+async def test_parallel_http_action_cannot_retarget_delayed_speech(
+    client, db_session, practice, monkeypatch, action
+):
+    path, _, snapshot = practice
+    first, second = snapshot["turns"]
+    endpoint = f"{path}/turns/{first['id']}/{action}"
+    responses = []
+    transaction_states = []
+
+    class SlowRecognition(VoiceProvider):
+        async def transcribe(self, audio, *, filename):
+            # Deterministically interleave a second client's submission while ASR is pending.
+            transaction_states.append(db_session.in_transaction())
+            if action == "skip":
+                response = await client.post(endpoint)
+            else:
+                response = await client.post(
+                    endpoint, json={"answer_text": "优化索引", "expected_followup_index": 0}
+                )
+            responses.append(response.status_code)
+            return await super().transcribe(audio, filename=filename)
+
+    monkeypatch.setattr(interviews, "get_interview_speech_provider", SlowRecognition)
+    stale, retried, closing, _ = await _exchange(practice, b"slow", b"queued", FINISH)
+    assert transaction_states == [False] and responses == [200]
+    assert stale["type"] == retried["type"] == "error"
+    assert "重新连接" in retried["message"]
+    assert closing["type"] == "closing"
+    saved = await _current(client, practice)
+    submitted, untouched = saved["turns"]
+    assert untouched == second
+    if action == "skip":
+        assert saved["current_turn_id"] == second["id"]
+        assert submitted["answer_text"] is None
+    else:
+        assert saved["current_turn_id"] == first["id"]
+        assert submitted["answer_text"] == "优化索引"
+        assert len(submitted["followups"]) == 1
+        assert submitted["followups"][0]["answer"] == ""
+
+
+async def test_reconnect_at_followup_and_advance_across_questions(
+    client, db_session, practice, monkeypatch
+):
+    path, _, snapshot = practice
+    first, second = snapshot["turns"]
+    response = await client.post(
+        f"{path}/turns/{first['id']}/answer",
+        json={"answer_text": "先看日志", "expected_followup_index": 0},
+    )
+    assert response.status_code == 200
+    transaction_states = []
+
+    class ObserveProvider(VoiceProvider):
+        async def transcribe(self, audio, *, filename):
+            transaction_states.append(("transcribe", db_session.in_transaction()))
+            return await super().transcribe(audio, filename=filename)
+
+        async def synthesize(self, text):
+            transaction_states.append(("playback", db_session.in_transaction()))
+            return await super().synthesize(text)
+
+    monkeypatch.setattr(interviews, "get_interview_speech_provider", ObserveProvider)
+    short = json.dumps({"answer_text": "查看指标"})
+    sent = await _exchange(practice, short, b"answer", short, b"answer", b"extra")
+    events = [item["data"] for item in sent if item["type"] == "interview_event"]
+    assert [(event["turn_id"], event.get("followup_index")) for event in events] == [
+        (first["id"], 2),
+        (first["id"], None),
+        (second["id"], 1),
+        (second["id"], None),
+    ]
+    assert events[-1]["session_complete"]
+    assert sent[-1]["type"] == "error" and "没有待答题目" in sent[-1]["message"]
+    assert transaction_states == [
+        ("playback", False),
+        ("transcribe", False),
+        ("playback", False),
+        ("playback", False),
+        ("transcribe", False),
+    ]
+    saved = await _current(client, practice)
+    assert saved["current_turn_id"] is None
+    assert saved["turns"][0]["answer_text"] == f"先看日志\n查看指标\n{ANSWER}"
+    assert saved["turns"][1]["answer_text"] == f"查看指标\n{ANSWER}"
+
+
+class RecognitionOnly:
+    def __init__(self, *labels):
+        self.labels = labels
+        self.received = []
+
+    async def transcribe(self, audio, *, filename):
+        self.received.append(audio)
+        return [
+            TranscriptSegment(start_seconds=i, end_seconds=i + 1, speaker=label, text=ANSWER)
+            for i, label in enumerate(self.labels)
+        ]
+
+
+@pytest.mark.parametrize("label", ["speaker_1", "channel_0"])
+async def test_numbered_single_speaker_can_answer_without_playback(
+    client, db_session, practice, monkeypatch, label
+):
+    provider = RecognitionOnly(label, label)
+    monkeypatch.setattr(interviews, "get_interview_speech_provider", lambda: provider)
+    transcript, event, warning = await _exchange(practice, b"microphone")
+    assert transcript == {"type": "transcript", "text": f"{ANSWER} {ANSWER}"}
+    assert event["data"]["current_turn_id"] == practice[2]["turns"][1]["id"]
+    assert warning["type"] == "error" and "回答已保存" in warning["message"]
+    saved = await db_session.get(
+        InterviewTurn, UUID(event["data"]["turn_id"]), populate_existing=True
+    )
+    assert saved.audio_duration_sec == 2 and saved.answer_text == transcript["text"]
+
+
+@pytest.mark.parametrize(
+    "labels", [("speaker_0", "speaker_1"), ("interviewer", "channel_0"), ("speaker_unknown",)]
+)
+async def test_ambiguous_speakers_do_not_submit_a_guess(client, practice, monkeypatch, labels):
+    provider = RecognitionOnly(*labels)
+    monkeypatch.setattr(interviews, "get_interview_speech_provider", lambda: provider)
+    (error,) = await _exchange(practice, b"ambiguous")
+    assert error["type"] == "error" and "有效回答" in error["message"]
+    assert await _current(client, practice) == practice[2]
+
+
+async def test_frame_limits_are_applied_before_transcription(client, practice, monkeypatch):
+    provider = RecognitionOnly("speaker_0")
+    monkeypatch.setattr(interviews, "get_interview_speech_provider", lambda: provider)
+    monkeypatch.setattr(interviews, "MAX_VOICE_AUDIO_BYTES", 4)
+    monkeypatch.setattr(interviews, "MAX_VOICE_TEXT_BYTES", 64)
+    oversized = json.dumps({"answer_text": "汉" * 24}, ensure_ascii=False)
+    assert len(oversized) < 64 < len(oversized.encode())
+    sent = await _exchange(practice, b"", b"12345", oversized, b"1234")
+    assert [event["type"] for event in sent[:3]] == ["error"] * 3
+    assert "过大" in sent[1]["message"] and "过大" in sent[2]["message"]
+    assert provider.received == [b"1234"]
+    assert sent[3]["type"] == "transcript" and sent[4]["type"] == "interview_event"

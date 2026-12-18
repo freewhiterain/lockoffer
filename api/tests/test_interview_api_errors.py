@@ -193,3 +193,19 @@ async def test_finish_rejects_cancelled_or_recorded_sessions(
     assert session.status == status
     assert session.report_json is None and session.completed_at is None
     await _assert_no_learning_writes(db_session)
+
+
+async def test_stale_skip_cannot_consume_new_followup(client, practice):
+    path = f"{SESSIONS}/{practice['session']['id']}"
+    turn = f"{path}/turns/{practice['current_turn_id']}"
+    step = {"expected_followup_index": 0}
+    first = await client.post(f"{turn}/answer", json={**step, "answer_text": "先检查索引"})
+    assert "event: followup" in first.text
+    snapshot = (await client.get(path)).json()["data"]
+    _assert_error(await client.post(f"{turn}/skip", json=step), 409, 40901)
+    for bad in (-1, 3, False, None):
+        response = await client.post(f"{turn}/skip", json={"expected_followup_index": bad})
+        _assert_error(response, 400, 40001)
+    assert (await client.get(path)).json()["data"] == snapshot
+    skipped = await client.post(f"{turn}/skip", json={"expected_followup_index": 1})
+    assert skipped.json()["data"]["skipped"] is True

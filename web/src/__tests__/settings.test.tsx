@@ -163,6 +163,38 @@ it("切换设置、套用模型预设、启用和删除配置，再保存识别�
   });
 });
 
+it("单独选择面试听写，保留原来的转写和朗读引擎", async () => {
+  const user = userEvent.setup();
+  const calls = api((url, _, body) => url === "/auth/me" ? ok(person) : ok({
+    ...speech, qwen_available: true, qwen_dictation: false, qwen_read_aloud: false, ...body,
+  }));
+  open("speech");
+  await user.click(await screen.findByLabelText("实时听写"));
+  expect(screen.getByLabelText("流式朗读")).not.toBeChecked();
+  await user.click(button("保存语音配置"));
+  await screen.findByText("语音配置已保存");
+  const saved = calls.find((c) => c.method === "PUT")?.body;
+  expect(saved).toMatchObject({
+    qwen_dictation: true, qwen_read_aloud: false, asr_provider: "browser", tts_provider: "browser",
+  });
+  expect(saved).not.toHaveProperty("qwen_available");
+});
+
+it("失去授权后仍能关闭已启用的实时语音", async () => {
+  api((url, _, body) => url === "/auth/me" ? ok(person) : ok({
+    ...speech, qwen_available: false, qwen_dictation: true, qwen_read_aloud: false, ...body,
+  }));
+  open("speech");
+  const dictation = await screen.findByLabelText("实时听写");
+  expect(screen.getByLabelText("流式朗读")).toBeDisabled();
+  expect(dictation).toBeChecked();
+  fireEvent.click(dictation);
+  fireEvent.click(button("保存语音配置"));
+  await screen.findByText("语音配置已保存");
+  expect(dictation).toBeDisabled();
+  expect(dictation).not.toBeChecked();
+});
+
 it("保存资料时保留登录令牌，通知工作区同步", async () => {
   const sync = vi.fn();
   window.addEventListener("lockoffer:profile", sync, { once: true });

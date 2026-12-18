@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import { AudioLines, Mic, Volume2 } from "lucide-react";
+import type { SpeechSettings as Config } from "@/lib/types";
 import { Loading, Notice } from "@/components/kit";
 import { save, useAction, useResource } from "@/components/career/workflow";
 import s from "./settings.module.css";
@@ -12,25 +13,6 @@ const providers = [
   ["dashscope", "阿里云 DashScope", "使用云端识别模型"],
   ["local_sensevoice", "本地开源识别", "SenseVoice / FunASR"],
 ] as const;
-type Provider = (typeof providers)[number][0];
-type Config = {
-  asr_provider: Provider;
-  asr_base_url: string;
-  asr_model: string;
-  asr_api_key_masked?: string;
-  asr_api_key_configured: boolean;
-  dashscope_api_key_masked?: string;
-  dashscope_api_key_configured: boolean;
-  dashscope_model: string;
-  local_asr_url: string;
-  local_asr_model: string;
-  tts_provider: "edge_tts" | "browser";
-  tts_voice: string;
-  tts_rate: string;
-  available_voices?: string[];
-  auto_vad: boolean;
-  vad_silence_ms: number;
-};
 const voices: Record<string, string> = {
   "zh-CN-YunxiNeural": "云希",
   "zh-CN-XiaoxiaoNeural": "晓晓",
@@ -39,6 +21,50 @@ const voices: Record<string, string> = {
   "zh-CN-YunyangNeural": "云扬",
 };
 const path = "/settings/speech";
+
+function InterviewAudio({ draft, patch }: { draft: Config; patch: (changes: Partial<Config>) => void }) {
+  const available = draft.qwen_available;
+  return (
+    <section className="panel stack">
+      <div className="row">
+        <span className={s.icon}>
+          <AudioLines size={18} />
+        </span>
+        <h2>模拟面试 · 千问实时语音</h2>
+      </div>
+      {available ? (
+        <p className="muted">
+          听写会将麦克风音频发送给阿里云百炼，朗读只发送当前题目。按使用量计费，费用由服务端账号承担。
+        </p>
+      ) : draft.qwen_dictation || draft.qwen_read_aloud ? (
+        <p className="muted">当前账号暂未开通。关闭对应选项后，面试会使用下方的常规语音设置。</p>
+      ) : (
+        <p className="muted">当前账号暂未开通千问实时语音，可使用下方的常规语音服务。</p>
+      )}
+      <div className={s.pair}>
+        <label className={s.check}>
+          <input
+            type="checkbox"
+            disabled={!available && !draft.qwen_dictation}
+            checked={!!draft.qwen_dictation}
+            onChange={(e) => patch({ qwen_dictation: e.target.checked })}
+          />
+          实时听写
+        </label>
+        <label className={s.check}>
+          <input
+            type="checkbox"
+            disabled={!available && !draft.qwen_read_aloud}
+            checked={!!draft.qwen_read_aloud}
+            onChange={(e) => patch({ qwen_read_aloud: e.target.checked })}
+          />
+          流式朗读
+        </label>
+      </div>
+      <small className="muted">单次听写最长 3 分钟，默认先核对草稿。上传录音复盘仍使用常规转写设置。</small>
+    </section>
+  );
+}
 
 function Controls({ initial, saved }: { initial: Config; saved: (value: Config) => void }) {
   const task = useAction();
@@ -106,6 +132,8 @@ function Controls({ initial, saved }: { initial: Config; saved: (value: Config) 
         throw new Error("接口地址已更改，请重新输入密钥或清除原密钥");
       const secret = key.trim() || undefined;
       const common = {
+        qwen_dictation: draft.qwen_dictation && !draft.qwen_available ? undefined : draft.qwen_dictation,
+        qwen_read_aloud: draft.qwen_read_aloud && !draft.qwen_available ? undefined : draft.qwen_read_aloud,
         asr_provider: provider,
         tts_provider: draft.tts_provider,
         auto_vad: draft.auto_vad,
@@ -142,12 +170,13 @@ function Controls({ initial, saved }: { initial: Config; saved: (value: Config) 
   return (
     <form className="stack" onSubmit={submit}>
       <fieldset className="stack" disabled={task.busy}>
+        <InterviewAudio draft={draft} patch={patch} />
         <section className="panel stack">
           <div className="row">
             <span className={s.icon}>
               <Mic size={18} />
             </span>
-            <h2>回答转文字</h2>
+            <h2>常规转写</h2>
           </div>
           <div className={s.choices} role="radiogroup" aria-label="语音识别引擎">
             {providers.map(([id, name, description]) => (
@@ -239,7 +268,7 @@ function Controls({ initial, saved }: { initial: Config; saved: (value: Config) 
               <span className={s.icon}>
                 <Volume2 size={18} />
               </span>
-              <h2>朗读问题</h2>
+              <h2>常规朗读</h2>
             </div>
             <label className="field">
               朗读引擎

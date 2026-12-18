@@ -522,6 +522,10 @@ export interface ModelSettingsResponse {
 }
 
 export interface SpeechSettings {
+  qwen_available?: boolean;
+  qwen_dictation?: boolean;
+  qwen_read_aloud?: boolean;
+  available_voices?: string[];
   asr_provider: "browser" | "openai_compatible" | "dashscope" | "local_sensevoice";
   asr_base_url: string;
   asr_model: string;

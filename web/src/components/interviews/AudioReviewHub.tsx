@@ -22,7 +22,7 @@ import type { ApplicationBoard, InterviewOverview } from "@/lib/types";
 import { message, useData, useTask } from "./shared";
 import s from "./practice.module.css";
 
-type Review = InterviewOverview["sessions"][number] & { session_kind: string };
+type Review = InterviewOverview["sessions"][number];
 type Upload = { job_id: string; session_id: string };
 type Job = {
   status: "pending" | "running" | "completed" | "failed";
@@ -73,7 +73,7 @@ function HistoryList() {
               </div>
               {record.status === "completed" ? (
                 <Link className={s.link} href={"/interviews/" + record.id + "/report"}>
-                  查看报告
+                  {record.is_demo ? "示例报告" : "查看报告"}
                   <ChevronRight size={15} />
                 </Link>
               ) : (

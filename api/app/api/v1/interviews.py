@@ -86,6 +86,7 @@ def _session_summary(session: InterviewSession) -> dict[str, Any]:
     return {
         "id": str(session.id),
         "session_kind": session.source_kind,
+        "is_demo": (session.report_json or {}).get("is_demo") is True,
         "status": session.status,
         "interview_type": session.interview_type,
         "total_score": session.total_score,

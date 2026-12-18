@@ -174,6 +174,34 @@ async def _register_interview_user(client: AsyncClient, email: str) -> dict[str,
 
 
 @pytest.mark.asyncio
+async def test_interview_lists_label_demo_reports_without_counting_them(
+    client: AsyncClient, db_session: AsyncSession, api_user: User
+) -> None:
+    def session(status, report=None):
+        return InterviewSession(
+            user_id=api_user.id, session_kind="mock_interview", status=status, report_json=report
+        )
+
+    demo = session("completed", {"is_demo": True})
+    practice = session("completed", {"is_demo": False})
+    active = session("active")
+    db_session.add_all([demo, practice, active])
+    await db_session.commit()
+
+    for path, key in (("/api/v1/interviews", "sessions"), ("/api/v1/interviews/sessions", "items")):
+        response = await client.get(path)
+        assert response.status_code == 200
+        flags = {row["id"]: row["is_demo"] for row in response.json()["data"][key]}
+        assert flags[str(demo.id)] is True
+        assert flags[str(practice.id)] is False
+        assert flags[str(active.id)] is False
+
+    overview = (await client.get("/api/v1/dashboard/overview")).json()["data"]
+    assert [row["id"] for row in overview["timeline"]] == [str(practice.id)]
+    assert "已练 1 场" in overview["quick_cards"]["interviews"]["summary"]
+
+
+@pytest.mark.asyncio
 async def test_duplicate_answers_do_not_consume_followups(client, api_user):
     base = "/api/v1/interviews/sessions"
     data = (await client.post(base, json={"total_questions": 1})).json()["data"]

@@ -116,6 +116,50 @@ describe("面试题库", () => {
 });
 
 describe("模拟面试", () => {
+  const example = {
+    id: "example",
+    status: "completed",
+    is_demo: true,
+    interview_type: "tech_1",
+    session_kind: "mock_interview",
+    total_score: 83,
+  };
+  it("只有示例时不将预置报告描述为最近练习", async () => {
+    vi.stubGlobal("fetch", async (url: string) =>
+      ok(
+        url.endsWith("/board")
+          ? { columns: [] }
+          : {
+              sessions: [example],
+              memory_summary: { assessed_topics: 0, mastered_topics: 0, gap_topics: 0 },
+              issues: [],
+            },
+      ),
+    );
+    render(<Interviews />);
+    expect(await screen.findByRole("heading", { name: "练习示例" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "示例报告" })).toHaveAttribute(
+      "href",
+      "/interviews/example/report",
+    );
+    expect(screen.queryByText("最近练习")).toBeNull();
+  });
+  it("记录里的示例和本人面试分别计数，并能各自打开报告", async () => {
+    nav.params.set("tab", "history");
+    vi.stubGlobal("fetch", async () =>
+      ok({ items: [example, { ...example, id: "mine", is_demo: false }] }),
+    );
+    render(<Interviews />);
+    expect(await screen.findByText("1 场 · 另有 1 份示例")).toBeVisible();
+    expect(screen.getByRole("link", { name: "示例报告" })).toHaveAttribute(
+      "href",
+      "/interviews/example/report",
+    );
+    expect(screen.getByRole("link", { name: "查看报告" })).toHaveAttribute(
+      "href",
+      "/interviews/mine/report",
+    );
+  });
   it("从考点进入，关联投递并提交单题语音练习", async () => {
     const user = userEvent.setup();
     nav.params.set("focus", "beh.conflict");
@@ -397,6 +441,7 @@ describe("录音复盘", () => {
               status: "completed",
               total_score: 80,
             },
+            { session_kind: "real_audio_review", id: "demo", status: "completed", is_demo: true },
             { session_kind: "mock_interview", id: "mock", status: "completed", total_score: 90 },
           ],
         });
@@ -418,6 +463,10 @@ describe("录音复盘", () => {
       "/interviews/previous/report",
     );
     expect(screen.queryByText(/综合得分 90/)).toBeNull();
+    expect(screen.getByRole("link", { name: "示例报告" })).toHaveAttribute(
+      "href",
+      "/interviews/demo/report",
+    );
     await user.selectOptions(screen.getByRole("combobox"), "a");
     await user.upload(
       screen.getByLabelText("选择录音"),

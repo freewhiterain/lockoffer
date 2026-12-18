@@ -224,6 +224,8 @@ export interface InterviewOverview {
   recommended_topic: { topic_key: string; label?: string | null } | null;
   sessions: Array<{
     id: string;
+    session_kind: string;
+    is_demo: boolean;
     status: string;
     interview_type: string;
     total_score: number | null;

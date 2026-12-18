@@ -29,12 +29,13 @@ const tabs = [
   ["mistakes", "错题二刷"],
   ["history", "面试记录"],
 ];
-type RecordItem = InterviewOverview["sessions"][number] & { session_kind: string };
+type RecordItem = InterviewOverview["sessions"][number];
 
 function Sessions() {
   const { data, reload, error } = useData<{ items: RecordItem[] }>("/interviews/sessions");
   if (error) return <Notice retry={reload}>{error}</Notice>;
   if (!data) return <Loading />;
+  const examples = data.items.filter((item) => item.is_demo).length;
   return (
     <section className="panel stack">
       <div className="between">
@@ -42,7 +43,9 @@ function Sessions() {
           <History />
           面试记录
         </h2>
-        <span className="badge">{data.items.length} 场</span>
+        <span className="badge">
+          {data.items.length - examples} 场{examples > 0 && ` · 另有 ${examples} 份示例`}
+        </span>
       </div>
       {!data.items.length && (
         <p className="empty">开始一场练习后，就可以在这里继续作答或查看复盘。</p>
@@ -73,7 +76,7 @@ function SessionRow({ item }: { item: RecordItem }) {
         {item.total_score != null && <span className={s.score}>{item.total_score} 分</span>}
         {action ? (
           <Link className={s.link} href={"/interviews/" + item.id + (done ? "/report" : "")}>
-            {action}
+            {done && item.is_demo ? "示例报告" : action}
             <ChevronRight size={15} />
           </Link>
         ) : (
@@ -267,12 +270,12 @@ function Form() {
 }
 
 function Recent() {
-  const { data, reload, error } = useData<
-    Omit<InterviewOverview, "sessions"> & { sessions: RecordItem[] }
-  >("/interviews");
+  const { data, reload, error } = useData<InterviewOverview>("/interviews");
   if (error) return <Notice retry={reload}>{error}</Notice>;
   if (!data) return <Loading />;
   const topic = data.recommended_topic;
+  const recent = data.sessions.slice(0, 4);
+  const onlyExamples = recent.length > 0 && recent.every((item) => item.is_demo);
   return (
     <aside className="stack">
       {data.continue_session && (
@@ -325,14 +328,14 @@ function Recent() {
       </section>
       <section className="panel stack">
         <div className="between">
-          <h2>最近练习</h2>
+          <h2>{onlyExamples ? "练习示例" : "最近练习"}</h2>
           <Link className={s.link} href="/interviews?tab=history">
             全部记录
           </Link>
         </div>
-        {data.sessions.length ? (
+        {recent.length ? (
           <div className={s.rows}>
-            {data.sessions.slice(0, 4).map((item) => (
+            {recent.map((item) => (
               <SessionRow key={item.id} item={item} />
             ))}
           </div>

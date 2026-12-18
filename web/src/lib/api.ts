@@ -103,6 +103,12 @@ export async function apiBlobRequest(path: string, options: RequestOptions = {})
   return (await send(path, options)).blob();
 }
 
+export type InterviewPromptTarget = { sessionId: string; turnId: string; step: number };
+
+export function apiStreamRequest(path: string, options: RequestOptions = {}) {
+  return send(path, options);
+}
+
 export interface SseEvent {
   event: string;
   data: unknown;

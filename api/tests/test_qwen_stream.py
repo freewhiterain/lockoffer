@@ -1,0 +1,312 @@
+"""Offline duplex protocol replays. No microphone, network, or real credentials."""
+
+import asyncio
+import json
+import logging
+from uuid import UUID
+
+import pytest
+
+from app.providers import qwen_stream as qwen
+
+
+def event(name, output=None, usage=None):
+    return {"header": {"event": name}, "payload": {"output": output, "usage": usage}}
+
+
+def sentence(index, text, end):
+    return event(
+        "result-generated", {"sentence": {"sentence_id": index, "text": text, "sentence_end": end}}
+    )
+
+
+class Replay:
+    def __init__(self):
+        self.sent = []
+        self.frames = asyncio.Queue()
+        self.closed = False
+
+    def queue(self, *frames):
+        for frame in frames:
+            self.frames.put_nowait(frame)
+
+    async def send(self, frame):
+        self.sent.append(frame if isinstance(frame, bytes) else json.loads(frame))
+
+    async def recv(self):
+        frame = await self.frames.get()
+        if isinstance(frame, Exception):
+            raise frame
+        if isinstance(frame, dict):
+            frame["header"].setdefault("task_id", self.sent[0]["header"]["task_id"])
+            return json.dumps(frame)
+        return frame
+
+    async def close(self):
+        self.closed = True
+
+
+@pytest.fixture(autouse=True)
+def socket(monkeypatch):
+    replay = Replay()
+
+    async def connect(url, **kwargs):
+        assert url == "wss://dashscope.aliyuncs.com/api-ws/v1/inference"
+        assert kwargs["additional_headers"]["Authorization"] == "Bearer test-only"
+        assert not replay.closed
+        return replay
+
+    monkeypatch.setattr(qwen, "connect", connect)
+    return replay
+
+
+async def test_stream_replaces_partials_sorts_sentences_and_waits_for_completion(socket, caplog):
+    caplog.set_level(logging.INFO, logger=qwen.__name__)
+    socket.queue(
+        event("task-started"),
+        event("result-generated", {"sentence": {"heartbeat": True, "sentence_id": 0}}),
+        sentence(1, "", False),
+        sentence(1, "我负责经", False),
+        sentence(1, "我负责京", False),
+        sentence(1, "我负责京东。", True),
+        sentence(1, "我负责京东。", True),
+        sentence(3, "服务。", True),
+        sentence(2, "搜索", True),
+        event("task-finished", usage={"input_tokens": 94, "output_tokens": 13}),
+    )
+    async with qwen.QwenStream("test-only").dictation() as stream:
+        await stream.send_audio(bytes(3200))
+        updates = aiter(stream)
+        assert await anext(updates) == qwen.TranscriptUpdate("我负责经", "")
+        assert await anext(updates) == qwen.TranscriptUpdate("我负责京", "")
+        assert await anext(updates) == qwen.TranscriptUpdate("我负责京东。", "我负责京东。")
+        await stream.finish()
+        tail = [u async for u in updates]
+    assert all(not u.final for u in tail[:-1])
+    assert tail[-1] == qwen.TranscriptUpdate(
+        "我负责京东。搜索服务。", "我负责京东。搜索服务。", True
+    )
+    request, audio, finish = socket.sent
+    assert UUID(request["header"]["task_id"])
+    assert request["payload"] == {
+        "task_group": "audio",
+        "task": "asr",
+        "function": "recognition",
+        "model": "qwen-audio-3.1-asr-flash-streaming",
+        "parameters": {"format": "pcm", "sample_rate": 16000, "heartbeat": True},
+        "input": {},
+    }
+    assert audio == bytes(3200)
+    assert finish == {
+        "header": {**request["header"], "action": "finish-task"},
+        "payload": {"input": {}},
+    }
+    assert socket.closed
+    assert "京东" not in caplog.text
+    assert caplog.records[-1].speech["audio_ms"] == 100
+    assert caplog.records[-1].speech["usage"] == {"input_tokens": 94, "output_tokens": 13}
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        b"pcm-instead-of-asr",
+        "{}",
+        "{malformed",
+        {"header": {"event": "task-finished", "task_id": "wrong"}},
+        {"header": {"event": "task-failed", "error_message": "private"}},
+        event("task-started"),
+        event("unknown"),
+        sentence(1, "仍在修改", False),
+        sentence(1, "伪造", "true"),
+        sentence(3, "缺少第二句", True),
+        sentence(2, "未完成", False),
+        sentence(2, "A" * 10001, True),
+        OSError("private"),
+        TimeoutError("private"),
+    ],
+    ids=lambda frame: type(frame).__name__,
+)
+async def test_invalid_results_or_disconnect_never_publish_a_final(socket, frame, caplog):
+    caplog.set_level(logging.INFO, logger=qwen.__name__)
+    socket.queue(
+        event("task-started"), sentence(1, "第一句。", True), frame, event("task-finished")
+    )
+    received = []
+    with pytest.raises(qwen.SpeechStreamError) as exc:
+        async with qwen.QwenStream("test-only").dictation() as stream:
+            await stream.send_audio(bytes(32))
+            await stream.finish()
+            async for update in stream:
+                received.append(update)
+    assert received[0].confirmed == "第一句。"
+    assert not any(item.final for item in received)
+    assert socket.closed
+    assert "private" not in str(exc.value) + caplog.text
+    assert caplog.records[-1].speech["status"] == "failed"
+
+
+async def test_asr_rejects_early_completion_and_extra_input(socket):
+    socket.queue(event("task-started"), sentence(1, "提前结束", True), event("task-finished"))
+    async with qwen.QwenStream("test-only").dictation() as stream:
+        with pytest.raises(qwen.SpeechStreamError):
+            await stream.send_audio(b"\x01")
+        await stream.send_audio(bytes(32))
+        with pytest.raises(qwen.SpeechStreamError):
+            async for update in stream:
+                assert not update.final
+    assert len(socket.sent) == 2
+    assert socket.closed
+
+
+async def test_no_auto_submit_on_silence_or_second_finish(socket):
+    socket.queue(event("task-started"), event("task-finished"))
+    async with qwen.QwenStream("test-only").dictation() as stream:
+        await stream.send_audio(bytes(32))
+        await stream.finish()
+        with pytest.raises(qwen.SpeechStreamError):
+            await stream.send_audio(bytes(32))
+        with pytest.raises(qwen.SpeechStreamError):
+            await stream.finish()
+        with pytest.raises(qwen.SpeechStreamError):
+            await anext(aiter(stream))
+    assert len(socket.sent) == 3
+
+
+async def test_tts_deduplicates_cumulative_metrics_and_preserves_pcm_samples(socket, caplog):
+    caplog.set_level(logging.INFO, logger=qwen.__name__)
+    socket.queue(
+        event("task-started"),
+        event("result-generated", {"usage": {"input_tokens": 3}}),
+        b"\x01\x02\x03",
+        event("result-generated", {"usage": {"input_tokens": 4}}),
+        b"\x04\x05\x06",
+        event(
+            "task-finished",
+            {"usage": {"input_tokens": 7}},
+            {"input_tokens": 9, "characters": 12, "debug": "sensitive", "total_tokens": -1},
+        ),
+    )
+    chunks = [chunk async for chunk in qwen.QwenStream("test-only").read_aloud("私人问题")]
+    assert b"".join(chunks) == bytes(range(1, 7))
+    assert all(len(chunk) % 2 == 0 for chunk in chunks)
+    start, text, finish = socket.sent
+    assert start["payload"]["model"] == "qwen-audio-3.1-tts-flash"
+    assert start["payload"]["parameters"] == {
+        "text_type": "PlainText",
+        "voice": "xieshurou_v3.1",
+        "format": "pcm",
+        "sample_rate": 24000,
+    }
+    assert start["header"]["action"] == "run-task"
+    assert text["header"] == {**start["header"], "action": "continue-task"}
+    assert text["payload"] == {"input": {"text": "私人问题"}}
+    assert finish["header"] == {**start["header"], "action": "finish-task"}
+    assert socket.closed
+    assert len(caplog.records) == 1
+    stats = caplog.records[0].speech
+    assert stats["task_id"] == start["header"]["task_id"]
+    assert stats["usage"] == {"input_tokens": 9, "characters": 12}
+    assert 0 <= stats["ready_ms"] <= stats["first_ms"] <= stats["total_ms"]
+    assert not any(
+        secret in caplog.text + str(stats) for secret in ["sensitive", "私人问题", "test-only"]
+    )
+
+
+@pytest.mark.parametrize(
+    "frames",
+    [
+        [b"premature audio"],
+        [event("task-failed")],
+        [event("task-started"), event("task-finished")],
+        [event("task-started"), b"RIFF.WAV", event("task-finished")],
+        [event("task-started"), b"RI", b"FF.WAV", event("task-finished")],
+        [event("task-started"), b"\x00\x00\x00", event("task-finished")],
+        [event("task-started"), b"audio!", OSError("closed")],
+    ],
+)
+async def test_tts_rejects_incomplete_or_invalid_audio(socket, frames):
+    socket.queue(*frames)
+    with pytest.raises(qwen.SpeechStreamError):
+        async for _ in qwen.QwenStream("test-only").read_aloud("朗读题目"):
+            pass
+    assert socket.closed
+
+
+async def test_interrupting_playback_does_not_wait_for_task_finished(socket, caplog):
+    caplog.set_level(logging.INFO, logger=qwen.__name__)
+    socket.queue(event("task-started"), bytes(4800))
+    playback = qwen.QwenStream("test-only").read_aloud("朗读题目")
+    assert await anext(playback) == bytes(4800)
+    await playback.aclose()
+    assert socket.closed
+    assert caplog.records[-1].speech["status"] == "cancelled"
+    assert caplog.records[-1].speech["usage"] is None
+
+
+async def test_cancelled_receive_closes_without_retry_or_finish(socket):
+    socket.queue(event("task-started"))
+
+    async def listen():
+        async with qwen.QwenStream("test-only").dictation() as stream:
+            await stream.send_audio(bytes(64))
+            await anext(aiter(stream))
+
+    task = asyncio.create_task(listen())
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert socket.closed
+    assert len(socket.sent) == 2
+
+
+async def test_start_timeout_releases_connection(socket, monkeypatch):
+    monkeypatch.setattr(qwen, "_IO_TIMEOUT", 0.01)
+    with pytest.raises(qwen.SpeechStreamError):
+        async with qwen.QwenStream("test-only").dictation():
+            pytest.fail("A silent provider must not mark the stream ready")
+    assert socket.closed
+
+
+async def test_heartbeats_cannot_keep_a_finished_recording_alive(socket, monkeypatch):
+    monkeypatch.setattr(qwen, "_ASR_FINISH_TIMEOUT", 0.01)
+    socket.queue(
+        event("task-started"),
+        sentence(1, "定稿", True),
+        event("result-generated", {"sentence": {"heartbeat": True}}),
+        event("task-finished"),
+    )
+    with pytest.raises(qwen.SpeechStreamError):
+        async with qwen.QwenStream("test-only").dictation() as stream:
+            await stream.send_audio(bytes(32))
+            await stream.finish()
+            updates = aiter(stream)
+            assert (await anext(updates)).confirmed == "定稿"
+            await asyncio.sleep(0.02)
+            await anext(updates)
+    assert socket.closed
+
+
+async def test_limit_tts_before_yielding_an_oversized_chunk(socket, monkeypatch):
+    monkeypatch.setattr(qwen, "_MAX_TTS_BYTES", 16)
+    socket.queue(event("task-started"), bytes(18))
+    with pytest.raises(qwen.SpeechStreamError):
+        await anext(qwen.QwenStream("test-only").read_aloud("题目"))
+    assert socket.closed
+
+
+@pytest.mark.parametrize("key", ["", "a\r\nInjected: b"])
+def test_invalid_credentials_never_open_a_connection(key):
+    with pytest.raises(qwen.SpeechStreamError):
+        qwen.QwenStream(key)
+
+
+async def test_cannot_mix_text_with_pcm_stream(socket):
+    socket.queue(event("task-started"))
+    async with qwen.QwenStream("test-only").dictation() as stream:
+        with pytest.raises(qwen.SpeechStreamError):
+            await stream.send_audio("{}")
+        with pytest.raises(qwen.SpeechStreamError):
+            await stream.finish()
+    assert len(socket.sent) == 1

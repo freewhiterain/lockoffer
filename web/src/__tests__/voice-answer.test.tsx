@@ -4,10 +4,16 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import VoiceAnswer from "@/components/interviews/VoiceAnswer";
+import { startDictation } from "@/lib/dictation";
+import { playQuestionAudio } from "@/lib/questionAudio";
 import type { SpeechSettings } from "@/lib/types";
+
+vi.mock("@/lib/dictation", () => ({ startDictation: vi.fn() }));
+vi.mock("@/lib/questionAudio", () => ({ playQuestionAudio: vi.fn() }));
 
 afterEach(() => {
   cleanup();
+  vi.resetAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -17,7 +23,11 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function mount(settings: Partial<SpeechSettings> = {}, response?: Promise<Response>) {
+function mount(
+  settings: Partial<SpeechSettings> = {},
+  response?: Promise<Response>,
+  automatic?: { current: string | null },
+) {
   const config = { asr_provider: "browser", tts_provider: "browser", auto_vad: true, ...settings };
   const request = vi.fn((_path: string, _options: RequestInit) => response);
   vi.stubGlobal("fetch", (path: string, options: RequestInit) =>
@@ -26,8 +36,10 @@ function mount(settings: Partial<SpeechSettings> = {}, response?: Promise<Respon
       : request(path, options),
   );
   const props = {
+    target: { sessionId: "session", turnId: "turn", step: 1 },
+    lastRead: automatic ?? { current: null },
     question: "你负责什么？",
-    preferences: { autoRead: false, autoSubmit: true },
+    preferences: { autoRead: !!automatic, autoSubmit: true },
     busy: false,
     draft: "先说明背景",
     submit: vi.fn(),
@@ -39,7 +51,7 @@ function mount(settings: Partial<SpeechSettings> = {}, response?: Promise<Respon
 }
 
 async function start() {
-  await screen.findByText(/浏览器识别|语音服务转写/);
+  await screen.findByText(/浏览器识别|语音服务转写|千问实时听写/);
   fireEvent.click(screen.getByRole("button", { name: "开始录音" }));
 }
 
@@ -67,6 +79,64 @@ function installRecognition() {
   vi.stubGlobal("SpeechRecognition", Recognition);
   return instances;
 }
+
+describe("千问面试语音", () => {
+  const enabled = { qwen_available: true, qwen_dictation: true, qwen_read_aloud: true };
+
+  it.each([true, false])("只在完整定稿后才允许自动提交，已定稿 %s", async (ok) => {
+    const pending = deferred<{ text: string; warning?: string }>();
+    vi.mocked(startDictation).mockImplementationOnce(async (_, options) => {
+      options.onListening(options.onFinishing);
+      options.onPreview("临时文字");
+      return pending.promise;
+    });
+    const view = mount({ ...enabled, vad_silence_ms: 950 });
+    await start();
+    expect(startDictation).toHaveBeenCalledWith(view.target, expect.objectContaining({
+      silenceMs: 950, autoVad: true,
+    }));
+    expect(screen.getByText(/实时字幕.*临时文字/)).toBeVisible();
+    expect(view.setDraft).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /结束录音/ }));
+    await act(async () => pending.resolve({ text: "已确认", warning: ok ? undefined : "请核对" }));
+    expect(view.setDraft).toHaveBeenCalledExactlyOnceWith("先说明背景\n已确认");
+    expect(view.submit).toHaveBeenCalledTimes(ok ? 1 : 0);
+    expect(view.request).not.toHaveBeenCalled();
+  });
+
+  it("同一题和追问重新挂载不会重复扣费，手动朗读仍可打断", async () => {
+    const lastRead = { current: null };
+    vi.mocked(playQuestionAudio).mockImplementation(async () => new Promise(() => {}));
+    const view = mount(enabled, undefined, lastRead);
+    await screen.findByRole("button", { name: "停止朗读" });
+    expect(playQuestionAudio).toHaveBeenCalledWith(view.target, expect.any(AbortSignal));
+    const first = vi.mocked(playQuestionAudio).mock.calls[0][1];
+    view.unmount();
+    expect(first.aborted).toBe(true);
+    mount(enabled, undefined, lastRead);
+    await screen.findByText(/千问实时听写/);
+    expect(playQuestionAudio).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "朗读题目" }));
+    expect(playQuestionAudio).toHaveBeenCalledTimes(2);
+    vi.mocked(startDictation).mockResolvedValue({ text: "" });
+    await start();
+    await waitFor(() => expect(vi.mocked(playQuestionAudio).mock.calls[1][1].aborted).toBe(true));
+  });
+
+  it("权限撤销后不自动切换供应商或请求麦克风", async () => {
+    const sessions = installRecognition();
+    const view = mount({ ...enabled, qwen_available: false, tts_provider: "edge_tts" });
+    await screen.findByText(/千问实时听写/);
+    fireEvent.click(screen.getByRole("button", { name: "朗读题目" }));
+    await screen.findByText(/未开通/);
+    await start();
+    await screen.findByText(/未开通/);
+    expect(startDictation).not.toHaveBeenCalled();
+    expect(playQuestionAudio).not.toHaveBeenCalled();
+    expect(view.request).not.toHaveBeenCalled();
+    expect(sessions).toHaveLength(0);
+  });
+});
 
 describe("浏览器实时字幕", () => {
   it("临时字幕可替换，停止后等到最终结果才合并和提交一次", async () => {

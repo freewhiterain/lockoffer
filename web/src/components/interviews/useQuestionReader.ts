@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import type { InterviewPromptTarget } from "@/lib/api";
+import { playQuestionAudio } from "@/lib/questionAudio";
 import type { SpeechSettings } from "@/lib/types";
 import { fetchTtsAudioBlob } from "@/lib/voice";
 
@@ -50,10 +52,34 @@ async function readInBrowser(question: string, config: SpeechSettings, signal: A
   }
 }
 
+async function readQuestion(
+  target: InterviewPromptTarget,
+  question: string,
+  config: SpeechSettings,
+  signal: AbortSignal,
+) {
+  if (config.qwen_read_aloud) {
+    if (!config.qwen_available) throw new Error("当前账号未开通千问朗读，请在语音设置中关闭流式朗读。");
+    return playQuestionAudio(target, signal);
+  }
+  if (config.tts_provider === "edge_tts") {
+    try {
+      await readAudio(question, config, signal);
+      return;
+    } catch {
+      // Preserve the existing Edge fallback only while playback is still wanted.
+      signal.throwIfAborted();
+    }
+  }
+  return readInBrowser(question, config, signal);
+}
+
 export function useQuestionReader(
+  { sessionId, turnId, step }: InterviewPromptTarget,
   question: string,
   config: SpeechSettings | undefined,
   autoRead: boolean,
+  lastRead: RefObject<string | null>,
   setError: (error: string) => void,
 ) {
   const [speaking, setSpeaking] = useState(false);
@@ -74,30 +100,30 @@ export function useQuestionReader(
     setSpeaking(true);
     setError("");
     try {
-      if (config.tts_provider !== "browser") {
-        try {
-          await readAudio(question, config, signal);
-          return;
-        } catch {
-          // Only fall back if the user still wants to hear this question.
-          if (signal.aborted) return;
-        }
+      await readQuestion({ sessionId, turnId, step }, question, config, signal);
+    } catch (error) {
+      if (!signal.aborted) {
+        const detail = config.qwen_read_aloud && error instanceof Error && error.message;
+        setError(detail || "当前无法朗读，请查看文字题目。");
       }
-      await readInBrowser(question, config, signal);
-    } catch {
-      if (!signal.aborted) setError("当前无法朗读，请查看文字题目。");
     } finally {
       if (!signal.aborted) {
         playback.current = null;
         setSpeaking(false);
       }
     }
-  }, [question, config, setError]);
+  }, [sessionId, turnId, step, question, config, setError]);
 
   useEffect(() => {
-    if (autoRead) void speak();
+    const key = [sessionId, turnId, step].join(".");
+    if (!autoRead) lastRead.current = null;
+    if (autoRead && config && (!config.qwen_read_aloud || lastRead.current !== key)) {
+      // The session can remount this question after a lost answer acknowledgement.
+      if (config.qwen_read_aloud) lastRead.current = key;
+      void speak();
+    }
     return () => playback.current?.abort();
-  }, [autoRead, speak]);
+  }, [autoRead, config, lastRead, sessionId, turnId, step, speak]);
 
   return { speaking, speak, stopPlayback };
 }

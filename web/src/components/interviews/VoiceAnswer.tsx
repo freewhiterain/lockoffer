@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Mic, Square, Volume2, VolumeX } from "lucide-react";
 import { captureVoice } from "@/lib/voiceCapture";
+import type { InterviewPromptTarget } from "@/lib/api";
 import { formatClock } from "@/lib/format";
 import type { SpeechSettings } from "@/lib/types";
 import { Notice } from "@/components/kit";
@@ -12,6 +13,8 @@ import s from "./practice.module.css";
 
 export type VoicePreferences = { autoRead: boolean; autoSubmit: boolean; autoVad?: boolean };
 type VoiceProps = {
+  target: InterviewPromptTarget;
+  lastRead: React.RefObject<string | null>;
   preferences: VoicePreferences;
   updatePreferences: (next: VoicePreferences) => void;
   question: string;
@@ -21,7 +24,17 @@ type VoiceProps = {
   busy: boolean;
   onActive: (active: boolean) => void;
 };
+
+function speechLabel(config?: SpeechSettings) {
+  if (!config) return "正在读取语音偏好";
+  const regular = config.asr_provider === "browser" ? "浏览器识别" : "语音服务转写";
+  const input = config.qwen_dictation ? "千问实时听写 · 最长 3 分钟" : regular;
+  return config.qwen_read_aloud ? input + " · 千问朗读" : input;
+}
+
 export default function VoiceAnswer({
+  target,
+  lastRead,
   question,
   draft,
   setDraft,
@@ -39,10 +52,13 @@ export default function VoiceAnswer({
   const [seconds, setSeconds] = useState(0);
   const { autoRead, autoSubmit } = preferences;
   const autoVad = preferences.autoVad ?? speech.data?.auto_vad ?? true;
-  const { speaking, speak, stopPlayback } = useQuestionReader(question, speech.data, autoRead, setError);
+  const { speaking, speak, stopPlayback } = useQuestionReader(
+    target, question, speech.data, autoRead, lastRead, setError,
+  );
   const capture = useRef<{ finish?: () => void; release: () => void } | null>(null);
   const recording = phase === "listening";
   const active = phase !== "idle";
+  const openingLabel = speech.data?.qwen_dictation ? "准备听写…" : "请求权限…";
 
   useEffect(() => () => capture.current?.release(), []);
   useEffect(() => {
@@ -76,7 +92,7 @@ export default function VoiceAnswer({
     };
     let result;
     try {
-      result = await captureVoice(speech.data, {
+      result = await captureVoice(speech.data, target, {
         signal,
         autoVad,
         onListening: (finish) => {
@@ -141,7 +157,7 @@ export default function VoiceAnswer({
               <>
                 <Mic size={16} />
                 {phase === "opening"
-                  ? "请求权限…"
+                  ? openingLabel
                   : phase === "transcribing"
                     ? "识别中…"
                     : "开始录音"}
@@ -172,13 +188,7 @@ export default function VoiceAnswer({
             )}
           </button>
         </div>
-        <small>
-          {speech.data?.asr_provider === "browser"
-            ? "浏览器识别"
-            : speech.data
-              ? "语音服务转写"
-              : "正在读取语音偏好"}
-        </small>
+        <small>{speechLabel(speech.data)}</small>
       </div>
       {preview && (
         <p className="muted" style={{ overflowWrap: "anywhere" }}>

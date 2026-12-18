@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { ArrowLeft, Check, Mic, Send, SkipForward, TextCursorInput } from "lucide-react";
@@ -32,6 +32,7 @@ export default function InterviewSessionPage() {
   const { data, error, reload } = useData<InterviewSessionPayload>(path);
   const [draft, setDraft] = useState({ key: "", text: "" });
   const [voice, setVoice] = useState<boolean>();
+  const lastRead = useRef<string | null>(null);
   const [active, setActive] = useState(false);
   const [preferences, setPreferences] = useState<VoicePreferences>({
     autoRead: true,
@@ -194,6 +195,8 @@ export default function InterviewSessionPage() {
               )}
               {voiceMode && (
                 <VoiceAnswer
+                  target={{ sessionId, turnId: current.id, step }}
+                  lastRead={lastRead}
                   preferences={preferences}
                   updatePreferences={setPreferences}
                   key={key}

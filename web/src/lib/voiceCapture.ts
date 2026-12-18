@@ -1,3 +1,5 @@
+import type { InterviewPromptTarget } from "./api";
+import { startDictation } from "./dictation";
 import type { SpeechSettings } from "./types";
 import { createMicMonitor, transcribeAudioBlob } from "./voice";
 
@@ -151,7 +153,15 @@ async function recordAudio(config: SpeechSettings, capture: Capture) {
 }
 
 // Transcription never submits an answer. The caller owns the editable draft.
-export async function captureVoice(config: SpeechSettings, capture: Capture): Promise<Transcript> {
+export async function captureVoice(
+  config: SpeechSettings,
+  target: InterviewPromptTarget,
+  capture: Capture,
+): Promise<Transcript> {
+  if (config.qwen_dictation) {
+    if (!config.qwen_available) throw new Error("当前账号未开通千问听写，请在语音设置中关闭实时听写。");
+    return startDictation(target, { ...capture, silenceMs: config.vad_silence_ms });
+  }
   if (config.asr_provider === "browser") return recognizeInBrowser(capture);
   const blob = await recordAudio(config, capture);
   capture.signal.throwIfAborted();

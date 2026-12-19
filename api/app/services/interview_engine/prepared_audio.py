@@ -1,0 +1,89 @@
+"""Overlap a credential-only speech handshake with scoring, never with an unverified draft."""
+
+import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass
+from uuid import UUID
+
+from app.providers.qwen_stream import QwenStream, SpeechStreamError
+
+# The worker never retains the question, answer, access token or a synthesized recording.
+PromptKey = tuple[UUID, UUID, int]  # session, turn, follow-up index
+
+
+@dataclass
+class Preparation:
+    ready: asyncio.Event
+    task: asyncio.Task[None] | None = None
+    target: PromptKey | None = None
+    reader: QwenStream | None = None
+
+    def cancel(self) -> None:
+        if self.task is not None and not self.task.done() and not self.task.cancelling():
+            self.task.cancel()
+
+
+class PreparedReaders:
+    """One short-lived optional connection per user. A miss uses normal playback."""
+
+    def __init__(self, *, lifetime: float = 6.0, capacity: int = 8):
+        self._pending: dict[UUID, Preparation] = {}
+        self._lifetime = lifetime
+        self._capacity = capacity
+
+    def start(self, uid: UUID, factory: Callable[[], QwenStream]) -> Preparation | None:
+        if uid in self._pending or len(self._pending) >= self._capacity:
+            return None
+        slot = Preparation(asyncio.Event())
+        self._pending[uid] = slot
+        slot.task = asyncio.create_task(self._open(slot, factory))
+
+        def retired(_: asyncio.Task) -> None:
+            # Also covers cancellation before the coroutine first ran.
+            slot.ready.set()
+            if self._pending.get(uid) is slot:
+                del self._pending[uid]
+
+        slot.task.add_done_callback(retired)
+        return slot
+
+    async def _open(self, slot: Preparation, factory: Callable[[], QwenStream]) -> None:
+        try:
+            reader = factory()
+            try:
+                await reader.preconnect()
+                slot.reader = reader
+                slot.ready.set()
+                await asyncio.sleep(self._lifetime)
+            finally:
+                # take() clears the reader before cancelling the idle timer.
+                if slot.reader is not None or not slot.ready.is_set():
+                    slot.reader = None
+                    await reader.aclose()
+        except (SpeechStreamError, TimeoutError):
+            # No task was started. Do not fail the answer or retry a paid operation.
+            return
+
+    async def take(self, uid: UUID, key: PromptKey) -> QwenStream | None:
+        slot = self._pending.get(uid)
+        if slot is None or slot.target != key:
+            return None
+        # A very short evaluation can finish before the handshake.
+        try:
+            await slot.ready.wait()
+        except asyncio.CancelledError:
+            slot.cancel()
+            raise
+        reader, slot.reader = slot.reader, None
+        if reader is not None:
+            slot.cancel()
+        return reader
+
+    async def close(self) -> None:
+        pending = list(self._pending.values())
+        for slot in pending:
+            slot.cancel()
+        await asyncio.gather(*(s.task for s in pending if s.task), return_exceptions=True)
+
+
+prepared_readers = PreparedReaders()

@@ -16,6 +16,8 @@ from app.core.security import create_token
 from app.main import app
 from app.models import User
 from app.providers.qwen_stream import SpeechStreamError, TranscriptUpdate
+from app.services.interview_engine import sessions
+from app.services.interview_engine.prepared_audio import PreparedReaders, prepared_readers
 
 
 class FakeProvider:
@@ -27,6 +29,14 @@ class FakeProvider:
         self.closed = False
         self.fail = False
         self.opened = 0
+        self.connected = asyncio.Event()
+
+    async def preconnect(self):
+        assert not self.db.in_transaction()
+        self.connected.set()
+
+    async def aclose(self):
+        self.closed = True
 
     @asynccontextmanager
     async def dictation(self):
@@ -133,6 +143,93 @@ async def exchange(practice, *frames, hello=None):
 
 FINISH = '{"event":"finish"}'
 STEP = {"expected_followup_index": 0}
+
+
+async def test_preconnect_is_private_bounded_and_single_use():
+    pool = PreparedReaders(capacity=1)
+    uid, sid, tid = uuid4(), uuid4(), uuid4()
+    reader = FakeProvider(SimpleNamespace(in_transaction=lambda: False))
+    slot = pool.start(uid, lambda: reader)
+    assert pool.start(uid, lambda: reader) is None
+    assert pool.start(uuid4(), lambda: reader) is None
+    key = (sid, tid, 1)
+    assert await pool.take(uid, key) is None
+    slot.target = key
+    assert await pool.take(uuid4(), key) is None
+    assert await pool.take(uid, (uuid4(), tid, 1)) is None
+    assert await pool.take(uid, (sid, uuid4(), 1)) is None
+    assert await pool.take(uid, (sid, tid, 0)) is None
+    assert await pool.take(uid, key) is reader
+    assert await pool.take(uid, key) is None
+    await pool.close()
+    assert not reader.closed and not reader.prompts
+    await reader.aclose()
+
+
+async def test_abandoned_preparation_expires_without_synthesis():
+    pool = PreparedReaders(lifetime=0.01)
+    uid = uuid4()
+    reader = FakeProvider(SimpleNamespace(in_transaction=lambda: False))
+    slot = pool.start(uid, lambda: reader)
+    await asyncio.wait_for(slot.task, timeout=1)
+    assert reader.closed and not reader.prompts
+    assert pool.start(uid, lambda: reader) is not None
+    await pool.close()
+
+
+async def test_failed_handshake_falls_back_without_sending_text():
+    async def unavailable():
+        raise SpeechStreamError("failed")
+
+    pool = PreparedReaders()
+    uid = uuid4()
+    reader = FakeProvider(None)
+    reader.preconnect = unavailable
+    slot = pool.start(uid, lambda: reader)
+    slot.target = uuid4(), uuid4(), 0
+    assert await pool.take(uid, slot.target) is None
+    await pool.close()
+
+
+@pytest.mark.parametrize("consent,requested", [(False, True), (True, False), (True, True)])
+async def test_only_current_authorized_answer_can_warm_a_reader(
+    client, practice, monkeypatch, consent, requested
+):
+    provider = practice.provider
+    if not consent:
+        await client.put("/api/v1/settings/speech", json={"qwen_read_aloud": False})
+    monkeypatch.setattr(sessions, "_evaluation_provider", lambda _: object())
+
+    async def grade(*_):
+        if consent and requested:
+            await asyncio.wait_for(provider.connected.wait(), timeout=1)
+        assert not provider.prompts
+        return sessions.TurnEvalLLMResult(
+            score=35,
+            strengths=[],
+            improvements=[],
+            needs_followup=True,
+            followup_question="你如何确认收益？",
+        )
+
+    monkeypatch.setattr(sessions, "_model_evaluation", grade)
+    path = practice.turn
+    data = {**STEP, "answer_text": "我测过延迟。", "prepare_read_aloud": requested}
+    try:
+        wrong = {**data, "expected_followup_index": 1}
+        assert (await client.post(path + "/answer", json=wrong)).status_code == 409
+        assert not provider.connected.is_set()
+        assert (await client.post(path + "/answer", json=data)).status_code == 200
+        assert provider.connected.is_set() == (consent and requested)
+        assert not provider.prompts
+        if consent and requested:
+            monkeypatch.setattr(routes, "_provider", lambda: pytest.fail("missed prepared socket"))
+            assert (await client.post(path + "/read-aloud", json=STEP)).status_code == 409
+            res = await client.post(path + "/read-aloud", json={"expected_followup_index": 1})
+            assert res.content == b"aabb" and provider.prompts == ["你如何确认收益？"]
+            assert provider.closed
+    finally:
+        await prepared_readers.close()
 
 
 async def test_dictation_is_a_draft_and_never_answers_or_scores(client, practice):

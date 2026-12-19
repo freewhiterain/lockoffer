@@ -19,6 +19,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
 from app.api.v1.auth import CurrentUser, Database, _auth_metadata
+from app.api.v1.interview_media import playback_preparation
 from app.core.responses import APIError, success_response
 from app.core.security import InvalidTokenError, decode_token
 from app.models import (
@@ -378,6 +379,7 @@ async def submit_interview_answer(
         user_id=user.id,
         answer_text=body.answer_text,
         expected_followup_index=body.expected_followup_index,
+        prepare_reader=playback_preparation(user) if body.prepare_read_aloud else None,
     )
     events = [_sse(result["event"], result)]
     if result.get("next_question"):

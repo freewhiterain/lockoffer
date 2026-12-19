@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from time import monotonic
@@ -19,8 +19,11 @@ from starlette.types import Message, Receive, Scope, Send
 from app.api.v1.auth import CurrentUser, Database, get_current_user
 from app.core.config import get_settings
 from app.core.responses import APIError
+from app.models import User
 from app.providers.qwen_stream import Dictation, QwenStream, SpeechStreamError
+from app.providers.speech import resolve_user_speech_config
 from app.services.interview_engine.media import MediaSlots, current_prompt
+from app.services.interview_engine.prepared_audio import Preparation, PromptKey, prepared_readers
 
 router = APIRouter(prefix="/sessions/{session_id}/turns/{turn_id}")
 slots = MediaSlots()
@@ -57,6 +60,16 @@ async def _until_one_finishes(*operations: Coroutine[Any, Any, None]) -> None:
 
 def _provider() -> QwenStream:
     return QwenStream(api_key=get_settings().dashscope_api_key.get_secret_value())
+
+
+def playback_preparation(user: User) -> Callable[[], Preparation | None] | None:
+    uid = user.id
+    if (
+        not get_settings().qwen_available(uid)
+        or not resolve_user_speech_config(user)["qwen_read_aloud"]
+    ):
+        return None
+    return lambda: prepared_readers.start(uid, _provider)
 
 
 async def _receive(socket: WebSocket, timeout: int) -> dict:
@@ -177,9 +190,10 @@ async def dictate(socket: WebSocket, session_id: UUID, turn_id: UUID, db: Databa
 
 
 class QuestionAudio(StreamingResponse):
-    def __init__(self, uid: UUID, prompt: str):
+    def __init__(self, uid: UUID, prompt: str, target: PromptKey | None = None):
         self.uid = uid
         self.prompt = prompt
+        self.target = target
         super().__init__(
             self._audio(),
             media_type="audio/pcm",
@@ -187,9 +201,14 @@ class QuestionAudio(StreamingResponse):
         )
 
     async def _audio(self):
-        async with aclosing(_provider().read_aloud(self.prompt)) as audio:
-            async for chunk in audio:
-                yield chunk
+        prepared = await prepared_readers.take(self.uid, self.target) if self.target else None
+        try:
+            async with aclosing((prepared or _provider()).read_aloud(self.prompt)) as audio:
+                async for chunk in audio:
+                    yield chunk
+        finally:
+            if prepared is not None:
+                await prepared.aclose()
 
     async def _send_audio(self, send: Send) -> None:
         # Wait for real audio before sending a 200. An interrupted body must not
@@ -226,4 +245,4 @@ async def read_aloud(
     prompt = await current_prompt(
         db, user, session_id, turn_id, body.expected_followup_index, "qwen_read_aloud"
     )
-    return QuestionAudio(uid, prompt)
+    return QuestionAudio(uid, prompt, (session_id, turn_id, body.expected_followup_index))

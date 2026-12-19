@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -44,6 +45,7 @@ from app.services.interview_engine.evaluation import (
 )
 from app.services.interview_engine.mock_evidence import persist_mock_interview_memory
 from app.services.interview_engine.practice_report import build_practice_report
+from app.services.interview_engine.prepared_audio import Preparation
 from app.services.interview_engine.public_blueprint import public_blueprint
 from app.services.interview_engine.question_bank import pick_bank_questions_for_slots
 from app.services.interview_engine.schedule import time_until_interview
@@ -612,6 +614,7 @@ async def answer_turn(
     audio_seconds: int | None = None,
     demo_transcript: bool = False,
     expected_followup_index: int | None = None,
+    prepare_reader: Callable[[], Preparation | None] | None = None,
 ) -> dict[str, Any]:
     session, turn = await lock_step(
         db,
@@ -628,9 +631,12 @@ async def answer_turn(
     provider = _evaluation_provider(await db.get(User, user_id))
     prompt = turn.question_text
     lease = await EvaluationLease.reserve(db, turn, user_id) if provider is not None else None
+    pending = None
     try:
         llm_result = None
         if lease is not None and provider is not None:
+            if prepare_reader:
+                pending = prepare_reader()
             llm_result = await _model_evaluation(provider, prompt, answer, guidance)
             session, turn = await lease.reclaim(db)
         question = _next_followup(turn, answer_text, len(answer.followups), llm_result, guidance)
@@ -654,11 +660,20 @@ async def answer_turn(
             evaluation["used_fallback"] = llm_result is None
             result = await _complete_turn(db, turn, score, evaluation)
         await db.commit()
+        if pending and result["current_turn_id"]:
+            pending.target = (
+                session_id,
+                UUID(result["current_turn_id"]),
+                result.get("followup_index", 0),
+            )
         return result
     except (asyncio.CancelledError, Exception):
         if lease is not None:
             await lease.release(db)
         raise
+    finally:
+        if pending and pending.target is None:
+            pending.cancel()
 
 
 async def _complete_turn(

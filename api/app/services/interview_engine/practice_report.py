@@ -45,6 +45,7 @@ class PracticeReport(AudioReviewReport):
     weak_topics: list[TopicRadarItem]
     turn_count: int
     answered_count: int
+    has_provisional_grades: bool = False
 
 
 def _turn_report(number: int, turn: InterviewTurn) -> AudioReviewTurnReport:
@@ -85,7 +86,8 @@ def _abilities(
         topic = TAXONOMY.get(turn.topic_key)
         if topic is None or turn.score is None or not turn.answer_text:
             continue
-        if (turn.evaluation_json or {}).get("skipped"):
+        evaluation = turn.evaluation_json or {}
+        if evaluation.get("skipped") or evaluation.get("provisional"):
             continue
         label = _TOPIC_AXIS.get(turn.topic_key)
         if label is None and topic.role_category != "behavior":
@@ -155,10 +157,13 @@ async def build_practice_report(
     if score is None:
         score = int(old.get("overall_score", old.get("total_score", 0)))
     is_demo = bool((session.blueprint_json or {}).get("demo_transcript"))
-    history = await compare_sessions(db, session, is_demo=is_demo)
     # Early demo sessions started at zero. All report links use one-based numbers.
     offset = 1 if any(turn.turn_index == 0 for turn in turns) else 0
     numbered_turns = [(turn.turn_index + offset, turn) for turn in turns]
+    estimates = {
+        number for number, turn in numbered_turns if (turn.evaluation_json or {}).get("provisional")
+    }
+    history = await compare_sessions(db, session, is_demo=is_demo, provisional=bool(estimates))
     answers = [_turn_report(number, turn) for number, turn in numbered_turns]
     radar = [
         TopicRadarItem(
@@ -180,15 +185,10 @@ async def build_practice_report(
 
     # Keep the original summary and topic selection when replaying legacy reports.
     if session.is_mock and not old:
-        estimates = {
-            number
-            for number, turn in numbered_turns
-            if (turn.evaluation_json or {}).get("provisional")
-        }
         candidates = [item for item in answered if item.turn_index not in estimates]
         summary = (
             f"本场有 {len(estimates)} 题因评分格式异常采用规则估分，总分仅供参考。"
-            "估分题不计入个人掌握度和错题本。"
+            "估分题不计入个人掌握度和错题本，本场不参与趋势比较。"
             if estimates
             else _practice_summary(answered, skipped)
         )
@@ -196,6 +196,7 @@ async def build_practice_report(
         summary = old.get("summary") or "本次练习已完成。复盘低分考点并用真实项目补充证据。"
         candidates = radar
     return PracticeReport(
+        has_provisional_grades=bool(estimates),
         overall_score=score,
         total_score=score,
         verdict="strong"

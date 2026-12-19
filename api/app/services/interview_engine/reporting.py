@@ -26,11 +26,11 @@ class Comparison:
 
 
 async def compare_sessions(
-    db: AsyncSession, session: InterviewSession, *, is_demo: bool = False
+    db: AsyncSession, session: InterviewSession, *, is_demo: bool = False, provisional: bool = False
 ) -> Comparison:
     """Compare earlier completed rounds only. Never mix roles, modes or demo sources."""
     when = session.completed_at or session.created_at
-    if when is None or session.total_score is None:
+    if when is None or session.total_score is None or provisional:
         return Comparison(None, [], [None] * len(ABILITY_DIMENSIONS))
 
     row = InterviewSession
@@ -50,6 +50,7 @@ async def compare_sessions(
         row.id != session.id,
     )
     if session.is_mock:
+        query = query.where(row.report_json["has_provisional_grades"].as_boolean().is_not(True))
         blueprint = session.blueprint_json or {}
         for key in ("role_category", "mode"):
             query = query.where(row.blueprint_json[key].astext == blueprint.get(key))

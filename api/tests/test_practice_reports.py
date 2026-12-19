@@ -80,6 +80,8 @@ async def test_only_prior_comparable_rounds_contribute_to_history(db_session):
     add(-5, 74, mode="voice")
     add(-4, 75, kind="real_audio_review")
     add(-3, 76, demo=True)
+    estimate = add(-2, 20)
+    estimate.report_json["has_provisional_grades"] = True
     current = add(0, 83)
     add(5, 85)
     await db_session.flush()
@@ -90,6 +92,19 @@ async def test_only_prior_comparable_rounds_contribute_to_history(db_session):
     assert [t.session_id for t in result.trend] == [first.id, second.id, current.id]
     assert [t.score for t in result.trend] == [41, 0, 83]
     assert result.historical_avg == [None, None, 55, 20, None, None]
+    approx = InterviewTurn(
+        turn_index=1,
+        topic_key="mysql.index",
+        question_text="如何查索引？",
+        answer_text="通过执行计划查看。",
+        score=63,
+        evaluation_json={"provisional": True},
+    )
+    report = await build_practice_report(db_session, current, [approx])
+    assert report.has_provisional_grades and not report.mastery_trend
+    assert report.previous_score is None and report.comparable_sessions == 0
+    assert report.general_abilities.evidence_turns["专业深度"] == []
+    assert report.general_abilities.current == [None] * 6
 
 
 async def test_evidence_is_limited_to_graded_answers_and_spoken_time(db_session):

@@ -5,6 +5,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import httpx
 import pytest
 from fastapi import BackgroundTasks
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -292,6 +293,40 @@ async def test_invalid_model_result_uses_local_score_without_resending(practice,
     async with factory() as reader:
         row = await reader.get(InterviewTurn, target["turn_id"])
         assert row.evaluation_id is None and row.evaluation_expires_at is None
+
+
+@pytest.mark.parametrize("failure", [TimeoutError, httpx.ConnectError, httpx.ReadTimeout])
+async def test_transport_failure_cannot_grade_or_advance_a_candidate(
+    practice, monkeypatch, failure
+):
+    factory, target = practice
+
+    class Unavailable(MockLLMProvider):
+        attempts = 0
+
+        async def complete_structured(self, *args, **kwargs):
+            self.attempts += 1
+            raise failure("private upstream detail")
+
+    provider = Unavailable()
+    monkeypatch.setattr(sessions, "_evaluation_provider", lambda user: provider)
+    async with factory() as db:
+        with pytest.raises(APIError) as error:
+            await sessions.answer_turn(
+                db,
+                **target,
+                expected_followup_index=0,
+                answer_text="我检查接口并做了测试，耗时从100ms下降到50ms。" * 4,
+            )
+    assert error.value.status_code == 503 and error.value.code == 50303
+    assert "private" not in error.value.message and provider.attempts == 1
+    async with factory() as db:
+        turn = await db.get(InterviewTurn, target["turn_id"])
+        assert turn.evaluation_id is None and turn.score is None and turn.answer_text is None
+        assert turn.followups_json == [] and turn.evaluation_json is None
+    healthy = MockLLMProvider([_response()])
+    monkeypatch.setattr(sessions, "_evaluation_provider", lambda user: healthy)
+    assert (await _submit(factory, target, healthy))["score"] == 84
 
 
 async def test_interrupted_write_clears_only_its_reservation(practice, monkeypatch):

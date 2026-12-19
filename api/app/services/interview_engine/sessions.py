@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+import httpx
 from fastapi import BackgroundTasks
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -609,8 +610,12 @@ async def _model_evaluation(
             reference_outline=guidance.reference_outline,
             llm_provider=provider,
         )
-    except Exception:
-        # Structured output failures and timeouts use deterministic local scoring.
+    except (TimeoutError, httpx.HTTPError):
+        # An outage says nothing about the candidate. Keep their current step
+        # available and let them decide whether to make another paid request.
+        raise APIError(503, 50303, "评分服务暂时不可用，本题未提交。请稍后重试。") from None
+    except ValueError:
+        # Malformed structured responses retain the existing local estimate.
         return None
 
 

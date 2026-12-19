@@ -71,7 +71,7 @@ export default function InterviewSessionPage() {
       </div>
     );
   function reconcile(error: unknown): never {
-    if (error instanceof ApiError && error.status < 500) {
+    if (error instanceof ApiError && (error.status < 500 || error.code === 50303)) {
       if (error.status === 409) reload();
       throw error;
     }

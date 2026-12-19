@@ -259,6 +259,32 @@ describe("模拟面试", () => {
     expect(answers).toEqual([{ expected_followup_index: 1, answer_text: "双方同意分批发布" }]);
     await waitFor(() => expect(nav.replace).toHaveBeenCalledWith("/interviews/abc/report"));
   });
+  it("评分超时保留草稿，不自动重试或重放", async () => {
+    const user = userEvent.setup();
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      calls.push(url);
+      if (url.endsWith("/answer")) {
+        return Response.json({ code: 50303, message: "本题未提交，请稍后重试。" }, { status: 503 });
+      }
+      return ok({
+        session: { status: "active", interview_type: "tech_1" },
+        current_turn_id: "first",
+        turns: [{
+          id: "first", turn_index: 1, status: "active", topic_key: "beh.conflict",
+          question_text: "你如何化解冲突？", followups: [],
+        }],
+      });
+    });
+    render(<Session />);
+    const draft = await screen.findByRole("textbox", { name: "你的回答" });
+    await user.type(draft, "先厘清目标");
+    await user.click(screen.getByRole("button", { name: "提交回答" }));
+    expect(await screen.findByText("本题未提交，请稍后重试。")).toBeVisible();
+    expect(draft).toHaveValue("先厘清目标");
+    expect(draft).toBeEnabled();
+    expect(calls).toHaveLength(2);
+  });
   it.each([true, false])("提交回执中断时只核对进度，服务端已推进为 %s", async (advanced) => {
     const user = userEvent.setup();
     let submits = 0;

@@ -71,7 +71,13 @@ async def test_snapshot_event_and_playback_agree_but_grading_uses_only_current_a
     await db_session.commit()
     first, second = (turn.id for turn in turns)
     grade = json.dumps(
-        dict(score=80, needs_followup=False, followup_question=None, strengths=[], improvements=[])
+        dict(
+            score="含糊",
+            needs_followup=False,
+            followup_question=None,
+            strengths=[],
+            improvements=[],
+        )
     )
     provider = MockLLMProvider([grade, grade])
     monkeypatch.setattr(sessions, "_evaluation_provider", lambda _: provider)
@@ -93,6 +99,8 @@ async def test_snapshot_event_and_playback_agree_but_grading_uses_only_current_a
     assert spoken.startswith("刚才你提到了 Redis")
     result = await answer(second, "重放日志。")
     assert result["session_complete"]
+    assert result["score"] == 80
+    assert not result["evaluation"]["used_fallback"]
     payload = provider.requests[-1][-1]["content"]
     assert ORIGINAL in payload and "重放日志" in payload
     assert "缓存商品" not in payload and "刚才你提到" not in payload

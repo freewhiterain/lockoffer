@@ -1,10 +1,13 @@
 """The grader classifies evidence. Only the application calculates percentages."""
 
+import json
 from typing import get_args
 
 import pytest
 
+from app.providers.llm import MockLLMProvider
 from app.services.interview_engine.assessment import BANDS, GRADING_SCALE, Band, resolve_score
+from app.services.interview_engine.evaluation import evaluate_answer_with_llm
 
 
 def test_every_open_band_has_one_documented_value():
@@ -37,3 +40,45 @@ def test_credit_uses_original_order_and_sum_of_weights(weights, marks, expected)
 def test_incomplete_or_incompatible_marks_cannot_change_the_denominator(marks, length):
     with pytest.raises(ValueError):
         resolve_score(marks, [{"weight": 1}] * length)
+
+
+def _model(score):
+    return MockLLMProvider(
+        [
+            json.dumps(
+                dict(
+                    score=score,
+                    evidence=[],
+                    improvements=[],
+                    needs_followup=False,
+                    followup_question=None,
+                )
+            )
+        ]
+    )
+
+
+async def _grade(model):
+    return await evaluate_answer_with_llm(
+        question_text="分别解释原因和应对办法。",
+        answer_text="我先说明原因。",
+        followups=[dict(question="如何处理？", answer="我不知道。")],
+        rubric=[dict(point="原因", weight=7), dict(point="处理", weight=3)],
+        llm_provider=model,
+    )
+
+
+@pytest.mark.parametrize("bad", [70, "完整", ["全"], ["全", "无", "半"], ["全", 0], ["错", "对"]])
+async def test_invalid_marks_cannot_bypass_model_contract_or_retry(bad):
+    model = _model(bad)
+    with pytest.raises(ValueError):
+        await _grade(model)
+    assert len(model.requests) == 1
+
+
+async def test_decline_stops_followups_without_erasing_earlier_credit():
+    model = _model(["全", "无"])
+    grade = await _grade(model)
+    assert grade.score == 70
+    assert "最多还能追问0次" in model.requests[0][0]["content"]
+    assert "我先说明原因" in model.requests[0][1]["content"]

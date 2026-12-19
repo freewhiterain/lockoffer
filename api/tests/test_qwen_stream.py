@@ -25,6 +25,8 @@ class Replay:
         self.sent = []
         self.frames = asyncio.Queue()
         self.closed = False
+        self.opens = 0
+        self.closes = 0
 
     def queue(self, *frames):
         for frame in frames:
@@ -43,6 +45,7 @@ class Replay:
         return frame
 
     async def close(self):
+        self.closes += 1
         self.closed = True
 
 
@@ -54,6 +57,7 @@ def socket(monkeypatch):
         assert url == "wss://dashscope.aliyuncs.com/api-ws/v1/inference"
         assert kwargs["additional_headers"]["Authorization"] == "Bearer test-only"
         assert not replay.closed
+        replay.opens += 1
         return replay
 
     monkeypatch.setattr(qwen, "connect", connect)
@@ -207,10 +211,110 @@ async def test_tts_deduplicates_cumulative_metrics_and_preserves_pcm_samples(soc
     stats = caplog.records[0].speech
     assert stats["task_id"] == start["header"]["task_id"]
     assert stats["usage"] == {"input_tokens": 9, "characters": 12}
-    assert 0 <= stats["ready_ms"] <= stats["first_ms"] <= stats["total_ms"]
+    assert stats["preconnected"] is False and stats["preconnect_ms"] is None
+    assert 0 <= stats["connected_ms"] <= stats["ready_ms"] <= stats["first_ms"] <= stats["total_ms"]
     assert not any(
         secret in caplog.text + str(stats) for secret in ["sensitive", "私人问题", "test-only"]
     )
+
+
+async def test_tts_preconnect_only_handshakes_then_transfers_ownership(socket, caplog):
+    caplog.set_level(logging.INFO, logger=qwen.__name__)
+    provider = qwen.QwenStream("test-only")
+    await provider.preconnect()
+    with pytest.raises(qwen.SpeechStreamError):
+        await provider.preconnect()
+    assert socket.opens == 1 and not socket.sent and not socket.closed
+    assert not caplog.records
+
+    socket.queue(event("task-started"), b"aa", event("task-finished"))
+    playback = provider.read_aloud("已确认的题目")
+    assert await anext(playback) == b"aa"
+    await provider.aclose()
+    assert not socket.closed
+    assert [chunk async for chunk in playback] == []
+    assert socket.opens == socket.closes == 1
+    assert [frame["header"]["action"] for frame in socket.sent] == [
+        "run-task",
+        "continue-task",
+        "finish-task",
+    ]
+    assert socket.sent[1]["payload"]["input"] == {"text": "已确认的题目"}
+    assert len(caplog.records) == 1
+    stats = caplog.records[0].speech
+    assert stats["preconnected"] is True and stats["preconnect_ms"] >= 0
+    assert 0 <= stats["connected_ms"] <= stats["ready_ms"] <= stats["first_ms"]
+
+
+async def test_unused_preconnection_is_discarded_once_without_starting_a_task(socket, caplog):
+    caplog.set_level(logging.INFO, logger=qwen.__name__)
+    provider = qwen.QwenStream("test-only")
+    await provider.preconnect()
+    await provider.aclose()
+    await provider.aclose()
+    with pytest.raises(qwen.SpeechStreamError):
+        await anext(provider.read_aloud("过期题目"))
+    assert socket.opens == socket.closes == 1
+    assert not socket.sent and not caplog.records
+
+
+async def test_preconnected_tts_does_not_retry_failed_start(socket):
+    provider = qwen.QwenStream("test-only")
+    await provider.preconnect()
+    socket.queue(OSError("lost connection"))
+    with pytest.raises(qwen.SpeechStreamError):
+        await anext(provider.read_aloud("题目"))
+    await provider.aclose()
+    assert socket.opens == socket.closes == 1
+    assert [frame["header"]["action"] for frame in socket.sent] == ["run-task"]
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_preconnect_cancellation_or_late_handshake_never_leaks(socket, monkeypatch, cancel):
+    started, release = asyncio.Event(), asyncio.Event()
+    connect = qwen.connect
+
+    async def delayed(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return await connect(*args, **kwargs)
+
+    monkeypatch.setattr(qwen, "connect", delayed)
+    provider = qwen.QwenStream("test-only")
+    pending = asyncio.create_task(provider.preconnect())
+    await started.wait()
+    with pytest.raises(qwen.SpeechStreamError):
+        await provider.preconnect()
+    with pytest.raises(qwen.SpeechStreamError):
+        await anext(provider.read_aloud("未就绪"))
+    if cancel:
+        pending.cancel()
+    await provider.aclose()
+    release.set()
+    with pytest.raises(asyncio.CancelledError if cancel else qwen.SpeechStreamError):
+        await pending
+    assert socket.opens == socket.closes == (0 if cancel else 1)
+    assert not socket.sent
+
+
+async def test_dictation_and_subsequent_questions_use_fresh_sockets(monkeypatch):
+    warm, mic, next_question = Replay(), Replay(), Replay()
+    sockets = iter([warm, mic, next_question])
+
+    async def connect(*args, **kwargs):
+        return next(sockets)
+
+    monkeypatch.setattr(qwen, "connect", connect)
+    provider = qwen.QwenStream("test-only")
+    await provider.preconnect()
+    mic.queue(event("task-started"))
+    async with provider.dictation():
+        assert not warm.sent
+    assert mic.closed and not warm.closed
+    for socket, sample in [(warm, b"aa"), (next_question, b"bb")]:
+        socket.queue(event("task-started"), sample, event("task-finished"))
+        assert [chunk async for chunk in provider.read_aloud("题目")] == [sample]
+        assert socket.closes == 1
 
 
 @pytest.mark.parametrize(

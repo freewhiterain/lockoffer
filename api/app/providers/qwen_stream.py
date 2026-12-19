@@ -69,6 +69,8 @@ class _Metrics:
     model: str
     task_id: str = field(default_factory=lambda: uuid4().hex)
     started: float = field(default_factory=time.monotonic)
+    preconnect_ms: int | None = None
+    connected_ms: int | None = None
     ready_ms: int | None = None
     first_ms: int | None = None
     finish_ms: int | None = None
@@ -95,6 +97,9 @@ class _Metrics:
             "status": self.status,
             "usage": self.usage,
             "audio_ms": self.audio_bytes // (32 if self.model == ASR_MODEL else 48),
+            "preconnected": self.preconnect_ms is not None,
+            "preconnect_ms": self.preconnect_ms,
+            "connected_ms": self.connected_ms,
             "ready_ms": self.ready_ms,
             "first_ms": self.first_ms,
             "total_ms": total,
@@ -280,30 +285,71 @@ def _split_pcm(audio: bytes, *, first: bool) -> tuple[bytes, bytes]:
     return audio[:size], audio[size:]
 
 
+async def _close_socket(socket: ClientConnection) -> None:
+    with suppress(OSError, WebSocketException):
+        await socket.close()
+
+
 class QwenStream:
     def __init__(self, api_key: str) -> None:
         self._api_key = api_key.strip()
         if not self._api_key or not self._api_key.isascii() or not self._api_key.isprintable():
             raise SpeechStreamError("Missing or invalid speech credential")
+        self._prepared: tuple[ClientConnection, int] | None = None
+        self._preparing = False
+        self._closed = False
+
+    async def _connect(self) -> ClientConnection:
+        # An explicit host prevents redirects to another origin.
+        return await _io(
+            connect(
+                f"wss://{_HOST}/api-ws/v1/inference",
+                host=_HOST,
+                additional_headers={"Authorization": "Bearer " + self._api_key},
+                open_timeout=10,
+                close_timeout=1,
+                proxy=None,
+                compression=None,
+                logger=_wire_logger,
+            )
+        )
+
+    async def preconnect(self) -> None:
+        """Prepare one TTS socket. Only read_aloud may start a task or send text."""
+        if self._closed or self._preparing or self._prepared is not None:
+            raise SpeechStreamError("Cannot prepare another speech connection")
+        self._preparing = True
+        try:
+            started = time.monotonic()
+            socket = await self._connect()
+            if self._closed:
+                await _close_socket(socket)
+                raise SpeechStreamError("Speech connection was released")
+            self._prepared = socket, round((time.monotonic() - started) * 1000)
+        finally:
+            self._preparing = False
+
+    async def aclose(self) -> None:
+        """Release an unused connection. A stream that claimed it owns its cleanup."""
+        self._closed = True
+        prepared, self._prepared = self._prepared, None
+        if prepared is not None:
+            await _close_socket(prepared[0])
 
     @asynccontextmanager
     async def _task(self, model: str) -> AsyncIterator[_Task]:
+        if self._closed or (model == TTS_MODEL and self._preparing):
+            raise SpeechStreamError("Speech connection is unavailable")
+        # Start the deadline and latency clock at consumption, excluding any idle time.
         metrics = _Metrics(model)
         socket = None
         try:
-            # An explicit host prevents redirects to another origin.
-            socket = await _io(
-                connect(
-                    f"wss://{_HOST}/api-ws/v1/inference",
-                    host=_HOST,
-                    additional_headers={"Authorization": "Bearer " + self._api_key},
-                    open_timeout=10,
-                    close_timeout=1,
-                    proxy=None,
-                    compression=None,
-                    logger=_wire_logger,
-                )
-            )
+            if model == TTS_MODEL and self._prepared is not None:
+                socket, metrics.preconnect_ms = self._prepared
+                self._prepared = None
+            else:
+                socket = await self._connect()
+            metrics.connected_ms = metrics.elapsed()
             task = _Task(socket, metrics)
             await task.start()
             yield task
@@ -313,8 +359,7 @@ class QwenStream:
         finally:
             metrics.report()
             if socket is not None:
-                with suppress(OSError, WebSocketException):
-                    await socket.close()
+                await _close_socket(socket)
 
     @asynccontextmanager
     async def dictation(self) -> AsyncIterator[Dictation]:

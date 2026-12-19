@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 ROOT = Path(__file__).resolve().parents[2] / "benchmarks" / "interview"
 SUITES = ("backend", "controls", "transfer")
+SETS = {"all": SUITES, "calibration": ("backend", "controls"), "transfer": ("transfer",)}
 LADDER = ("giveup", "wrong", "fragment", "partial", "complete", "advanced")
 Identifier = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,40}$")]
 Text = Annotated[str, Field(min_length=1, max_length=2000)]

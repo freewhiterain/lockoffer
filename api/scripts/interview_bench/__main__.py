@@ -9,17 +9,16 @@ from pydantic import ValidationError
 
 from scripts.interview_bench.live import run_live
 from scripts.interview_bench.metrics import compare_runs
+from scripts.interview_bench.replay import read_report
 from scripts.interview_bench.report import render
-from scripts.interview_bench.suite import SUITES, fingerprint, load_suite
-
-SETS = {"all": SUITES, "calibration": ("backend", "controls"), "transfer": ("transfer",)}
+from scripts.interview_bench.suite import SETS, fingerprint, load_suite
 
 
 def _arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--live", action="store_true", help="call the configured paid model")
-    source.add_argument("--replay", type=Path, help="render previously recorded JSON offline")
+    source.add_argument("--replay", type=Path, help="recheck saved model responses offline")
     parser.add_argument("--suite", choices=SETS, default="all")
     parser.add_argument("--mode", choices=("text", "voice"), default="text")
     parser.add_argument("--repeat", type=int, choices=range(1, 6), default=1)
@@ -32,13 +31,6 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     if not args.live and not args.replay and (args.out or args.baseline or args.strict):
         parser.error("use --live or --replay to produce a report")
     return args
-
-
-def _read(path: Path) -> dict:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or data.get("version") != 1 or not data.get("rows"):
-        raise ValueError("invalid report")
-    return data
 
 
 def _live(args: argparse.Namespace, baseline: dict | None) -> dict | None:
@@ -64,10 +56,10 @@ def _live(args: argparse.Namespace, baseline: dict | None) -> dict | None:
 
 
 def execute(args: argparse.Namespace) -> int:
-    baseline = _read(args.baseline) if args.baseline else None
+    baseline = read_report(args.baseline) if args.baseline else None
     if args.out:
         args.out.mkdir(parents=True, exist_ok=False)
-    report = _read(args.replay) if args.replay else _live(args, baseline)
+    report = read_report(args.replay) if args.replay else _live(args, baseline)
     if report is None:
         return 0
     regressions = compare_runs(report, baseline) if baseline else []

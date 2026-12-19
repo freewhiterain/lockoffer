@@ -3,32 +3,32 @@
 from __future__ import annotations
 
 import time
-from dataclasses import asdict, dataclass, field
 from typing import Any
 
 import httpx
+from pydantic import BaseModel, ConfigDict, NonNegativeInt
 
 from app.providers.llm import LLMProvider
 from app.services.interview_engine.evaluation import (
-    TurnEvalLLMResult,
     evaluate_answer_with_llm,
     grounded_strengths,
 )
-from scripts.interview_bench.suite import Case, Group
+from scripts.interview_bench.suite import Case, Group, Score
 
 
-@dataclass
-class Observation:
-    score: int | None = None
-    followups: list[str] = field(default_factory=list)
-    replies: list[str] = field(default_factory=list)
-    strengths: list[str] = field(default_factory=list)
-    quotes: list[str] = field(default_factory=list)
-    improvements: list[str] = field(default_factory=list)
-    issues: list[str] = field(default_factory=list)
+class Observation(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    score: Score | None = None
+    followups: list[str] = []
+    replies: list[str] = []
+    strengths: list[str] = []
+    quotes: list[str] = []
+    improvements: list[str] = []
+    issues: list[str] = []
     error: str | None = None
-    latencies_ms: list[int] = field(default_factory=list)
-    calls: list[dict[str, Any]] = field(default_factory=list)
+    latencies_ms: list[NonNegativeInt] = []
+    calls: list[dict[str, NonNegativeInt | str]] = []
 
     def row(self, group: Group, case: Case, run: int) -> dict[str, Any]:
         return dict(
@@ -41,21 +41,19 @@ class Observation:
             max_score=case.max_score,
             expect_followup=case.followup,
             reason=case.reason,
-            **asdict(self),
+            **self.model_dump(),
         )
 
 
-def _feedback(obs: Observation, result: TurnEvalLLMResult, answer: str) -> None:
-    obs.score = result.score
-    obs.quotes = result.strength_quotes
-    obs.strengths = result.strengths
-    obs.improvements = [line for line in result.improvements if line.strip()]
-    kept = grounded_strengths(answer, result.score, result.strengths, result.strength_quotes)
+def _feedback(obs: Observation, answer: str) -> None:
+    if obs.score is None:
+        raise ValueError("missing score")
+    kept = grounded_strengths(answer, obs.score, obs.strengths, obs.quotes)
     if len(kept) != len(obs.strengths) or len(kept) != len(obs.quotes):
         obs.issues.append("优点或引文未通过原话校验")
-    if result.score >= 75 and not kept:
+    if obs.score >= 75 and not kept:
         obs.issues.append("高分缺少有效引文")
-    if result.score < 75 and not obs.improvements:
+    if obs.score < 75 and not any(line.strip() for line in obs.improvements):
         obs.issues.append("低分缺少模型改进建议")
 
 
@@ -64,11 +62,18 @@ def targets_gap(question: str, case: Case) -> bool:
     return any(term.casefold() in text for term in case.targets)
 
 
-def _review(obs: Observation, case: Case) -> None:
+def review(obs: Observation, case: Case) -> None:
+    """Recompute all individual checks identically in live runs and offline replays."""
+    obs.issues.clear()
+    if obs.error == "NotRun":
+        obs.issues.append("服务拒绝请求，后续样本未运行")
+        return
     if obs.error:
         obs.issues.append("未取得有效终分")
-    elif obs.score is not None and not case.min_score <= obs.score <= case.max_score:
-        obs.issues.append("终分超出预期区间")
+    else:
+        _feedback(obs, "\n".join([case.answer, *obs.replies]))
+        if not case.min_score <= obs.score <= case.max_score:
+            obs.issues.append("终分超出预期区间")
     if len(obs.followups) != int(case.followup):
         obs.issues.append("追问次数不符")
     if case.targets and obs.followups and not targets_gap(obs.followups[0], case):
@@ -91,7 +96,10 @@ async def _exchange(provider: LLMProvider, group: Group, case: Case, obs: Observ
         finally:
             obs.latencies_ms.append(round((time.perf_counter() - start) * 1000))
         if not result.needs_followup:
-            _feedback(obs, result, "\n".join([case.answer, *obs.replies]))
+            obs.score = result.score
+            obs.quotes = result.strength_quotes
+            obs.strengths = result.strengths
+            obs.improvements = [line for line in result.improvements if line.strip()]
             return
         question = result.next_question([group.question, *obs.followups], latest)
         if not question:
@@ -118,5 +126,5 @@ async def grade(provider: LLMProvider, group: Group, case: Case) -> Observation:
     except (TimeoutError, httpx.HTTPError, ValueError) as exc:
         # Never include request headers, credentials or upstream error bodies.
         obs.error = type(exc).__name__
-    _review(obs, case)
+    review(obs, case)
     return obs

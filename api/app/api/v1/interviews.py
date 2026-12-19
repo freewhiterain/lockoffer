@@ -366,6 +366,7 @@ async def save_post_interview_checklist(
 
 @router.post("/sessions/{session_id}/turns/{turn_id}/answer")
 async def submit_interview_answer(
+    request: Request,
     session_id: UUID,
     turn_id: UUID,
     body: InterviewTurnAnswerBody,
@@ -380,6 +381,7 @@ async def submit_interview_answer(
         answer_text=body.answer_text,
         expected_followup_index=body.expected_followup_index,
         prepare_reader=playback_preparation(user) if body.prepare_read_aloud else None,
+        live_client=getattr(request.app.state, "live_grading", None),
     )
     events = [_sse(result["event"], result)]
     if result.get("next_question"):

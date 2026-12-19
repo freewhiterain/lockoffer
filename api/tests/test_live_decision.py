@@ -5,10 +5,39 @@ import json
 import httpx
 import pytest
 
+from app.core.config import Settings
 from app.models import InterviewTurn
-from app.providers.llm import OpenAICompatibleProvider
+from app.providers.llm import OpenAICompatibleProvider, live_grading_client
 from app.services.interview_engine.evaluation import TurnEvalLLMResult, TurnGuidance
 from app.services.interview_engine.sessions import _next_followup
+
+
+@pytest.mark.parametrize("configured", [True, False])
+async def test_default_live_pool_has_worker_lifetime_and_does_not_forward_cookies(configured):
+    endpoint = "https://api.deepseek.com"
+    config = Settings(
+        _env_file=None,
+        llm_provider="openai_compatible",
+        llm_model_fast="deepseek-flash",
+        llm_base_url=endpoint if configured else "https://vendor.example",
+    )
+    async with live_grading_client(config) as pool:
+        if not configured:
+            assert pool is None
+            return
+        assert pool and not pool.is_closed
+        pool.cookies.set("session", "first")
+        req = pool.build_request("POST", endpoint + "/chat/completions")
+        assert req.headers["Cookie"] == "session=first"
+        for hook in pool.event_hooks["request"]:
+            await hook(req)
+        assert "Cookie" not in req.headers
+        client = OpenAICompatibleProvider(
+            api_key="test", base_url=endpoint, default_model="deepseek-flash"
+        )
+        async with client.for_live_turn(pool)._client() as http:
+            assert http is pool
+    assert pool.is_closed
 
 
 @pytest.mark.parametrize(

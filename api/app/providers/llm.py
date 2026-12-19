@@ -18,6 +18,30 @@ from app.models import User
 
 ChatMessage = dict[str, str]
 ModelT = TypeVar("ModelT", bound=BaseModel)
+_DEEPSEEK_ENDPOINTS = {"https://api.deepseek.com", "https://api.deepseek.com/v1"}
+
+
+async def _omit_cookies(request: httpx.Request) -> None:
+    # Authorization is set per request. Never carry upstream session state to another turn.
+    request.headers.pop("Cookie", None)
+
+
+@asynccontextmanager
+async def live_grading_client(settings: Settings) -> AsyncIterator[httpx.AsyncClient | None]:
+    """A bounded, worker-local pool for the built-in live model only."""
+    if (
+        settings.llm_provider != "openai_compatible"
+        or settings.llm_base_url.rstrip("/") not in _DEEPSEEK_ENDPOINTS
+        or settings.llm_model_fast != "deepseek-flash"
+    ):
+        yield None
+        return
+    async with httpx.AsyncClient(
+        limits=httpx.Limits(max_connections=32, max_keepalive_connections=8, keepalive_expiry=60),
+        timeout=12,
+        event_hooks={"request": [_omit_cookies]},
+    ) as client:
+        yield client
 
 
 class StructuredOutputError(ValueError):
@@ -229,10 +253,12 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
         self._reasoning_effort = reasoning_effort
         self._interactive = False
 
-    def for_live_turn(self) -> OpenAICompatibleProvider:
+    def for_live_turn(self, pool: httpx.AsyncClient | None = None) -> OpenAICompatibleProvider:
         """Scope the latency preference to one request, even if the client is shared."""
         client = copy(self)
         client._interactive = True
+        if self._http_client is None and self._base_url in _DEEPSEEK_ENDPOINTS:
+            client._http_client = pool
         return client
 
     @asynccontextmanager
@@ -273,7 +299,7 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
             and structured
             and effort is None
             and selected_model == "deepseek-flash"
-            and self._base_url in {"https://api.deepseek.com", "https://api.deepseek.com/v1"}
+            and self._base_url in _DEEPSEEK_ENDPOINTS
         ):
             payload["thinking"] = {"type": "disabled"}
             return payload

@@ -630,6 +630,7 @@ async def answer_turn(
     demo_transcript: bool = False,
     expected_followup_index: int | None = None,
     prepare_reader: Callable[[], Preparation | None] | None = None,
+    live_client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
     session, turn = await lock_step(
         db,
@@ -647,7 +648,7 @@ async def answer_turn(
     if (session.blueprint_json or {}).get("mode") == "voice" and isinstance(
         provider, OpenAICompatibleProvider
     ):
-        provider = provider.for_live_turn()
+        provider = provider.for_live_turn(live_client)
     prompt = turn.question_text
     lease = await EvaluationLease.reserve(db, turn, user_id) if provider is not None else None
     pending = None

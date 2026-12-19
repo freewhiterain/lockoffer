@@ -5,6 +5,7 @@ import re
 from collections import deque
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
+from copy import copy
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, TypeVar
 from urllib.parse import urlparse
@@ -226,6 +227,13 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
         self._http_client = http_client
         self._timeout = timeout
         self._reasoning_effort = reasoning_effort
+        self._interactive = False
+
+    def for_live_turn(self) -> OpenAICompatibleProvider:
+        """Scope the latency preference to one request, even if the client is shared."""
+        client = copy(self)
+        client._interactive = True
+        return client
 
     @asynccontextmanager
     async def _client(self) -> AsyncIterator[httpx.AsyncClient]:
@@ -260,6 +268,15 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
         if structured:
             payload["response_format"] = {"type": "json_object"}
         effort = self._reasoning_effort
+        if (
+            self._interactive
+            and structured
+            and effort is None
+            and selected_model == "deepseek-flash"
+            and self._base_url in {"https://api.deepseek.com", "https://api.deepseek.com/v1"}
+        ):
+            payload["thinking"] = {"type": "disabled"}
+            return payload
         if effort is None and "deepseek-flash" in selected_model.lower():
             effort = "low"
         if effort in {"low", "high", "max"}:

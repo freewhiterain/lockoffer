@@ -1,0 +1,70 @@
+"""Realtime defaults must never override an explicit model choice."""
+
+import json
+
+import httpx
+import pytest
+
+from app.models import InterviewTurn
+from app.providers.llm import OpenAICompatibleProvider
+from app.services.interview_engine.evaluation import TurnEvalLLMResult, TurnGuidance
+from app.services.interview_engine.sessions import _next_followup
+
+
+@pytest.mark.parametrize(
+    ("url", "model", "effort", "fast"),
+    [
+        ("https://api.deepseek.com", "deepseek-flash", None, True),
+        ("https://api.deepseek.com/v1/", "deepseek-flash", None, True),
+        ("https://api.deepseek.com", "deepseek-flash", "high", False),
+        ("https://vendor.example", "deepseek-flash", None, False),
+        ("https://api.deepseek.com", "other", None, False),
+    ],
+)
+async def test_only_official_flash_live_structured_call_can_skip_thinking(url, model, effort, fast):
+    requests = []
+
+    async def capture(request):
+        requests.append(json.loads(request.content))
+        result = dict(
+            needs_followup=False, followup_question=None, score=95, strengths=[], improvements=[]
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(result)}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(capture)) as http:
+        original = OpenAICompatibleProvider(
+            api_key="test",
+            default_model=model,
+            base_url=url,
+            http_client=http,
+            reasoning_effort=effort,
+        )
+        live = original.for_live_turn()
+        for provider in [live, original]:
+            await provider.complete_structured([], response_model=TurnEvalLLMResult)
+        await live.complete([])
+    first, ordinary, other = requests
+    assert "thinking" not in ordinary and "thinking" not in other
+    assert first["model"] == model
+    if fast:
+        assert first["thinking"] == {"type": "disabled"} and "reasoning_effort" not in first
+        assert ordinary["reasoning_effort"] == "low"
+    else:
+        assert first == ordinary
+        if effort:
+            assert first["reasoning_effort"] == effort
+
+
+@pytest.mark.parametrize(
+    ("text", "hint", "expected"),
+    [
+        ("这道题我不会，下一题。", "你会如何衡量上线效果？", None),
+        ("先查日志。", "你是如何定位慢查询的?", None),
+        ("不确定。", "参考答案：使用唯一约束。", None),
+        ("先排查。", "你检查了哪些指标？遇到过什么困难？", "你检查了哪些指标？"),
+    ],
+)
+def test_local_hints_obey_the_same_boundaries_as_live_questions(text, hint, expected):
+    turn = InterviewTurn(question_text="你是如何定位慢查询的？", followups_json=[])
+    guidance = TurnGuidance([], [hint], None)
+    assert _next_followup(turn, text, 0, None, guidance) == expected

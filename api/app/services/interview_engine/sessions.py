@@ -25,6 +25,7 @@ from app.models import (
 )
 from app.providers.llm import (
     LLMProvider,
+    OpenAICompatibleProvider,
     ProfiledLLMProvider,
     create_llm_provider,
     resolve_user_llm,
@@ -40,6 +41,7 @@ from app.services.interview_engine.directions import Direction, resolve_directio
 from app.services.interview_engine.evaluation import (
     TurnEvalLLMResult,
     TurnGuidance,
+    checked_followup,
     evaluate_answer_with_llm,
     supported_strengths,
 )
@@ -512,13 +514,14 @@ def _next_followup(
     llm_result: TurnEvalLLMResult | None,
     guidance: TurnGuidance,
 ) -> str | None:
-    if followup_count >= 2:
-        return None
+    asked = [turn.question_text, *(item["question"] for item in turn.followups_json or [])]
     if llm_result is not None:
-        asked = [turn.question_text, *(item["question"] for item in turn.followups_json or [])]
         return llm_result.next_question(asked, answer_text)
     if _is_vague(answer_text):
-        return _followup_question(turn, followup_count + 1, followup_hints=guidance.followup_hints)
+        proposed = _followup_question(
+            turn, followup_count + 1, followup_hints=guidance.followup_hints
+        )
+        return checked_followup(proposed, asked, answer_text)
     return None
 
 
@@ -629,6 +632,10 @@ async def answer_turn(
     )
     guidance = TurnGuidance.from_slot(_slot_metadata(session, turn.turn_index))
     provider = _evaluation_provider(await db.get(User, user_id))
+    if (session.blueprint_json or {}).get("mode") == "voice" and isinstance(
+        provider, OpenAICompatibleProvider
+    ):
+        provider = provider.for_live_turn()
     prompt = turn.question_text
     lease = await EvaluationLease.reserve(db, turn, user_id) if provider is not None else None
     pending = None

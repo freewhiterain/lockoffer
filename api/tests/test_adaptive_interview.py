@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.models import User
+from app.models import Application, JobDescription, User
 from app.providers.llm import MockLLMProvider
 from app.schemas.interviews import InterviewSessionCreateBody
 from app.services.interview_engine.blueprint import generate_questions, plan_blueprint
@@ -107,9 +107,10 @@ async def test_only_the_changed_or_leaking_prompts_are_replaced_locally():
 
 
 async def test_focus_uses_only_owners_gated_evidence_and_rotates_matching_questions(
-    db_session, api_user
+    db_session, api_user, client
 ):
-    api_user.target_level = "full_time"
+    saved = await client.patch("/api/v1/auth/me", json={"target_level": "auto"})
+    assert saved.json()["data"]["target_level"] == "auto"
     other = User(
         email="other@example.org", name="另一位", password_hash="unused", target_level="full_time"
     )
@@ -162,3 +163,38 @@ async def test_focus_uses_only_owners_gated_evidence_and_rotates_matching_questi
     await add_miss(0)
     assert await start(api_user) == ("gap", 1, easy)
     assert await start(other) == ("", 2, medium)
+    sessions = "/api/v1/interviews/sessions"
+    request = body.model_dump(mode="json")
+    practice = await client.post(sessions, json=request)
+    assert practice.json()["data"]["turns"][0]["difficulty_level"] == 1
+    await client.patch("/api/v1/auth/me", json={"target_level": "senior"})
+    advanced = await client.post(sessions, json=request)
+    assert advanced.json()["data"]["turns"][0]["difficulty_level"] == 3
+
+
+@pytest.mark.parametrize("employment_type", ["internship", "campus"])
+async def test_auto_level_still_respects_a_linked_entry_level_job(
+    client, db_session, api_user, employment_type
+):
+    saved = await client.patch("/api/v1/auth/me", json={"target_level": "auto"})
+    assert saved.status_code == 200
+    job = JobDescription(
+        user_id=api_user.id,
+        title="后端工程师",
+        company="测试公司",
+        employment_type=employment_type,
+        role_category="backend",
+        raw_text="Redis",
+        parsed_requirements=[],
+    )
+    db_session.add(job)
+    await db_session.flush()
+    application = Application(user_id=api_user.id, job_id=job.id, stage="applied")
+    db_session.add(application)
+    await db_session.flush()
+    sessions = "/api/v1/interviews/sessions"
+    request = {"total_questions": 1, "focus_topic_keys": [TOPIC]}
+    standalone = await client.post(sessions, json=request)
+    linked = await client.post(sessions, json={**request, "application_id": str(application.id)})
+    assert standalone.json()["data"]["turns"][0]["difficulty_level"] == 2
+    assert linked.json()["data"]["turns"][0]["difficulty_level"] == 1

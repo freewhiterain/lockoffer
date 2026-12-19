@@ -83,6 +83,12 @@ class ProfilePatchBody(BaseModel):
     target_level: str | None = Field(default=None, max_length=32)
     preferences: dict[str, Any] | None = None
 
+    @field_validator("target_level")
+    @classmethod
+    def normalize_target_level(cls, value: str | None) -> str:
+        # Older forms sent null for "暂不指定". Omitted fields remain untouched.
+        return (value or "").strip() or "auto"
+
 
 def _auth_metadata(user: User) -> tuple[int, dict[str, dict[str, Any]]]:
     preferences = user.preferences if isinstance(user.preferences, dict) else {}

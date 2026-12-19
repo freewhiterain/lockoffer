@@ -29,7 +29,7 @@ function Profile() {
       const updated = await save<AuthUser>("/auth/me", "PATCH", {
         name,
         target_role: role || null,
-        target_level: fields.get("target_level") || null,
+        target_level: fields.get("target_level") ?? undefined,
       });
       const auth = loadAuthSession();
       if (auth && auth.user.id === updated.id) {
@@ -42,7 +42,7 @@ function Profile() {
   }
   if (profile.error) return <Notice retry={profile.reload}>{profile.error}</Notice>;
   if (!person) return <Loading />;
-  const level = person.target_level;
+  const level = person.target_level || "junior";
   return (
     <div className={s.profile}>
       <aside>
@@ -94,9 +94,8 @@ function Profile() {
           </label>
           <label className="field">
             求职阶段
-            <select name="target_level" defaultValue={level ?? ""}>
-              <option value="">暂不指定</option>
-              {level && !LEVEL_OPTIONS.some((option) => option.value === level) && (
+            <select name="target_level" defaultValue={level} aria-describedby="level-help">
+              {!LEVEL_OPTIONS.some((option) => option.value === level) && (
                 <option value={level}>{level}</option>
               )}
               {LEVEL_OPTIONS.map((item) => (
@@ -106,6 +105,9 @@ function Profile() {
               ))}
             </select>
           </label>
+          <small id="level-help" className="muted">
+            作答记录充足后，自动模式会调整薄弱考点的复练难度。关联实习或校招岗位时，按基础难度出题。
+          </small>
         </fieldset>
         {task.error && <Notice>{task.error}</Notice>}
         <div className={s.footer}>

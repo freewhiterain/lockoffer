@@ -219,6 +219,31 @@ it("保存资料时保留登录令牌，通知工作区同步", async () => {
   expect(sync).toHaveBeenCalledOnce();
 });
 
+it("自动调整难度保存为明确选项，再打开资料时仍能选回固定阶段", async () => {
+  const user = userEvent.setup();
+  let profile = person;
+  const calls = api((_, method, body) => {
+    if (method === "PATCH") profile = { ...profile, ...body };
+    return ok(profile);
+  });
+  open("profile");
+  const level = await screen.findByLabelText("求职阶段");
+  expect(level).toHaveValue("campus");
+  await user.selectOptions(level, "根据练习表现自动调整");
+  await user.click(button("保存资料"));
+  await screen.findByText("资料已保存");
+  expect(calls.at(-1)).toMatchObject({ method: "PATCH", body: { target_level: "auto" } });
+  expect(loadAuthSession()?.user.target_level).toBe("auto");
+  cleanup();
+  open("profile");
+  const saved = await screen.findByLabelText("求职阶段");
+  expect(saved).toHaveDisplayValue("根据练习表现自动调整");
+  await user.selectOptions(saved, "senior");
+  await user.click(button("保存资料"));
+  await screen.findByText("资料已保存");
+  expect(calls.at(-1)).toMatchObject({ method: "PATCH", body: { target_level: "senior" } });
+});
+
 it("测试已有模型并修改配置，保留未重新输入的密钥", async () => {
   const item = { ...custom, api_key_masked: "****1234", api_key_configured: true };
   const calls = api((url, method, body) => {

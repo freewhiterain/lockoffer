@@ -9,6 +9,7 @@ export const ROLE_OPTIONS = [
 ] as const;
 
 export const LEVEL_OPTIONS = [
+  { value: "auto", label: "根据练习表现自动调整" },
   { value: "intern", label: "实习生" },
   { value: "campus", label: "校招应届" },
   { value: "junior", label: "社招初级（1-3年）" },

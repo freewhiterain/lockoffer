@@ -173,6 +173,20 @@ async def test_profile_patch_preserves_private_auth_metadata(client: AsyncClient
 
 
 @pytest.mark.asyncio
+async def test_legacy_unspecified_level_saves_auto_without_changing_new_account_default(
+    client: AsyncClient, api_user: User
+) -> None:
+    assert api_user.target_level == "junior"
+    path = "/api/v1/auth/me"
+    legacy = await client.patch(path, json={"target_level": None})
+    assert legacy.status_code == 200
+    assert assert_envelope(legacy, code=0)["data"]["target_level"] == "auto"
+    renamed = await client.patch(path, json={"name": "学员"})
+    assert assert_envelope(renamed, code=0)["data"]["target_level"] == "auto"
+    assert assert_envelope(await client.get(path), code=0)["data"]["target_level"] == "auto"
+
+
+@pytest.mark.asyncio
 async def test_logout_invalidates_access_and_refresh_tokens(client: AsyncClient) -> None:
     data = await register(client)
     headers = {"Authorization": f"Bearer {data['access_token']}"}

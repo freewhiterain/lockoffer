@@ -118,6 +118,7 @@ def _feedback(row: dict, title: str) -> str:
         parts.extend((_line("追问", question), _line("补充", reply)))
     for key, label in (("strengths", "优点"), ("quotes", "原话"), ("improvements", "改进")):
         parts.extend(_line(label, item) for item in row.get(key, []))
+    parts.append(_line("复习提示", row.get("review_hint")))
     times = " + ".join(_duration(t) for t in row["latencies_ms"])
     counts = [item.get("total_tokens") for item in row["calls"]]
     tokens = " + ".join("—" if n is None else f"{int(n):,}" for n in counts)
@@ -225,7 +226,8 @@ def render(report: dict, baseline: dict | None = None) -> str:
   <p>{legend}。展开查看回答和反馈。</p>
   {_results(report["rows"], baseline)}
   <footer>
-    得分区间使用初拟规则，仍需人工校准。追问关键词仅作复核线索，原文匹配无法判断语义。
+    得分区间使用初拟规则，仍需人工校准。追问关键词和产品题数值建议仅作复核线索，
+    原文匹配无法判断语义。
     语音模式仅统计评分调用，不含录音、识别和朗读。
     <p>评测集 {_text(report["suite_hash"])}</p>
   </footer>

@@ -34,12 +34,14 @@ def _recheck_group(group: Group, run: int, index: dict) -> list[dict]:
     batch = []
     for case in group.cases:
         original = index.pop((f"{group.id}/{case.id}", run))
+        # Early v1 recordings omitted this field. Keep every other row check strict.
+        original = {"review_hint": None, **original}
         obs = Observation.model_validate({k: original[k] for k in Observation.model_fields})
         if obs.row(group, case, run) != original or len(obs.followups) != len(obs.replies):
             raise ValueError("recording does not match the test case")
         if (obs.score is None) != bool(obs.error):
             raise ValueError("invalid score or error")
-        review(obs, case)
+        review(obs, case, group)
         batch.append(obs.row(group, case, run))
     return batch
 

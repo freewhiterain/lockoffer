@@ -13,6 +13,7 @@ from app.services.interview_engine.evaluation import (
     evaluate_answer_with_llm,
     grounded_strengths,
 )
+from scripts.interview_bench.feedback import advice_issues
 from scripts.interview_bench.suite import Case, Group, Score
 
 
@@ -25,6 +26,7 @@ class Observation(BaseModel):
     strengths: list[str] = []
     quotes: list[str] = []
     improvements: list[str] = []
+    review_hint: str | None = None
     issues: list[str] = []
     error: str | None = None
     latencies_ms: list[NonNegativeInt] = []
@@ -63,7 +65,7 @@ def targets_gap(question: str, case: Case, step: int) -> bool:
     return any(term.casefold() in text for term in targets)
 
 
-def review(obs: Observation, case: Case) -> None:
+def review(obs: Observation, case: Case, group: Group) -> None:
     """Recompute all individual checks identically in live runs and offline replays."""
     obs.issues.clear()
     if obs.error == "NotRun":
@@ -73,6 +75,7 @@ def review(obs: Observation, case: Case) -> None:
         obs.issues.append("未取得有效终分")
     else:
         _feedback(obs, "\n".join([case.answer, *obs.replies]))
+        obs.issues.extend(advice_issues(group, obs.improvements, obs.review_hint))
         if not case.min_score <= obs.score <= case.max_score:
             obs.issues.append("终分超出预期区间")
     if len(obs.followups) != case.expected_turns:
@@ -102,6 +105,7 @@ async def _exchange(provider: LLMProvider, group: Group, case: Case, obs: Observ
             obs.quotes = result.strength_quotes
             obs.strengths = result.strengths
             obs.improvements = [line for line in result.improvements if line.strip()]
+            obs.review_hint = result.review_hint
             return
         question = result.next_question([group.question, *obs.followups], latest)
         if not question:
@@ -125,5 +129,5 @@ async def grade(provider: LLMProvider, group: Group, case: Case) -> Observation:
     except (TimeoutError, httpx.HTTPError, ValueError) as exc:
         # Never include request headers, credentials or upstream error bodies.
         obs.error = type(exc).__name__
-    review(obs, case)
+    review(obs, case, group)
     return obs

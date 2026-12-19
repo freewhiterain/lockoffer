@@ -63,6 +63,24 @@ async def test_absent_target_and_invented_quote_are_detected():
     assert any("关键词" in s for s in obs.issues)
 
 
+async def test_all_claims_are_checked_before_the_report_display_limit():
+    group = load_suite(("controls",))[0]
+    case = group.cases[3]
+    pairs = [
+        {"quote": "只保留已付款订单", "comment": "正确过滤"},
+        {"quote": "COUNT(DISTINCT buyer_id)", "comment": "统计独立买家"},
+        {"quote": "同一人下多单也只计一次", "comment": "解释去重"},
+    ]
+    payload = json.loads(result(90))
+    del payload["strengths"]
+    payload["evidence"] = pairs
+    good = json.dumps(payload)
+    pairs[2]["quote"] = "编造的第三条"
+    model = MockLLMProvider([good, json.dumps(payload)])
+    assert not (await grade(model, group, case)).issues
+    assert (await grade(model, group, case)).issues == ["优点或引文未通过原话校验"]
+
+
 @pytest.mark.parametrize("bad", ["oops", result(90, "重复追问？"), result(101)])
 async def test_invalid_grades_never_pass_or_use_local_fallback(bad):
     group = load_suite(("backend",))[0]

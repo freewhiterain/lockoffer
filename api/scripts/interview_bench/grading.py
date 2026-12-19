@@ -12,7 +12,7 @@ from app.providers.llm import LLMProvider
 from app.services.interview_engine.evaluation import (
     TurnEvalLLMResult,
     evaluate_answer_with_llm,
-    supported_strengths,
+    grounded_strengths,
 )
 from scripts.interview_bench.suite import Case, Group
 
@@ -50,7 +50,7 @@ def _feedback(obs: Observation, result: TurnEvalLLMResult, answer: str) -> None:
     obs.quotes = result.strength_quotes
     obs.strengths = result.strengths
     obs.improvements = [line for line in result.improvements if line.strip()]
-    kept = supported_strengths(answer, result.score, result.strengths, result.strength_quotes)
+    kept = grounded_strengths(answer, result.score, result.strengths, result.strength_quotes)
     if len(kept) != len(obs.strengths) or len(kept) != len(obs.quotes):
         obs.issues.append("优点或引文未通过原话校验")
     if result.score >= 75 and not kept:

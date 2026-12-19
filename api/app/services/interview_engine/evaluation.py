@@ -9,7 +9,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.core.config import get_settings
 from app.providers.llm import LLMProvider, create_llm_provider
@@ -18,14 +18,22 @@ from app.services.interview_engine.rubric import usable_rubric
 
 GRADING_SCALE = (
     "对照题干明确要求逐项核实，不能把额外知识或其他可行方案当成缺失项。"
-    "有采分表按权重计分。无采分表用以下分值校准：放弃或跑题0，核心概念颠倒10，"
-    "只答出零散事实30，方向正确但缺关键步骤55，核心正确却漏掉次要要求70，"
-    "要点齐全但依据含糊80，准确回答全部要求90，另有贴切验证或边界分析100。"
-    "65分达标，核心方案有误不能达标。简短准确不扣分，重复和篇幅不加分。"
+    "有采分表按已满足项的权重计分，附加项不作为必答或追问理由。"
+    "无采分表按完成度选档：放弃或跑题0，核心概念颠倒10，只有零散事实30，"
+    "正确完成约一半要求45至55，大部分已完成但缺一项65至75，要点齐全但依据含糊80。"
+    "准确答全就是90，超过90还须有超出题干且贴切的验证、反例或边界取舍，充分时100。"
+    "65分达标，核心方案有误不能达标。等价证据同分，简短准确不扣分，重复和篇幅不加分。"
 )
 
 
 def supported_strengths(
+    answer: str, score: int, comments: list[str], quotes: list[str]
+) -> list[str]:
+    """The interview report shows at most two supported claims."""
+    return grounded_strengths(answer, score, comments, quotes)[:2]
+
+
+def grounded_strengths(
     answer: str, score: int, comments: list[str], quotes: list[str]
 ) -> list[str]:
     """Keep only feedback backed by a literal excerpt of this attempt."""
@@ -39,7 +47,14 @@ def supported_strengths(
         if len(_compact(quote)) < 4:
             continue
         kept.append(f"{comment.strip()}（原话「{quote}」）")
-    return kept[:2]
+    return kept
+
+
+class StrengthEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    quote: str
+    comment: str
 
 
 class TurnEvalLLMResult(BaseModel):
@@ -49,10 +64,35 @@ class TurnEvalLLMResult(BaseModel):
     needs_followup: bool
     followup_question: str | None = Field(max_length=300)
     score: int = Field(ge=0, le=100)
-    strengths: list[str]
-    strength_quotes: list[str] = Field(default_factory=list)
+    evidence: list[StrengthEvidence]
     improvements: list[str]
     review_hint: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_legacy_feedback(cls, data: Any) -> Any:
+        """Older providers may still return parallel arrays. Never guess an alignment."""
+        if not isinstance(data, dict) or "evidence" in data or "strengths" not in data:
+            return data
+        values = data.copy()
+        comments = values.pop("strengths")
+        quotes = values.pop("strength_quotes", [])
+        if not isinstance(comments, list) or not isinstance(quotes, list):
+            raise ValueError("invalid feedback arrays")
+        if len(comments) != len(quotes):
+            quotes = [""] * len(comments)
+        values["evidence"] = [
+            {"quote": q, "comment": c} for q, c in zip(quotes, comments, strict=True)
+        ]
+        return values
+
+    @property
+    def strengths(self) -> list[str]:
+        return [item.comment for item in self.evidence]
+
+    @property
+    def strength_quotes(self) -> list[str]:
+        return [item.quote for item in self.evidence]
 
     def next_question(self, asked: list[str], latest_answer: str) -> str | None:
         if not self.needs_followup or not self.followup_question:
@@ -152,18 +192,19 @@ async def evaluate_answer_with_llm(
                 "原因和处理方向就算答全。不能要求扩展业务流程或穷举所有原因。\n"
                 "2. 说对了部分要点但还缺关键证据，必须追问。比如只讲两个概念中的一个、"
                 "只报优化数字没说怎么测、实现方案遗漏关键边界。"
-                "结合刚才的回答，用一个简短问句只问一个缺口，不提示答案，不重复已问的问题。"
-                "此时 needs_followup=true，给暂估分，反馈数组全部留空，review_hint=null。\n"
+                "结合刚才的回答，只选一个最重要的缺口提问，不列清单，不提示答案，不重复已问的问题。"
+                "此时 needs_followup=true，给暂估分，"
+                "evidence 和 improvements 为 []，review_hint=null。\n"
                 "3. 其余直接结算。结算时 needs_followup=false，followup_question=null。\n"
                 f"{GRADING_SCALE}\n"
-                "仅在结算时写反馈。最重要的优点和改进各写一条短句，各不超过35字。"
-                "已答全时改进留空，不能重复对方已说的内容当作建议。"
-                "每条 strengths 配一个能直接支持该判断的 strength_quotes，"
-                "从初答或后续回答逐字摘录4至32字连续原话，保留标点。"
-                "不可将参考答案冒认为对方所说。没有正确要点、核心概念说反时两数组都留空。"
-                "结算且低于75分时给一条可执行的改进建议。若已结束本题、低于75分且无参考答案，"
-                "在 review_hint 写一句针对原题的解题思路（80字内），不要编造候选人经历。"
-                "其余情况 review_hint 为 null。"
+                "结算时严格按以下字段给反馈：\n"
+                "evidence：只选最有价值的一条。quote 必须是候选人作答中的一段连续原话"
+                "（4至32字，保留标点空格），comment 只肯定这段话直接证明的一件事。"
+                "不可引用题干或参考资料。无正确要点或核心概念说反时写 []。\n"
+                "improvements：低于75分必须写一条针对缺口的具体改法，包括零分和放弃。"
+                "已答全写 []。不要重复已做到的事。优点和改法各不超过35字。\n"
+                "review_hint：低于75分且无参考答案时，另给一句原题解题思路（80字内），"
+                "不能代替 improvements，不要编造候选人经历。其余情况为 null。"
             ),
         },
         {

@@ -269,6 +269,37 @@ async def test_feedback_requires_literal_evidence_in_the_actual_answer(practice,
     assert not result["evaluation"]["used_fallback"]
 
 
+def test_live_feedback_schema_keeps_each_quote_with_its_claim():
+    result = sessions.TurnEvalLLMResult
+    schema = result.model_json_schema()["properties"]
+    assert "evidence" in schema and "strength_quotes" not in schema and "strengths" not in schema
+    output = json.loads(_response())
+    output.pop("strengths")
+    output["evidence"] = [
+        {"quote": "检查执行计划", "comment": "会看计划"},
+        {"quote": "比较慢查询日志", "comment": "会查日志"},
+    ]
+    grade = result.model_validate(output)
+    _, feedback = sessions._turn_score(
+        "我会比较慢查询日志。", grade, sessions.TurnGuidance([], None, None)
+    )
+    assert feedback["strengths"] == ["会查日志（原话「比较慢查询日志」）"]
+    with pytest.raises(ValueError):
+        result.model_validate(output | {"strengths": []})
+    with pytest.raises(ValueError):
+        result.model_validate(output | {"evidence": [{"comment": "无引文"}]})
+
+
+def test_misaligned_legacy_feedback_does_not_invent_pairs():
+    output = json.loads(_response())
+    output["strength_quotes"] = ["已看过执行计划", "全表扫描"]
+    model = sessions.TurnEvalLLMResult.model_validate(output)
+    _, feedback = sessions._turn_score(
+        "已看过执行计划，发现全表扫描", model, sessions.TurnGuidance([], None, None)
+    )
+    assert not feedback["strengths"]
+
+
 @pytest.mark.parametrize(
     ("score", "outline", "expected"),
     [(10, None, "AI 参考思路 · 先看执行计划"), (10, "题库原文", "题库原文"), (92, None, None)],

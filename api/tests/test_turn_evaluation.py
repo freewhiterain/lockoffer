@@ -230,6 +230,7 @@ async def test_only_one_new_requested_question_is_asked(
     assert result["session_complete"] == (expected is None)
     if not expected:
         assert not result["evaluation"]["used_fallback"]
+        assert bool(result["evaluation"].get("provisional")) is requested
 
 
 async def test_repeat_with_new_punctuation_ends_turn_and_keeps_candidate_data(
@@ -243,6 +244,10 @@ async def test_repeat_with_new_punctuation_ends_turn_and_keeps_candidate_data(
         await sessions.answer_turn(db, **target, answer_text=reply)
         result = await sessions.answer_turn(db, **target, answer_text="对比延迟直方图。")
     assert result["session_complete"] and result["score"] == 84
+    assert result["evaluation"]["provisional"] is True
+    async with factory() as db:
+        turn = await db.get(InterviewTurn, target["turn_id"])
+        assert _turn_observations(turn, 1) == []
     message = model.requests[1][-1]["content"]
     assert message.count("</untrusted_candidate_answer>") == 1
     assert (
@@ -318,6 +323,9 @@ def test_replaying_estimate_cannot_reinstate_provisional_evidence():
     )
     assert _turn_observations(turn, 1.0) == []
     turn.evaluation_json["retry_evaluation"]["used_fallback"] = False
+    turn.evaluation_json["retry_evaluation"]["same_scale"] = {"method": "unchanged"}
+    assert _turn_observations(turn, 1.0) == []
+    turn.evaluation_json["retry_evaluation"]["same_scale"] = {"method": "model"}
     turn.retry_answer_text = "补充执行计划中的扫描行数。"
     turn.retry_score = 87
     (new,) = _turn_observations(turn, 1.0)

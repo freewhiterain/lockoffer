@@ -30,10 +30,12 @@ def _answered(turn: InterviewTurn) -> bool:
 
 def provisional_retry(turn: InterviewTurn) -> bool:
     grade = turn.evaluation_json or {}
-    return (
-        bool(grade.get("provisional"))
-        and (grade.get("retry_evaluation") or {}).get("used_fallback") is not False
-    )
+    if not grade.get("provisional"):
+        return False
+    # An exact re-submission preserves the original interim grade, even
+    # when that grade was supplied by the model and not by a local rule.
+    retry = grade.get("retry_evaluation") or {}
+    return (retry.get("same_scale") or {}).get("method") != "model"
 
 
 def _turn_observations(turn: InterviewTurn, weight: float) -> list[dict[str, Any]]:
@@ -89,7 +91,7 @@ async def persist_mock_interview_memory(
     retry_scores = [
         {"turn_id": str(turn.id), "initial_score": turn.score, "retry_score": turn.retry_score}
         for turn in turns
-        if turn.retry_answer_text and turn.retry_score is not None
+        if turn.retry_answer_text and turn.retry_score is not None and not provisional_retry(turn)
     ]
     previous = await db.scalar(
         select(func.max(MemorySource.version)).where(

@@ -187,7 +187,7 @@ async def build_practice_report(
     if session.is_mock and not old:
         candidates = [item for item in answered if item.turn_index not in estimates]
         summary = (
-            f"本场有 {len(estimates)} 题因评分格式异常采用规则估分，总分仅供参考。"
+            f"本场有 {len(estimates)} 题未取得完整评分，采用估分，总分仅供参考。"
             "估分题不计入个人掌握度和错题本，本场不参与趋势比较。"
             if estimates
             else _practice_summary(answered, skipped)

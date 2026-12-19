@@ -645,9 +645,9 @@ async def _apply_answer(
     turn.followups_json = answer.followups
     score, evaluation = _turn_score(answer.combined, llm_result, guidance)
     evaluation["used_fallback"] = llm_result is None
-    if model_requested and llm_result is None:
-        # A malformed model response can only provide a local estimate.
-        # Keep deliberate offline practice and legacy sessions unchanged.
+    if model_requested and (llm_result is None or llm_result.needs_followup):
+        # A rejected follow-up carries an interim score, not a final judgement.
+        # Preserve its provenance separately from local fallback scoring.
         evaluation["provisional"] = True
     return await _complete_turn(db, turn, score, evaluation)
 

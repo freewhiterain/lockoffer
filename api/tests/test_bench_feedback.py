@@ -33,6 +33,8 @@ def product():
         ("因此优先优化第一步。", "优先"),
         ("优先提升提交转化率。", "优先"),
         ("建议优先改提交订单这一步。", "优先"),
+        ("再分别按入口人数和提交人数乘以5个百分点，比较新增支付人数。", "新增提交人数"),
+        ("按入口人数×前一步转化率×5个百分点核算新增支付人数。", "新增提交人数"),
     ],
 )
 def test_review_flags_direct_numeric_claim_or_wrong_priority(product, advice, problem):
@@ -55,6 +57,9 @@ def test_review_flags_direct_numeric_claim_or_wrong_priority(product, advice, pr
         "优先改提交订单环节，还是优先提升支付率？",
         "提高提交率新增400人？请核对乘法。",
         "优先改提交后支付转化率，提交率新增4000人次的说法需要核实。",
+        "入口人数和提交人数乘5个百分点，前者再乘支付率，比较新增支付人数。",
+        "入口人数乘5个百分点得到新增提交数，再按支付率折算为新增支付数。",
+        "不要按入口人数和提交人数乘以5个百分点，比较新增支付人数。",
     ],
 )
 def test_review_ignores_correct_conditional_and_ambiguous_feedback(product, advice):

@@ -25,6 +25,10 @@ _GAIN = re.compile(
 _PRIORITY = re.compile(
     rf"(?:因此|所以|应|建议)?优先(?:提高|提升|优化|改善|改进|改|选择)?{_SUBMIT}(?:这一步)?"
 )
+_SHORTCUT = re.compile(
+    r"(?:入口人数(?:和|与|、)提交人数(?:分别)?(?:乘以?|×)5个百分点[,，]?(?:比较|计算)新增支付人数"
+    r"|入口人数×前一步转化率×5个百分点(?:核算|计算)新增支付人数)"
+)
 
 
 def _wrong_gain(clause: str) -> bool:
@@ -63,4 +67,6 @@ def advice_issues(group: Group, improvements: list[str], hint: str | None) -> li
         issues.append("建议中新增支付人数疑似有误（提升提交率多300人，提升支付率多400人），待复核")
     if any(_PRIORITY.fullmatch(c) for c in clauses):
         issues.append("建议中优先级疑似有误（应优先提升支付率），待复核")
+    if any(_SHORTCUT.search(",".join(_assertions(line))) for line in [*improvements, hint or ""]):
+        issues.append("建议可能把新增提交人数直接当作新增支付人数，待复核")
     return issues

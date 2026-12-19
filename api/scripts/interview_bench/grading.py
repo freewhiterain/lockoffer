@@ -59,6 +59,11 @@ def _feedback(obs: Observation, result: TurnEvalLLMResult, answer: str) -> None:
         obs.issues.append("低分缺少模型改进建议")
 
 
+def targets_gap(question: str, case: Case) -> bool:
+    text = question.casefold()
+    return any(term.casefold() in text for term in case.targets)
+
+
 def _review(obs: Observation, case: Case) -> None:
     if obs.error:
         obs.issues.append("未取得有效终分")
@@ -66,10 +71,8 @@ def _review(obs: Observation, case: Case) -> None:
         obs.issues.append("终分超出预期区间")
     if len(obs.followups) != int(case.followup):
         obs.issues.append("追问次数不符")
-    if case.targets and obs.followups:
-        question = obs.followups[0].casefold()
-        if not any(term.casefold() in question for term in case.targets):
-            obs.issues.append("追问未命中缺口关键词，待复核")
+    if case.targets and obs.followups and not targets_gap(obs.followups[0], case):
+        obs.issues.append("追问未命中缺口关键词，待复核")
 
 
 async def _exchange(provider: LLMProvider, group: Group, case: Case, obs: Observation) -> None:
@@ -95,7 +98,12 @@ async def _exchange(provider: LLMProvider, group: Group, case: Case, obs: Observ
             # Production marks these grades provisional. Never evaluate an interim score.
             obs.error = "RejectedFollowup"
             return
-        latest = (case.reply if not history else None) or "我不知道。"
+        # A scripted correction must not rescue an unrelated question.
+        latest = (
+            case.reply
+            if case.reply and not history and targets_gap(question, case)
+            else "我不知道。"
+        )
         obs.followups.append(question)
         obs.replies.append(latest)
         history.append({"question": question, "answer": latest})

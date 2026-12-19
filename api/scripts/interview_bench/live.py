@@ -10,7 +10,7 @@ import httpx
 
 from app.core.config import get_settings
 from app.providers.llm import OpenAICompatibleProvider, create_llm_provider
-from scripts.interview_bench.grading import grade
+from scripts.interview_bench.grading import Observation, grade
 from scripts.interview_bench.metrics import check_repeatability, compare_answers, summarize
 from scripts.interview_bench.suite import ROOT, Group, fingerprint
 
@@ -74,17 +74,20 @@ async def _run(
 ) -> tuple[list[dict[str, Any]], int, int]:
     rows = []
     ordered = pairs = 0
+    stopped = False
     for run in range(1, repeat + 1):
         for group in groups:
             batch = []
             for case in group.cases:
                 calls.items = []
-                obs = await grade(provider, group, case)
+                if stopped:
+                    obs = Observation(error="NotRun", issues=["服务拒绝请求，后续样本未运行"])
+                else:
+                    obs = await grade(provider, group, case)
+                    stopped = obs.error in {"HTTP 401", "HTTP 403", "HTTP 402", "HTTP 429"}
                 obs.calls = calls.items
                 batch.append(obs.row(group, case, run))
                 print(run, group.id, case.id, obs.error or obs.score, obs.latencies_ms, flush=True)
-                if obs.error in {"HTTP 401", "HTTP 403", "HTTP 402", "HTTP 429"}:
-                    raise RuntimeError(f"benchmark stopped: {obs.error}")
             better, count = compare_answers(group, batch)
             ordered += better
             pairs += count

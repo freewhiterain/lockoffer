@@ -21,7 +21,7 @@ _LABELS = {
 _METRICS = (
     ("通过样本", "passed", "total"),
     ("得分符合预期", "in_band", "total"),
-    ("追问决策正确", "decisions", "total"),
+    ("追问次数符合预期", "decisions", "total"),
     ("相邻档严格递增", "ordered", "pairs"),
 )
 

@@ -6,7 +6,7 @@ import pytest
 from app.core.config import get_settings
 from app.providers.llm import MockLLMProvider, create_llm_provider
 from scripts.interview_bench.grading import grade
-from scripts.interview_bench.live import Calls, run_live
+from scripts.interview_bench.live import Calls, _run, run_live
 from scripts.interview_bench.metrics import (
     check_repeatability,
     compare_answers,
@@ -130,6 +130,37 @@ async def test_live_does_not_accept_mock(monkeypatch):
     monkeypatch.setattr(get_settings(), "llm_provider", "mock")
     with pytest.raises(ValueError, match="live benchmark"):
         await run_live(load_suite(), "voice", 1)
+
+
+async def test_unrelated_followup_cannot_trigger_the_scripted_repair():
+    group = load_suite(("controls",))[0]
+    model = MockLLMProvider([result(40, "你对前端有兴趣吗？"), result(40)])
+    obs = await grade(model, group, group.cases[-1])
+    assert obs.replies == ["我不知道。"]
+    assert any("关键词" in s for s in obs.issues)
+
+
+@pytest.mark.parametrize("status", [401, 402, 403, 429])
+async def test_halt_keeps_prior_usage_and_skips_remaining_requests(monkeypatch, status):
+    calls = Calls()
+
+    async def record(provider, group, case):
+        from scripts.interview_bench.grading import Observation
+
+        if case.id == "giveup":
+            calls.items.append({"total_tokens": 123})
+            return Observation(score=0)
+        assert case.id == "wrong"
+        calls.items.append({"status": status})
+        return Observation(error=f"HTTP {status}", issues=["未取得有效终分"])
+
+    monkeypatch.setattr("scripts.interview_bench.live.grade", record)
+    rows, ordered, pairs = await _run(load_suite(("backend",)), 2, None, calls)
+    assert len(rows) == 24 and rows[1]["error"] == f"HTTP {status}"
+    assert all(r["error"] == "NotRun" and not r["calls"] for r in rows[2:])
+    stats = summarize(rows, ordered, pairs, 0)
+    assert stats["calls"] == 2 and stats["tokens"] == 123 and stats["missing_usage"] == 1
+    assert stats["passed"] == 1 and stats["errors"] == 23 and pairs == 20
 
 
 def test_ties_fail_even_in_range_and_errors_remain_in_denominators():

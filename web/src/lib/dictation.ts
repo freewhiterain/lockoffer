@@ -13,10 +13,13 @@ type Options = {
 
 type Frame = { pcm: ArrayBuffer; rms: number };
 type Transcript = { text: string; warning?: string };
-type Phase = "opening" | "listening" | "flushing" | "waiting" | "closed";
+type Phase = "opening" | "listening" | "flushing" | "draining" | "waiting" | "closed";
 
 const bytesPerMs = 16000 * 2 / 1000;
 const limitMs = 180000;
+const connectMs = 15000;
+// The API allows two seconds of jitter. Reserve one second for the network.
+const burstBytes = 1000 * bytesPerMs;
 const loginError = "登录状态已失效，请刷新页面后再试。";
 const networkError = "实时听写连接中断，请检查网络后重试。";
 const micError = "无法采集声音，请检查麦克风及浏览器权限。";
@@ -117,9 +120,16 @@ function silenceDetector({ autoVad, silenceMs, onLevel }: Options) {
 class Dictation {
   private phase: Phase = "opening";
   private confirmed = "";
-  private sent = 0;
+  private captured = 0;
   private limited = false;
   private timer?: ReturnType<typeof setTimeout>;
+  private connectTimer?: ReturnType<typeof setTimeout>;
+  private sendTimer?: ReturnType<typeof setTimeout>;
+  private ready = false;
+  private pending: ArrayBuffer[] = [];
+  private pendingBytes = 0;
+  private credit = burstBytes;
+  private lastDrain = 0;
   private socket?: WebSocket;
   private readonly mic = new Microphone(() => this.interrupt(micError));
   private readonly silent: ReturnType<typeof silenceDetector>;
@@ -132,6 +142,8 @@ class Dictation {
   }
 
   private interrupt(message: string) {
+    if (this.phase === "closed") return;
+    this.close();
     const notice = this.confirmed.trim() ? " 仅保留已确认的文字，请核对后手动提交。" : "";
     this.complete({ text: this.confirmed, warning: message + notice });
   }
@@ -152,7 +164,13 @@ class Dictation {
       return this.interrupt(micError);
     }
     if (this.options.signal.aborted || this.phase === "closed") return;
-    this.deadline(15000, () => this.interrupt("连接听写服务超时。"));
+    // Start local capture as soon as permission and the worklet are ready.
+    // No PCM leaves the browser until authorization and provider readiness.
+    try {
+      this.mic.listen((frame) => this.audio(frame));
+    } catch {
+      return this.interrupt(micError);
+    }
     try {
       this.socket = new WebSocket(endpoint(target));
     } catch {
@@ -164,11 +182,20 @@ class Dictation {
     this.socket.onmessage = ({ data }) => this.receive(data);
     this.socket.onerror = this.offline;
     this.socket.onclose = ({ code }) => this.interrupt(code === 4401 ? loginError : networkError);
+    this.phase = "listening";
+    this.connectTimer = setTimeout(() => this.interrupt("连接听写服务超时。"), connectMs);
+    this.deadline(limitMs, () => this.finish(true));
+    this.options.onListening(() => this.finish());
   }
 
   close() {
+    if (this.phase === "closed") return;
     this.phase = "closed";
     clearTimeout(this.timer);
+    clearTimeout(this.connectTimer);
+    clearTimeout(this.sendTimer);
+    this.pending.length = 0;
+    this.pendingBytes = 0;
     window.removeEventListener("offline", this.offline);
     this.mic.close();
     const { socket } = this;
@@ -176,17 +203,6 @@ class Dictation {
       socket.onmessage = socket.onopen = socket.onerror = socket.onclose = null;
       socket.close();
     }
-  }
-
-  private listen() {
-    try {
-      this.mic.listen((frame) => this.audio(frame));
-    } catch {
-      return this.interrupt(micError);
-    }
-    this.phase = "listening";
-    this.deadline(limitMs, () => this.finish(true));
-    this.options.onListening(() => this.finish());
   }
 
   private finish(atLimit = false) {
@@ -199,6 +215,7 @@ class Dictation {
   }
 
   private send(data: string | ArrayBuffer) {
+    if (this.phase === "closed") return false;
     const { socket } = this;
     if (socket?.readyState !== WebSocket.OPEN || socket.bufferedAmount > 2000 * bytesPerMs) {
       this.offline();
@@ -213,23 +230,57 @@ class Dictation {
     }
   }
 
+  // Send a short opening burst, then pace any backlog at the sample rate.
+  // The same queue handles a delayed ready, a busy main thread and the tail.
+  private drain() {
+    if (!this.ready || this.sendTimer !== undefined || this.phase === "closed") return;
+    const now = performance.now();
+    this.credit = Math.min(burstBytes, this.credit + (now - this.lastDrain) * bytesPerMs);
+    this.lastDrain = now;
+    while (this.pending.length) {
+      const pcm = this.pending[0];
+      if (pcm.byteLength > this.credit) {
+        this.sendTimer = setTimeout(() => {
+          this.sendTimer = undefined;
+          this.drain();
+        }, Math.ceil((pcm.byteLength - this.credit) / bytesPerMs));
+        return;
+      }
+      if (!this.send(pcm)) return;
+      this.pending.shift();
+      this.pendingBytes -= pcm.byteLength;
+      this.credit -= pcm.byteLength;
+    }
+    if (this.phase === "draining") {
+      this.phase = "waiting";
+      this.deadline(15000, () => this.interrupt("等待听写定稿超时。"));
+      this.send(JSON.stringify({ event: "finish" }));
+    }
+  }
+
   private audio(frame: Frame | null) {
     if (this.phase !== "listening" && this.phase !== "flushing") return;
     // The worklet sends null only after the final, possibly short frame.
     if (frame === null) {
       if (this.phase !== "flushing") return this.interrupt(micError);
       this.mic.close();
-      if (!this.sent) return this.interrupt("没有录到声音，请重试。");
-      this.phase = "waiting";
-      this.deadline(15000, () => this.interrupt("等待听写定稿超时。"));
-      this.send(JSON.stringify({ event: "finish" }));
-      return;
+      if (!this.captured) return this.interrupt("没有录到声音，请重试。");
+      this.phase = "draining";
+      this.deadline(connectMs + 2000, this.offline);
+      return this.drain();
     }
-    const remaining = limitMs * bytesPerMs - this.sent;
-    const pcm = frame.pcm.byteLength > remaining ? frame.pcm.slice(0, remaining) : frame.pcm;
-    if (!pcm.byteLength || !this.send(pcm)) return;
-    this.sent += pcm.byteLength;
-    if (this.sent === limitMs * bytesPerMs) this.finish(true);
+    const remaining = limitMs * bytesPerMs - this.captured;
+    const truncated = frame.pcm.byteLength > remaining;
+    if (truncated) this.limited = true;
+    const pcm = truncated ? frame.pcm.slice(0, remaining) : frame.pcm;
+    if (!pcm.byteLength) return;
+    if (this.pendingBytes + pcm.byteLength > connectMs * bytesPerMs)
+      return this.interrupt("听写连接过慢，请检查网络后重新录音。");
+    this.pending.push(pcm);
+    this.pendingBytes += pcm.byteLength;
+    this.captured += pcm.byteLength;
+    this.drain();
+    if (this.captured === limitMs * bytesPerMs) this.finish(true);
     else if (this.phase === "listening" && this.silent(frame)) this.finish();
   }
 
@@ -245,8 +296,12 @@ class Dictation {
       const detail = typeof update.message === "string" && update.message.trim();
       return this.interrupt(detail || networkError);
     }
-    if (this.phase === "opening" && update?.event === "ready") return this.listen();
-    if (this.phase === "opening" || typeof update?.text !== "string" || typeof update.confirmed !== "string")
+    if (!this.ready && update?.event === "ready") {
+      this.ready = true;
+      clearTimeout(this.connectTimer);
+      return this.drain();
+    }
+    if (!this.ready || typeof update?.text !== "string" || typeof update.confirmed !== "string")
       return this.interrupt("收到无效的听写结果。");
     if (update.event === "preview") {
       this.confirmed = update.confirmed;
@@ -275,7 +330,10 @@ export async function startDictation(target: InterviewPromptTarget, options: Opt
   try {
     return await new Promise<Transcript>((resolve, reject) => {
       session = new Dictation(options, resolve);
-      abort = () => reject(signal.reason);
+      abort = () => {
+        session?.close();
+        reject(signal.reason);
+      };
       signal.addEventListener("abort", abort);
       void session.open(target, token).catch(reject);
     });

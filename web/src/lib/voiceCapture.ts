@@ -20,6 +20,8 @@ type Recognition = {
   continuous: boolean;
   interimResults: boolean;
   onstart: (() => void) | null;
+  onspeechstart: (() => void) | null;
+  onspeechend: (() => void) | null;
   onresult: ((event: { results: ArrayLike<RecognitionResult> }) => void) | null;
   onerror: (() => void) | null;
   onend: (() => void) | null;
@@ -29,7 +31,7 @@ type Recognition = {
 };
 type RecognitionApi = new () => Recognition;
 
-async function recognizeInBrowser(capture: Capture): Promise<Transcript> {
+async function recognizeInBrowser(capture: Capture, silenceMs = 2000): Promise<Transcript> {
   const api = window as Window & {
     SpeechRecognition?: RecognitionApi;
     webkitSpeechRecognition?: RecognitionApi;
@@ -41,35 +43,67 @@ async function recognizeInBrowser(capture: Capture): Promise<Transcript> {
   const { signal, autoVad, onListening, onFinishing, onPreview } = capture;
   const recognition = new Speech();
   recognition.lang = "zh-CN";
-  recognition.continuous = !autoVad;
+  // A single-utterance recognizer can end and submit after the first sentence.
+  recognition.continuous = true;
   recognition.interimResults = true;
   let finalText = "";
   let interim = "";
   let finishing = false;
   let ended = false;
+  let pause: ReturnType<typeof setTimeout> | undefined;
+  let stopTimeout: ReturnType<typeof setTimeout> | undefined;
+  const transcript = (incomplete: boolean): Transcript => ({
+    text: finalText,
+    warning: incomplete
+      ? finalText.trim()
+        ? "仅保留已确认的文字，请核对后手动提交。"
+        : "语音未能定稿，草稿未更改，请重试或直接输入。"
+      : undefined,
+  });
   try {
     return await new Promise<Transcript>((resolve, reject) => {
       signal.onabort = () => reject(signal.reason);
+      const finish = () => {
+        if (finishing || signal.aborted || ended) return;
+        finishing = true;
+        clearTimeout(pause);
+        onFinishing();
+        // Some engines never send an end event after stop(). In that case
+        // release the recognizer and keep confirmed words for review only.
+        stopTimeout = setTimeout(() => resolve(transcript(true)), 5000);
+        try {
+          recognition.stop();
+        } catch (error) {
+          reject(error);
+        }
+      };
+      const cancelPause = () => {
+        clearTimeout(pause);
+        pause = undefined;
+      };
+      const waitForPause = () => {
+        if (autoVad && !finishing && !signal.aborted && !ended && (finalText + interim).trim())
+          pause ??= setTimeout(finish, silenceMs);
+      };
       recognition.onstart = () => {
         if (signal.aborted || ended) return;
-        onListening(() => {
-          if (finishing || signal.aborted || ended) return;
-          finishing = true;
-          onFinishing();
-          try {
-            recognition.stop();
-          } catch (error) {
-            reject(error);
-          }
-        });
+        onListening(finish);
       };
+      recognition.onspeechstart = cancelPause;
+      recognition.onspeechend = waitForPause;
       recognition.onresult = ({ results }) => {
         if (signal.aborted || ended) return;
         // Each event replaces the mutable suffix of the full recognition result.
         const parts = Array.from(results);
+        const previousFinal = finalText;
+        const hadInterim = !!interim.trim();
         finalText = parts.filter((part) => part.isFinal).map((part) => part[0].transcript).join("");
         interim = parts.filter((part) => !part.isFinal).map((part) => part[0].transcript).join("");
         onPreview(finalText + interim);
+        // Some engines only report speechend when shutting down. A new final
+        // can signal a pause, but confirming an interim mustn't restart it.
+        if (interim.trim() || (!hadInterim && finalText !== previousFinal)) cancelPause();
+        if (!interim.trim()) waitForPause();
       };
       recognition.onerror = () => {
         ended = true;
@@ -77,18 +111,15 @@ async function recognizeInBrowser(capture: Capture): Promise<Transcript> {
       };
       recognition.onend = () => {
         ended = true;
-        const incomplete = interim.trim() || (!autoVad && !finishing);
-        const warning = incomplete
-          ? finalText.trim()
-            ? "仅保留已确认的文字，请核对后手动提交。"
-            : "语音未能定稿，草稿未更改，请重试或直接输入。"
-          : undefined;
-        resolve({ text: finalText, warning });
+        resolve(transcript(!!interim.trim() || !finishing));
       };
       recognition.start();
     });
   } finally {
+    clearTimeout(pause);
+    clearTimeout(stopTimeout);
     signal.onabort = null;
+    recognition.onspeechstart = recognition.onspeechend = null;
     recognition.onstart = recognition.onresult = recognition.onend = recognition.onerror = null;
     if (!ended) recognition.abort();
   }
@@ -158,11 +189,12 @@ export async function captureVoice(
   target: InterviewPromptTarget,
   capture: Capture,
 ): Promise<Transcript> {
+  capture.signal.throwIfAborted();
   if (config.qwen_dictation) {
     if (!config.qwen_available) throw new Error("当前账号未开通千问听写，请在语音设置中关闭实时听写。");
     return startDictation(target, { ...capture, silenceMs: config.vad_silence_ms });
   }
-  if (config.asr_provider === "browser") return recognizeInBrowser(capture);
+  if (config.asr_provider === "browser") return recognizeInBrowser(capture, config.vad_silence_ms);
   const blob = await recordAudio(config, capture);
   capture.signal.throwIfAborted();
   const suffix = blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm";

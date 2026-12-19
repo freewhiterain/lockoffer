@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -26,8 +28,15 @@ COUNTERS = (
 class Calls:
     """Hooks on a dedicated, sequential client. Discard request bodies and reasoning."""
 
-    def __init__(self) -> None:
+    def __init__(self, journal: Path | None = None) -> None:
         self.items: list[dict[str, Any]] = []
+        self.journal = journal
+
+    def save(self, item: dict[str, Any]) -> None:
+        """Keep completed samples if the CLI is interrupted between paid calls."""
+        if self.journal:
+            with self.journal.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(item, ensure_ascii=False) + "\n")
 
     async def sent(self, request: httpx.Request) -> None:
         request.headers.pop("Cookie", None)
@@ -87,6 +96,7 @@ async def _run(
                     stopped = obs.error in {"HTTP 401", "HTTP 403", "HTTP 402", "HTTP 429"}
                 obs.calls = calls.items
                 batch.append(obs.row(group, case, run))
+                calls.save(batch[-1])
                 print(run, group.id, case.id, obs.error or obs.score, obs.latencies_ms, flush=True)
             better, count = compare_answers(group, batch)
             ordered += better
@@ -95,7 +105,9 @@ async def _run(
     return rows, ordered, pairs
 
 
-async def run_live(groups: list[Group], mode: str, repeat: int) -> dict[str, Any]:
+async def run_live(
+    groups: list[Group], mode: str, repeat: int, journal: Path | None = None
+) -> dict[str, Any]:
     settings = get_settings()
     if (
         settings.llm_provider != "openai_compatible"
@@ -106,7 +118,18 @@ async def run_live(groups: list[Group], mode: str, repeat: int) -> dict[str, Any
         raise ValueError("invalid mode or repeat count")
     start = datetime.now(UTC).isoformat(timespec="seconds")
     commit = revision()
-    calls = Calls()
+    calls = Calls(journal)
+    calls.save(
+        dict(
+            version=1,
+            suite_hash=fingerprint(groups),
+            revision=commit,
+            created_at=start,
+            model=settings.llm_model_fast,
+            mode=mode,
+            repeat=repeat,
+        )
+    )
     async with httpx.AsyncClient(
         timeout=12, event_hooks={"request": [calls.sent], "response": [calls.received]}
     ) as client:

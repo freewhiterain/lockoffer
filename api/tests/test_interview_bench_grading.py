@@ -132,6 +132,24 @@ async def test_live_does_not_accept_mock(monkeypatch):
         await run_live(load_suite(), "voice", 1)
 
 
+async def test_interrupted_run_keeps_completed_samples(tmp_path, monkeypatch):
+    from scripts.interview_bench.grading import Observation
+
+    calls = Calls(tmp_path / "partial.jsonl")
+
+    async def cancelled(provider, group, case):
+        if case.id != "giveup":
+            raise InterruptedError()
+        calls.items.append({"total_tokens": 120})
+        return Observation(score=0)
+
+    monkeypatch.setattr("scripts.interview_bench.live.grade", cancelled)
+    with pytest.raises(InterruptedError):
+        await _run(load_suite(("backend",)), 1, None, calls)
+    kept = json.loads(calls.journal.read_text(encoding="utf8"))
+    assert kept["calls"] == [{"total_tokens": 120}] and kept["key"] == "redis/giveup"
+
+
 async def test_unrelated_followup_cannot_trigger_the_scripted_repair():
     group = load_suite(("controls",))[0]
     model = MockLLMProvider([result(40, "你对前端有兴趣吗？"), result(40)])

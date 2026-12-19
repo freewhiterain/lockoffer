@@ -52,7 +52,7 @@ def _live(args: argparse.Namespace, baseline: dict | None) -> dict | None:
             dict(version=1, suite_hash=digest, mode=args.mode, repeat=args.repeat, rows=rows),
             baseline,
         )
-    return asyncio.run(run_live(groups, args.mode, args.repeat))
+    return asyncio.run(run_live(groups, args.mode, args.repeat, args.out / "partial.jsonl"))
 
 
 def execute(args: argparse.Namespace) -> int:
@@ -66,6 +66,8 @@ def execute(args: argparse.Namespace) -> int:
     destination = args.out / "report.json"
     destination.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     destination.with_suffix(".html").write_text(render(report, baseline), encoding="utf-8")
+    if args.live:
+        (args.out / "partial.jsonl").unlink(missing_ok=True)
     stats = report["summary"]
     print(destination.with_suffix(".html"))
     print(json.dumps(stats))

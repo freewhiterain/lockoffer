@@ -111,6 +111,21 @@ async def test_paired_grading_has_its_own_baseline_and_can_handle_empty_suggesti
         }
 
 
+async def test_weak_retry_with_empty_feedback_uses_shared_outline_once(completed, monkeypatch):
+    factory, target = completed
+    async with factory.begin() as db:
+        turn = await db.get(InterviewTurn, target["turn_id"])
+        turn.evaluation_json = {"reference_answer": RIGHT}
+    output = json.loads(VALID)
+    output["retry_score"] = 5
+    model = MockLLMProvider([json.dumps(output)])
+    monkeypatch.setattr(retry, "_evaluation_provider", lambda _: model)
+    result = await _submit(factory, target, "我还是不理解这两种方式。")
+    grade = result["comparison"]["retry_evaluation"]
+    assert grade["score"] == 5 and RIGHT in grade["improvements"][0]
+    assert len(model.requests) == 1
+
+
 async def test_retry_cannot_borrow_positive_evidence_from_first_answer(completed, monkeypatch):
     factory, target = completed
     output = json.loads(VALID)

@@ -79,7 +79,8 @@ async def compare_attempts(
                 "有共同采分点时只按权重评，不增加其他要求。只评所问，重点看概念、因果和方案正确性，"
                 "两次答案不得相互借用事实。概念颠倒或关键方案错误不能及格。"
                 "不会或跑题给0至10分。不能因重答更长、出现关键词或重复原文而加分。"
-                "优点和改进仅针对重答，每项最多两条短句，指出具体依据，无可改进处可留空。"
+                "优点和改进仅针对重答，每项最多两条短句。重答低于75分时，improvements 必须给出"
+                "一条具体的纠错建议，点明应如何改。答对全部要点时改进可留空。"
                 "strength_quotes 逐条对应 strengths，每项仅从重答逐字摘录4至80字连续原话，"
                 "保留标点。没有正确要点、核心概念说反时两数组都留空。"
             ),
@@ -98,12 +99,21 @@ async def compare_attempts(
     except Exception as exc:
         # Each turn only permits one retry. A transient outage must not consume it.
         raise APIError(503, 50301, "二刷评分暂时不可用，回答未保存，请稍后重试。") from exc
+    improvements = result.improvements
+    if result.retry_score < 75 and not improvements:
+        # Missing guidance should not erase a valid grade or cause a second paid request.
+        outline = (turn.evaluation_json or {}).get("reference_answer") if rubric else None
+        improvements = [
+            f"对照原题思路逐项核对重答。{outline}"
+            if outline
+            else "请对照题目列出还没回应的要求，逐条补充判断依据和验证方法。"
+        ]
     return {
         "score": result.retry_score,
         "strengths": supported_strengths(
             answer, result.retry_score, result.strengths, result.strength_quotes
         ),
-        "improvements": result.improvements,
+        "improvements": improvements,
         "evidence_quote": answer[:240],
         "skipped": False,
         "used_fallback": False,

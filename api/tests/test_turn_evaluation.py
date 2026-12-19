@@ -261,6 +261,24 @@ async def test_feedback_requires_literal_evidence_in_the_actual_answer(practice,
     assert not result["evaluation"]["used_fallback"]
 
 
+@pytest.mark.parametrize(
+    ("score", "outline", "expected"),
+    [(10, None, "AI 参考思路 · 先看执行计划"), (10, "题库原文", "题库原文"), (92, None, None)],
+)
+def test_review_hint_is_only_for_low_scores_without_a_curated_answer(score, outline, expected):
+    model = sessions.TurnEvalLLMResult(
+        score=score,
+        strengths=[],
+        improvements=[],
+        review_hint="先看执行计划",
+        needs_followup=False,
+        followup_question=None,
+    )
+    guidance = sessions.TurnGuidance(rubric=[], followup_hints=None, reference_outline=outline)
+    _, evaluation = sessions._turn_score("我的回答", model, guidance)
+    assert evaluation.get("reference_answer") == expected
+
+
 async def test_invalid_model_result_uses_local_score_without_resending(practice, monkeypatch):
     factory, target = practice
     model = MockLLMProvider(["malformed", _response()])

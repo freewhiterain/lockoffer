@@ -40,6 +40,7 @@ class TurnEvalLLMResult(BaseModel):
     strengths: list[str]
     strength_quotes: list[str] = Field(default_factory=list)
     improvements: list[str]
+    review_hint: str | None = None
     needs_followup: bool
     followup_question: str | None = Field(max_length=300)
 
@@ -134,6 +135,9 @@ async def evaluate_answer_with_llm(
                 "优点和改进各至多两条，每条一句。strength_quotes 与 strengths 按顺序一一对应，"
                 "每项从候选人初答或后续回答逐字摘录4至80字连续原话，保留标点。"
                 "不可将参考答案冒认为对方所说。没有正确要点、核心概念说反时两数组都留空。"
+                "低于75分时至少给一条可执行的改进建议。若已结束本题、低于75分且无参考答案，"
+                "在 review_hint 写一句针对原题的解题思路（80字内），不要编造候选人经历。"
+                "其余情况 review_hint 为 null。"
                 f"还可追问{remaining}次。若次数为零、明确放弃、答非所问、复读、核心明确错误或已答全，"
                 "直接结算，needs_followup=false 且 followup_question=null。"
                 "否则若只答对一部分且可澄清，先追问再定分。围绕一个尚未解释的关键点，"

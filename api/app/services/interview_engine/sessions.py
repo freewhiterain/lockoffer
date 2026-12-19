@@ -554,6 +554,10 @@ def _turn_score(
     }
     if guidance.reference_outline:
         evaluation["reference_answer"] = guidance.reference_outline
+    elif llm_result.score < 75 and llm_result.review_hint:
+        hint = llm_result.review_hint.strip()
+        if 4 <= len(hint) <= 240:
+            evaluation["reference_answer"] = f"AI 参考思路 · {hint}"
     return llm_result.score, evaluation
 
 

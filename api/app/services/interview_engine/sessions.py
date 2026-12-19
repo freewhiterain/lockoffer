@@ -37,6 +37,7 @@ from app.services.interview_engine.blueprint import (
     generate_questions,
     plan_blueprint,
 )
+from app.services.interview_engine.dialogue import conversation_prompt
 from app.services.interview_engine.directions import Direction, resolve_direction
 from app.services.interview_engine.evaluation import (
     TurnEvalLLMResult,
@@ -452,6 +453,12 @@ def serialize_session(
     turns: list[InterviewTurn],
 ) -> dict[str, Any]:
     current_turn = next((turn for turn in turns if turn.evaluation_json is None), None)
+    items = []
+    for turn in turns:
+        item = serialize_turn(turn)
+        if session.is_mock and session.status == "active" and turn is current_turn:
+            item["question_text"] = conversation_prompt(turn, turns)
+        items.append(item)
     return {
         "session": {
             "id": str(session.id),
@@ -470,7 +477,7 @@ def serialize_session(
             "created_at": session.created_at,
             "completed_at": session.completed_at,
         },
-        "turns": [serialize_turn(turn) for turn in turns],
+        "turns": items,
         "current_turn_id": str(current_turn.id) if current_turn else None,
     }
 
@@ -689,19 +696,15 @@ async def _complete_turn(
     turn.score = score
     turn.evaluation_json = evaluation
     # Autoflush publishes this turn to the following query within the same transaction.
-    next_turn = await db.scalar(
-        select(InterviewTurn)
-        .where(InterviewTurn.session_id == turn.session_id, InterviewTurn.evaluation_json.is_(None))
-        .order_by(InterviewTurn.turn_index)
-        .limit(1)
-    )
+    turns = await load_session_turns(db, turn.session_id)
+    next_turn = next((row for row in turns if row.evaluation_json is None), None)
     return {
         "event": "turn_complete",
         "turn_id": str(turn.id),
         "score": score,
         **({"skipped": True} if evaluation.get("skipped") else {"evaluation": evaluation}),
         "current_turn_id": str(next_turn.id) if next_turn else None,
-        "next_question": next_turn.question_text if next_turn else None,
+        "next_question": conversation_prompt(next_turn, turns) if next_turn else None,
         "session_complete": next_turn is None,
     }
 

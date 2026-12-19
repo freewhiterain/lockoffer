@@ -15,7 +15,8 @@ from app.core.config import get_settings
 from app.core.responses import APIError
 from app.models import User
 from app.providers.speech import resolve_user_speech_config
-from app.services.interview_engine.turn_progress import lock_step, require_idle
+from app.services.interview_engine.dialogue import conversation_prompt
+from app.services.interview_engine.turn_progress import load_session_turns, lock_step, require_idle
 
 Channel = Literal["qwen_dictation", "qwen_read_aloud"]
 
@@ -39,7 +40,11 @@ async def current_prompt(
             db, session_id=session_id, user_id=user.id, turn_id=turn_id, expected=step
         )
         await require_idle(db, turn)
-        return turn.followups_json[-1]["question"] if step else turn.question_text
+        if step:
+            return turn.followups_json[-1]["question"]
+        if channel == "qwen_dictation":
+            return turn.question_text
+        return conversation_prompt(turn, await load_session_turns(db, session_id))
     finally:
         await db.rollback()
 

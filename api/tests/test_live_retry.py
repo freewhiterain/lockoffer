@@ -14,12 +14,19 @@ from app.core.responses import APIError
 from app.models import InterviewSession, InterviewTurn, MemorySource, User
 from app.providers.llm import MockLLMProvider
 from app.services.interview_engine import retry
-from app.services.interview_engine.evaluation import GRADING_SCALE, evaluate_answer_with_llm
+from app.services.interview_engine.assessment import GRADING_SCALE
+from app.services.interview_engine.evaluation import evaluate_answer_with_llm
+from app.services.interview_engine.retry_evaluation import compare_attempts
 
 WRONG = "RDB 追加写命令日志，重启重放，AOF 保存快照。"
 RIGHT = "AOF 追加写命令日志，重启重放，RDB 保存快照。"
 VALID = json.dumps(
-    {"initial_score": 12, "retry_score": 96, "strengths": ["恢复原理"], "improvements": []}
+    {
+        "initial_score": ["无", "无"],
+        "retry_score": ["全", "全"],
+        "strengths": ["恢复原理"],
+        "improvements": [],
+    }
 )
 
 
@@ -101,12 +108,12 @@ async def test_paired_grading_has_its_own_baseline_and_can_handle_empty_suggesti
     assert WRONG in prompt and RIGHT in prompt and "两个概念说反了" not in prompt
     assert '"weight": 50' in prompt
     assert comparison["same_scale"] == dict(
-        method="model", initial_score=12, retry_score=96, delta=84
+        method="model", initial_score=0, retry_score=100, delta=100
     )
-    assert comparison["initial_score"] == 20 and comparison["delta"] == 84
+    assert comparison["initial_score"] == 20 and comparison["delta"] == 100
     async with factory() as db:
         turn = await db.get(InterviewTurn, target["turn_id"])
-        assert turn.score == 20 and turn.retry_score == 96 and turn.evaluation_id is None
+        assert turn.score == 20 and turn.retry_score == 100 and turn.evaluation_id is None
         assert (await db.get(InterviewSession, turn.session_id)).report_json == {
             "overall_score": 20
         }
@@ -136,12 +143,12 @@ async def test_weak_retry_with_empty_feedback_uses_shared_outline_once(completed
         turn = await db.get(InterviewTurn, target["turn_id"])
         turn.evaluation_json = {"reference_answer": RIGHT}
     output = json.loads(VALID)
-    output["retry_score"] = 5
+    output["retry_score"] = ["半", "无"]
     model = MockLLMProvider([json.dumps(output)])
     monkeypatch.setattr(retry, "_evaluation_provider", lambda _: model)
     result = await _submit(factory, target, "我还是不理解这两种方式。")
     grade = result["comparison"]["retry_evaluation"]
-    assert grade["score"] == 5 and RIGHT in grade["improvements"][0]
+    assert grade["score"] == 25 and RIGHT in grade["improvements"][0]
     assert len(model.requests) == 1
 
 
@@ -155,11 +162,26 @@ async def test_retry_cannot_borrow_positive_evidence_from_first_answer(completed
     assert not result["comparison"]["retry_evaluation"]["strengths"]
 
 
+async def test_open_retry_uses_the_same_bands_for_both_attempts():
+    output = json.loads(VALID) | {"initial_score": "颠倒", "retry_score": "完整"}
+    provider = MockLLMProvider([json.dumps(output)])
+    turn = InterviewTurn(
+        question_text="解释持久化", answer_text=WRONG, retry_question_text="解释持久化"
+    )
+    result = await compare_attempts(provider, turn, RIGHT, [])
+    assert result["same_scale"] == dict(method="model", initial_score=10, retry_score=90, delta=80)
+    assert len(provider.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "invalid", [{}, {"initial_score": ["无"]}, {"retry_score": ["全"]}, {"retry_score": 96}]
+)
 async def test_invalid_evaluation_is_recoverable_without_a_silent_local_grade(
-    completed, monkeypatch
+    completed, monkeypatch, invalid
 ):
     factory, target = completed
-    model = MockLLMProvider(["{}", VALID])
+    bad = json.loads(VALID) | invalid if invalid else {}
+    model = MockLLMProvider([json.dumps(bad), VALID])
     monkeypatch.setattr(retry, "_evaluation_provider", lambda _: model)
     with pytest.raises(APIError) as error:
         await _submit(factory, target)
@@ -168,7 +190,7 @@ async def test_invalid_evaluation_is_recoverable_without_a_silent_local_grade(
         turn = await db.get(InterviewTurn, target["turn_id"])
         assert turn.evaluation_id is None and turn.retry_answer_text is None
         assert await db.scalar(select(MemorySource)) is None
-    assert (await _submit(factory, target))["comparison"]["retry_score"] == 96
+    assert (await _submit(factory, target))["comparison"]["retry_score"] == 100
 
 
 @pytest.mark.parametrize("outcome", ["ok", "cancel", "superseded", "write_failure"])
@@ -208,7 +230,7 @@ async def test_retry_does_not_lock_the_database_or_race_with_another_request(
             task.cancel()
         resume.set()
         if outcome == "ok":
-            assert (await task)["comparison"]["retry_score"] == 96
+            assert (await task)["comparison"]["retry_score"] == 100
         else:
             with pytest.raises(
                 {
@@ -221,7 +243,7 @@ async def test_retry_does_not_lock_the_database_or_race_with_another_request(
         async with factory() as db:
             turn = await db.get(InterviewTurn, target["turn_id"])
             assert turn.evaluation_id == (replacement if outcome == "superseded" else None)
-            assert turn.retry_score == (96 if outcome == "ok" else None)
+            assert turn.retry_score == (100 if outcome == "ok" else None)
     finally:
         resume.set()
         await asyncio.gather(task, return_exceptions=True)

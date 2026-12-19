@@ -17,6 +17,9 @@ from app.services.interview_engine.reporting import ABILITY_DIMENSIONS, compare_
 from app.services.memory_engine.quotes import verify_quote
 from app.services.memory_engine.taxonomy import TAXONOMY
 
+_PASS_SCORE = 65
+_REVIEW_SCORE = 75
+
 # Scores below are averages of relevant graded questions, not separate personality
 # estimates. Leave unrelated dimensions empty instead of inferring them from length.
 _TOPIC_AXIS = {
@@ -117,6 +120,33 @@ def _speech_stats(turns: list[InterviewTurn], *, is_demo: bool) -> SpeechStats:
     )
 
 
+def _practice_summary(answered: list[TopicRadarItem], skipped: list[TopicRadarItem]) -> str:
+    if not answered:
+        if not skipped:
+            return "本场没有题目，请重新开始练习。"
+        return (
+            f"本场跳过了全部 {len(skipped)} 题，暂无完整回答可评估。"
+            f"下次先练「{skipped[0].topic_label}」，给出结论后说明理由。"
+        )
+
+    lowest = min(answered, key=lambda item: item.score)
+    question = f"第 {lowest.turn_index} 题「{lowest.topic_label}」"
+    skipped_note = f"跳过的 {len(skipped)} 题按 0 分计入总分。" if skipped else ""
+    if lowest.score >= _REVIEW_SCORE:
+        result = f"已答题目均达到 {_REVIEW_SCORE} 分，超过 {_PASS_SCORE} 分达标线。"
+        if skipped:
+            return f"{result}{skipped_note}下次先补练「{skipped[0].topic_label}」。"
+        return f"{result}换个场景重答{question}，看看原来的判断是否仍然成立。"
+
+    outcome = "已达标" if lowest.passed else "未达标"
+    action = "举例说明判断依据" if lowest.passed else "对照参考思路补全要点"
+    return (
+        f"{question}得 {lowest.score} 分，{outcome}。"
+        f"单题 {_PASS_SCORE} 分达标，低于 {_REVIEW_SCORE} 分建议复习。"
+        f"重答时{action}。{skipped_note}"
+    )
+
+
 async def build_practice_report(
     db: AsyncSession, session: InterviewSession, turns: list[InterviewTurn]
 ) -> PracticeReport:
@@ -136,16 +166,33 @@ async def build_practice_report(
             topic_key=t.topic_key,
             topic_label=t.topic_label,
             score=t.score,
-            target_score=65,
-            passed=t.score >= 65,
+            target_score=_PASS_SCORE,
+            passed=t.score >= _PASS_SCORE,
         )
         for t in answers
     ]
-    summary = old.get("summary") or "本次练习已完成。复盘低分考点并用真实项目补充证据。"
+    answered, skipped = [], []
+    for item, turn in zip(radar, turns, strict=True):
+        if turn.answer_text and not (turn.evaluation_json or {}).get("skipped"):
+            answered.append(item)
+        else:
+            skipped.append(item)
+
+    # Keep the original summary and topic selection when replaying legacy reports.
+    if session.is_mock and not old:
+        summary = _practice_summary(answered, skipped)
+        candidates = answered
+    else:
+        summary = old.get("summary") or "本次练习已完成。复盘低分考点并用真实项目补充证据。"
+        candidates = radar
     return PracticeReport(
         overall_score=score,
         total_score=score,
-        verdict="strong" if score >= 80 else "borderline" if score >= 65 else "needs_focus",
+        verdict="strong"
+        if score >= 80
+        else "borderline"
+        if score >= _PASS_SCORE
+        else "needs_focus",
         summary=summary,
         verdict_label=summary[:160],
         previous_score=history.previous_score,
@@ -154,11 +201,11 @@ async def build_practice_report(
         general_abilities=_abilities(numbered_turns, history.historical_avg),
         speech_stats=_speech_stats(turns, is_demo=is_demo),
         topic_radar=radar,
-        weak_topics=sorted((t for t in radar if t.score < 75), key=lambda t: t.score),
-        turn_count=len(turns),
-        answered_count=sum(
-            bool(t.answer_text) and not (t.evaluation_json or {}).get("skipped") for t in turns
+        weak_topics=sorted(
+            (t for t in candidates if t.score < _REVIEW_SCORE), key=lambda t: t.score
         ),
+        turn_count=len(turns),
+        answered_count=len(answered),
         is_demo=is_demo,
         memory_updates=[],
         turns=answers,

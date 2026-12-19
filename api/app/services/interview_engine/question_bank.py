@@ -15,9 +15,13 @@ from app.models.question_bank import QuestionBankItem
 from app.models.question_review import QuestionReview
 from app.providers.embedding import EmbeddingProvider, create_embedding_provider
 from app.providers.question_search import fingerprint as text_fingerprint
-from app.services.interview_engine.blueprint import BlueprintSlot
+from app.services.interview_engine.blueprint import (
+    BlueprintSlot,
+    contains_answer_hint,
+    question_recency,
+)
 from app.services.interview_engine.rubric import parse_rubric
-from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
+from app.services.memory_engine.taxonomy import TAXONOMY, normalize_term, normalize_topic
 from app.services.rag.retriever import EMBEDDING_DIMENSIONS, embed_query
 
 _ACTIVE_FLAG = TypeAdapter(bool)
@@ -217,10 +221,7 @@ async def pick_bank_questions_for_slots(
     for item in candidates:
         by_topic.setdefault(item.topic_key, []).append(item)
 
-    # Newest first. Keep the most recent occurrence when the history spans cycles.
-    recency: dict[str, int] = {}
-    for position, question in enumerate(recent_questions):
-        recency.setdefault(question.strip(), position)
+    recency = question_recency(recent_questions)
     chosen_ids: set[Any] = set()
     picked: dict[int, QuestionBankItem] = {}
 
@@ -229,14 +230,17 @@ async def pick_bank_questions_for_slots(
         pool = [
             item
             for item in by_topic.get(slot.topic_key, [])
-            if item.id not in chosen_ids and item.difficulty_level == slot.difficulty_level
+            if item.id not in chosen_ids
+            and item.difficulty_level == slot.difficulty_level
+            and not contains_answer_hint(item.question_text)
+            and not (slot.review_angle and normalize_term(item.question_text) in recency)
         ]
         if not pool:
             continue
         # Prefer unseen questions, then the least recently asked one.
         pool.sort(
             key=lambda item: (
-                -recency.get(item.question_text.strip(), len(recent_questions)),
+                -recency.get(normalize_term(item.question_text), len(recent_questions)),
                 0 if item.source_type == "gpt_refined" else 1,
                 str(item.id),
             )

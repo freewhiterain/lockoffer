@@ -19,7 +19,6 @@ from app.models import (
     InterviewTurn,
     JobDescription,
     KnowledgeState,
-    MemoryIssue,
     Resume,
     User,
 )
@@ -160,39 +159,22 @@ async def _candidate_pools(
     resume: Resume | None,
 ) -> dict[str, list[dict[str, Any]]]:
     pools: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    issues = list(
-        (
-            await db.scalars(
-                select(MemoryIssue).where(
-                    MemoryIssue.user_id == user_id,
-                    MemoryIssue.status.in_(("open", "recurred")),
-                )
-            )
-        ).all()
-    )
-    issue_by_topic = {issue.topic_key: issue for issue in issues}
-    states = list(
-        (
-            await db.scalars(
-                select(KnowledgeState).where(
-                    KnowledgeState.user_id == user_id,
-                    KnowledgeState.status.in_(("gap", "at_risk")),
-                )
-            )
-        ).all()
+    # The memory engine has already applied the direct-evidence gate. A low
+    # score on its own, a resume claim or an issue title cannot trigger review.
+    states = await db.execute(
+        select(KnowledgeState.topic_key, KnowledgeState.status).where(
+            KnowledgeState.user_id == user_id,
+            KnowledgeState.status.in_(("gap", "at_risk")),
+        )
     )
     for state in states:
         if state.topic_key not in TAXONOMY:
             continue
-        issue = issue_by_topic.get(state.topic_key)
         pools["memory"].append(
             {
                 "topic_key": state.topic_key,
-                "topic_label": state.topic_label,
-                "domain_group": state.domain_group,
                 "quota_type": "memory",
-                "previous_weakness": issue.title if issue else state.status,
-                "difficulty_level": 1 if state.status == "gap" else 2,
+                "previous_weakness": state.status,
                 "priority": 5 if state.status == "gap" else 3,
             }
         )
@@ -337,6 +319,7 @@ async def _question_slots(
     generated = (
         await generate_questions(
             unmatched_slots,
+            recent_questions=recent_questions,
             provider=(
                 ProfiledLLMProvider(resolved_llm, get_settings())
                 if resolved_llm is not None

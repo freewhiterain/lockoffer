@@ -8,7 +8,13 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 ROOT = Path(__file__).resolve().parents[2] / "benchmarks" / "interview"
 SUITES = ("backend", "controls", "transfer")
-SETS = {"all": SUITES, "calibration": ("backend", "controls"), "transfer": ("transfer",)}
+SETS = {
+    "all": SUITES,
+    "calibration": ("backend", "controls"),
+    "transfer": ("transfer",),
+    "dialogue": ("dialogue",),
+    "holdout": ("dialogue_holdout",),
+}
 LADDER = ("giveup", "wrong", "fragment", "partial", "complete", "advanced")
 Identifier = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,40}$")]
 Text = Annotated[str, Field(min_length=1, max_length=2000)]
@@ -35,6 +41,13 @@ class Case(StrictModel):
     targets: list[Text] = []
     reply: Text | None = None
     equivalent_to: Identifier | None = None
+    # Omit absent second turns to preserve all original recording fingerprints.
+    second_targets: list[Text] = Field(default_factory=list, exclude_if=lambda v: not v)
+    second_reply: Text | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @property
+    def expected_turns(self) -> int:
+        return int(self.followup) + int(bool(self.second_targets))
 
     @model_validator(mode="after")
     def validate_expectations(self) -> Self:
@@ -42,6 +55,10 @@ class Case(StrictModel):
             raise ValueError("inverted score interval")
         if self.followup != bool(self.targets) or (self.reply and not self.followup):
             raise ValueError("a follow-up needs a target and only a follow-up can have a reply")
+        if bool(self.second_targets) != bool(self.second_reply) or (
+            self.second_reply and not self.reply
+        ):
+            raise ValueError("a second exchange requires both replies and target sets")
         return self
 
 
@@ -75,7 +92,7 @@ _GROUPS = TypeAdapter(list[Group])
 def load_suite(names: tuple[str, ...] = SUITES) -> list[Group]:
     groups = []
     for name in names:
-        if name not in SUITES:
+        if not any(name in suite for suite in SETS.values()):
             raise ValueError(f"unknown suite: {name}")
         rows = _GROUPS.validate_json((ROOT / f"{name}.json").read_bytes())
         if not rows:

@@ -39,7 +39,7 @@ class Observation(BaseModel):
             answer=case.answer,
             min_score=case.min_score,
             max_score=case.max_score,
-            expect_followup=case.followup,
+            expect_followup=case.expected_turns,
             reason=case.reason,
             **self.model_dump(),
         )
@@ -57,9 +57,10 @@ def _feedback(obs: Observation, answer: str) -> None:
         obs.issues.append("低分缺少模型改进建议")
 
 
-def targets_gap(question: str, case: Case) -> bool:
+def targets_gap(question: str, case: Case, step: int) -> bool:
     text = question.casefold()
-    return any(term.casefold() in text for term in case.targets)
+    targets = case.targets if step == 0 else case.second_targets
+    return any(term.casefold() in text for term in targets)
 
 
 def review(obs: Observation, case: Case) -> None:
@@ -74,10 +75,11 @@ def review(obs: Observation, case: Case) -> None:
         _feedback(obs, "\n".join([case.answer, *obs.replies]))
         if not case.min_score <= obs.score <= case.max_score:
             obs.issues.append("终分超出预期区间")
-    if len(obs.followups) != int(case.followup):
+    if len(obs.followups) != case.expected_turns:
         obs.issues.append("追问次数不符")
-    if case.targets and obs.followups and not targets_gap(obs.followups[0], case):
-        obs.issues.append("追问未命中缺口关键词，待复核")
+    for step, question in enumerate(obs.followups[: case.expected_turns]):
+        if not targets_gap(question, case, step):
+            obs.issues.append(f"第 {step + 1} 次追问未命中缺口关键词，待复核")
 
 
 async def _exchange(provider: LLMProvider, group: Group, case: Case, obs: Observation) -> None:
@@ -107,11 +109,8 @@ async def _exchange(provider: LLMProvider, group: Group, case: Case, obs: Observ
             obs.error = "RejectedFollowup"
             return
         # A scripted correction must not rescue an unrelated question.
-        latest = (
-            case.reply
-            if case.reply and not history and targets_gap(question, case)
-            else "我不知道。"
-        )
+        reply = case.second_reply if history else case.reply
+        latest = reply if reply and targets_gap(question, case, len(history)) else "我不知道。"
         obs.followups.append(question)
         obs.replies.append(latest)
         history.append({"question": question, "answer": latest})

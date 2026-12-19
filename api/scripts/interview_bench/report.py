@@ -17,6 +17,15 @@ _LABELS = {
     "concise": "简洁作答",
     "repeated": "重复作答",
     "repair": "追问补全",
+    "correction": "主动更正",
+    "two_turns": "两次追问",
+    "decline": "停止补充",
+    "missing_message": "追问补全",
+    "missing_recovery_evidence": "追问补全",
+    "correct_endpoint": "主动更正",
+    "correct_failover": "主动更正",
+    "verify_rejection": "两次追问",
+    "interrupted_recovery": "两次追问",
 }
 _METRICS = (
     ("通过样本", "passed", "total"),
@@ -118,7 +127,8 @@ def _feedback(row: dict, title: str) -> str:
 
 def _case(row: dict, old: dict | None, state: str, label: str) -> str:
     case = row["key"].split("/")[-1]
-    expected = "应追问" if row["expect_followup"] else "应直接结算"
+    count = int(row["expect_followup"])
+    expected = f"应追问 {count} 次" if count else "应直接结算"
     previous = _feedback(old, "基线") if old else ""
     return f"""
     <details class="{state}">

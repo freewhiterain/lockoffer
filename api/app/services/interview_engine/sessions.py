@@ -41,6 +41,7 @@ from app.services.interview_engine.evaluation import (
     TurnEvalLLMResult,
     TurnGuidance,
     evaluate_answer_with_llm,
+    supported_strengths,
 )
 from app.services.interview_engine.mock_evidence import persist_mock_interview_memory
 from app.services.interview_engine.practice_report import build_practice_report
@@ -544,7 +545,9 @@ def _turn_score(
         )
     evaluation: dict[str, Any] = {
         "score": llm_result.score,
-        "strengths": llm_result.strengths,
+        "strengths": supported_strengths(
+            answer_text, llm_result.score, llm_result.strengths, llm_result.strength_quotes
+        ),
         "improvements": llm_result.improvements,
         "evidence_quote": answer_text[:240],
         "skipped": False,

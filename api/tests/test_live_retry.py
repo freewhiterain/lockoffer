@@ -111,6 +111,16 @@ async def test_paired_grading_has_its_own_baseline_and_can_handle_empty_suggesti
         }
 
 
+async def test_retry_cannot_borrow_positive_evidence_from_first_answer(completed, monkeypatch):
+    factory, target = completed
+    output = json.loads(VALID)
+    output["strength_quotes"] = [WRONG]
+    model = MockLLMProvider([json.dumps(output)])
+    monkeypatch.setattr(retry, "_evaluation_provider", lambda _: model)
+    result = await _submit(factory, target)
+    assert not result["comparison"]["retry_evaluation"]["strengths"]
+
+
 async def test_invalid_evaluation_is_recoverable_without_a_silent_local_grade(
     completed, monkeypatch
 ):

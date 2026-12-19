@@ -248,6 +248,19 @@ async def test_repeat_with_new_punctuation_ends_turn_and_keeps_candidate_data(
     )
 
 
+async def test_feedback_requires_literal_evidence_in_the_actual_answer(practice, monkeypatch):
+    factory, target = practice
+    output = json.loads(_response())
+    output["strengths"] = ["识别全表扫描", "会复测"]
+    output["strength_quotes"] = ["查到全表扫描", "验证P99"]
+    model = MockLLMProvider([json.dumps(output)])
+    monkeypatch.setattr(sessions, "_evaluation_provider", lambda user: model)
+    async with factory() as db:
+        result = await sessions.answer_turn(db, **target, answer_text="我查到全表扫描。")
+    assert result["evaluation"]["strengths"] == ["识别全表扫描（原话「查到全表扫描」）"]
+    assert not result["evaluation"]["used_fallback"]
+
+
 async def test_invalid_model_result_uses_local_score_without_resending(practice, monkeypatch):
     factory, target = practice
     model = MockLLMProvider(["malformed", _response()])

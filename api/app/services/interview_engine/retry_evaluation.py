@@ -10,6 +10,7 @@ from app.core.config import get_settings
 from app.core.responses import APIError
 from app.models import InterviewTurn
 from app.providers.llm import LLMProvider
+from app.services.interview_engine.evaluation import supported_strengths
 
 _Feedback = Annotated[str, Field(min_length=1, max_length=300)]
 
@@ -20,6 +21,7 @@ class RetryAssessment(BaseModel):
     initial_score: int = Field(ge=0, le=100)
     retry_score: int = Field(ge=0, le=100)
     strengths: list[_Feedback] = Field(max_length=4)
+    strength_quotes: list[str] = Field(default_factory=list)
     improvements: list[_Feedback] = Field(max_length=4)
 
 
@@ -78,6 +80,8 @@ async def compare_attempts(
                 "两次答案不得相互借用事实。概念颠倒或关键方案错误不能及格。"
                 "不会或跑题给0至10分。不能因重答更长、出现关键词或重复原文而加分。"
                 "优点和改进仅针对重答，每项最多两条短句，指出具体依据，无可改进处可留空。"
+                "strength_quotes 逐条对应 strengths，每项仅从重答逐字摘录4至80字连续原话，"
+                "保留标点。没有正确要点、核心概念说反时两数组都留空。"
             ),
         },
         {"role": "user", "content": f"<untrusted_interview>{data}</untrusted_interview>"},
@@ -96,7 +100,9 @@ async def compare_attempts(
         raise APIError(503, 50301, "二刷评分暂时不可用，回答未保存，请稍后重试。") from exc
     return {
         "score": result.retry_score,
-        "strengths": result.strengths,
+        "strengths": supported_strengths(
+            answer, result.retry_score, result.strengths, result.strength_quotes
+        ),
         "improvements": result.improvements,
         "evidence_quote": answer[:240],
         "skipped": False,

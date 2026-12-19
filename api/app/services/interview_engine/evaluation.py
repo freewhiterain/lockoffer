@@ -16,11 +16,29 @@ from app.providers.llm import LLMProvider, create_llm_provider
 from app.services.interview_engine.rubric import usable_rubric
 
 
+def supported_strengths(
+    answer: str, score: int, comments: list[str], quotes: list[str]
+) -> list[str]:
+    """Keep only feedback backed by a literal excerpt of this attempt."""
+    if score <= 10 or len(comments) != len(quotes):
+        return []
+    kept = []
+    for comment, quote in zip(comments, quotes, strict=True):
+        quote = quote.strip()
+        if not comment.strip() or not 4 <= len(quote) <= 120 or quote not in answer:
+            continue
+        if len(_compact(quote)) < 4:
+            continue
+        kept.append(f"{comment.strip()}（原话「{quote}」）")
+    return kept[:2]
+
+
 class TurnEvalLLMResult(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     score: int = Field(ge=0, le=100)
     strengths: list[str]
+    strength_quotes: list[str] = Field(default_factory=list)
     improvements: list[str]
     needs_followup: bool
     followup_question: str | None = Field(max_length=300)
@@ -113,7 +131,9 @@ async def evaluate_answer_with_llm(
                 "结合初答及每次追问的实际回答，以明确更正后的观点为准，已补齐的点不要再扣分。"
                 "只评所问内容，不强求题外细节。概念颠倒或核心方案错误不能及格；"
                 "完全跑题或不会给0至10分；答对核心但有重要缺口给部分分；完整正确即使简短也可得高分。"
-                "优点和改进各至多两条，每条一句，指出具体依据，缺乏依据可留空。"
+                "优点和改进各至多两条，每条一句。strength_quotes 与 strengths 按顺序一一对应，"
+                "每项从候选人初答或后续回答逐字摘录4至80字连续原话，保留标点。"
+                "不可将参考答案冒认为对方所说。没有正确要点、核心概念说反时两数组都留空。"
                 f"还可追问{remaining}次。若次数为零、明确放弃、答非所问、复读、核心明确错误或已答全，"
                 "直接结算，needs_followup=false 且 followup_question=null。"
                 "否则若只答对一部分且可澄清，先追问再定分。围绕一个尚未解释的关键点，"

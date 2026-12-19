@@ -90,6 +90,24 @@ async def test_invalid_grades_never_pass_or_use_local_fallback(bad):
     assert len(model.requests) == 2
 
 
+@pytest.mark.parametrize(
+    ("index", "bad", "code"),
+    [
+        (0, "not-json-private", "InvalidJSON"),
+        (0, result("private"), "InvalidGrade"),
+        (0, result("零散", **{"private": "secret"}), "InvalidFeedback"),
+        (1, result(["全"]), "RubricLengthMismatch"),
+        (1, result(["无"] * 7), "RubricLengthMismatch"),
+        (1, result(["全"] * 5 + ["private"]), "InvalidGrade"),
+    ],
+)
+async def test_diagnostics_distinguish_invalid_marks_without_returning_model_data(index, bad, code):
+    group = load_suite(("backend",))[index]
+    obs = await grade(MockLLMProvider([bad]), group, group.cases[0])
+    assert obs.error == code and obs.score is None and len(obs.latencies_ms) == 1
+    assert "secret" not in obs.model_dump_json() and "private" not in obs.model_dump_json()
+
+
 async def test_rubric_sent_but_metadata_and_headers_excluded_from_telemetry(monkeypatch):
     group = load_suite(("backend",))[1]
     settings = get_settings()

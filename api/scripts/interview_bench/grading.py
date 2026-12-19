@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
 import httpx
-from pydantic import BaseModel, ConfigDict, NonNegativeInt
+from pydantic import BaseModel, ConfigDict, NonNegativeInt, ValidationError
 
-from app.providers.llm import LLMProvider
+from app.providers.llm import LLMProvider, StructuredOutputError
 from app.services.interview_engine.evaluation import (
     evaluate_answer_with_llm,
     grounded_strengths,
@@ -120,10 +121,28 @@ async def _exchange(provider: LLMProvider, group: Group, case: Case, obs: Observ
         history.append({"question": question, "answer": latest})
 
 
+def _failure_code(exc: StructuredOutputError) -> str:
+    """Record a safe category, never the provider response, input or unknown field names."""
+    cause = exc.__cause__
+    if isinstance(cause, json.JSONDecodeError):
+        return "InvalidJSON"
+    if not isinstance(cause, ValidationError):
+        return "StructuredOutputError"
+    errors = cause.errors(include_input=False, include_context=False, include_url=False)
+    for error in errors:
+        if error["loc"] == ("score",) and error["type"] in {"too_short", "too_long"}:
+            return "RubricLengthMismatch"
+    if any(error["loc"][:1] == ("score",) for error in errors):
+        return "InvalidGrade"
+    return "InvalidFeedback"
+
+
 async def grade(provider: LLMProvider, group: Group, case: Case) -> Observation:
     obs = Observation()
     try:
         await _exchange(provider, group, case, obs)
+    except StructuredOutputError as exc:
+        obs.error = _failure_code(exc)
     except httpx.HTTPStatusError as exc:
         obs.error = f"HTTP {exc.response.status_code}"
     except (TimeoutError, httpx.HTTPError, ValueError) as exc:

@@ -56,6 +56,18 @@ and `web/.next/static` into the standalone directory at `public` and
 - **Playback** uses `qwen-audio-3.1-tts-flash` for the current stored question
   or follow-up. Automatic reading is on by default in voice mode. Each manual
   replay starts a new task. Starting the microphone stops playback.
+- **Automatic reading** can overlap a WebSocket handshake with grading. This
+  requires the account allowlist, the streaming playback preference and an
+  explicit request from the voice UI. The handshake sends no question text
+  to the speech provider and starts no synthesis task. Playback rechecks
+  access and the question version. Each worker holds up to eight connections, one
+  per account, for up to six seconds after connection. A different worker
+  can serve playback through its normal connection.
+- **Voice grading** uses non-thinking mode and a worker-local connection pool
+  for the built-in `deepseek-flash` model on the official DeepSeek endpoint.
+  Text mode, custom profiles and paired retry grading retain their model
+  settings. Switching input modes takes effect on the next submission.
+  Transport failures leave the draft available for manual resubmission.
 - **Uploaded recordings** keep their own transcription settings. With
   `SPEECH_PROVIDER=mock`, the server key cannot pay for file transcription.
   Explicitly supplied personal keys still apply. Setting
@@ -67,6 +79,23 @@ account per minute and 16 simultaneous tasks across accounts. These limits
 apply per worker and do not cap total spending. At INFO level, the adapter
 logs task IDs, timings, audio duration, status and available usage counts.
 Missing usage is unknown. Use provider billing records for actual charges.
+
+## Adaptive practice and report quality
+
+Select **个人设置 → 求职阶段 → 根据练习表现自动调整** to adapt the difficulty
+of verified weak topics. A single low grade is insufficient. The memory
+engine applies its evidence thresholds first. A fixed career stage keeps
+its level and changes the focus of review questions. Linked internship
+and campus applications still use entry-level questions. If a recent
+review question would repeat, the planner can request a new one from the
+configured model or choose a local template.
+
+Current prompts can refer to a shared, allowlisted subject mentioned in
+the preceding three answers. Grading and retries use the original question.
+The active blueprint omits grading criteria, reference text and source
+excerpts. If a model response cannot be parsed or a proposed follow-up is
+rejected, the report labels the resulting estimate. These estimates do not
+contribute to memory, the mistake notebook or comparable score history.
 
 ## Chat history
 

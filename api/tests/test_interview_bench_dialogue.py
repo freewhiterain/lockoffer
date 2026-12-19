@@ -26,7 +26,7 @@ def _two_steps():
 def _response(question=None):
     return json.dumps(
         dict(
-            score=40 if question else 90,
+            score="仅分析" if question else "完整",
             needs_followup=bool(question),
             followup_question=question,
             improvements=[],

@@ -115,7 +115,7 @@ async def test_paired_grading_has_its_own_baseline_and_can_handle_empty_suggesti
 async def test_initial_and_paired_evaluations_share_one_scale(completed, monkeypatch):
     factory, target = completed
     assessment = dict(
-        score=10, strengths=[], improvements=[], needs_followup=False, followup_question=None
+        score="颠倒", strengths=[], improvements=[], needs_followup=False, followup_question=None
     )
     model = MockLLMProvider([json.dumps(assessment), VALID])
     monkeypatch.setattr(retry, "_evaluation_provider", lambda _: model)

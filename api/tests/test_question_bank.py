@@ -326,7 +326,7 @@ async def test_public_system_library_search_respects_private_isolation(db_sessio
 async def test_evaluate_answer_with_llm_returns_contextual_semantic_evaluation() -> None:
     provider = MockLLMProvider(
         [
-            '{"score": 91, "strengths": ["明确说明了 Lua 原子校验"], '
+            '{"score": ["全"], "strengths": ["明确说明了 Lua 原子校验"], '
             '"improvements": ["补充故障指标"], "needs_followup": true, '
             '"followup_question": "如果主节点故障，fencing token 如何阻止旧主写入？"}'
         ]
@@ -341,7 +341,7 @@ async def test_evaluate_answer_with_llm_returns_contextual_semantic_evaluation()
         llm_provider=provider,
     )
 
-    assert result.score == 91
+    assert result.score == 100
     assert result.strengths == ["明确说明了 Lua 原子校验"]
     assert result.needs_followup is True
     assert result.followup_question == "如果主节点故障，fencing token 如何阻止旧主写入？"

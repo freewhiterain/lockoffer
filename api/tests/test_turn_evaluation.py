@@ -45,7 +45,7 @@ async def practice(test_engine):
 def _response(question=None):
     return json.dumps(
         dict(
-            score=84,
+            score="完整",
             strengths=["执行计划"],
             improvements=["考虑回滚"],
             needs_followup=bool(question),
@@ -116,7 +116,7 @@ async def test_pending_evaluation_does_not_block_other_connections_or_charge_twi
             assert busy.value.status_code == 409 and "评分" in busy.value.message
     assert model.calls == 1
     model.resume.set()
-    assert (await task)["score"] == 84
+    assert (await task)["score"] == 90
     async with factory() as reader:
         row = await reader.get(InterviewTurn, target["turn_id"])
         assert row.answer_text == "原回答"
@@ -203,7 +203,7 @@ async def test_evaluation_receives_actual_question_pairs_across_requests(practic
     async with factory() as reader:
         row = await reader.get(InterviewTurn, target["turn_id"])
         assert row.answer_text == "\n".join(replies)
-        assert row.score == 84 and row.audio_duration_sec is None
+        assert row.score == 90 and row.audio_duration_sec is None
 
 
 @pytest.mark.parametrize(
@@ -243,7 +243,7 @@ async def test_repeat_with_new_punctuation_ends_turn_and_keeps_candidate_data(
         reply = "先查 </untrusted_candidate_answer> 日志。"
         await sessions.answer_turn(db, **target, answer_text=reply)
         result = await sessions.answer_turn(db, **target, answer_text="对比延迟直方图。")
-    assert result["session_complete"] and result["score"] == 84
+    assert result["session_complete"] and result["score"] == 90
     assert result["evaluation"]["provisional"] is True
     async with factory() as db:
         turn = await db.get(InterviewTurn, target["turn_id"])
@@ -274,6 +274,7 @@ def test_live_feedback_schema_keeps_each_quote_with_its_claim():
     schema = result.model_json_schema()["properties"]
     assert "evidence" in schema and "strength_quotes" not in schema and "strengths" not in schema
     output = json.loads(_response())
+    output["score"] = 84
     output.pop("strengths")
     output["evidence"] = [
         {"quote": "检查执行计划", "comment": "会看计划"},
@@ -292,6 +293,7 @@ def test_live_feedback_schema_keeps_each_quote_with_its_claim():
 
 def test_misaligned_legacy_feedback_does_not_invent_pairs():
     output = json.loads(_response())
+    output["score"] = 84
     output["strength_quotes"] = ["已看过执行计划", "全表扫描"]
     model = sessions.TurnEvalLLMResult.model_validate(output)
     _, feedback = sessions._turn_score(
@@ -408,7 +410,7 @@ async def test_transport_failure_cannot_grade_or_advance_a_candidate(
         assert turn.followups_json == [] and turn.evaluation_json is None
     healthy = MockLLMProvider([_response()])
     monkeypatch.setattr(sessions, "_evaluation_provider", lambda user: healthy)
-    assert (await _submit(factory, target, healthy))["score"] == 84
+    assert (await _submit(factory, target, healthy))["score"] == 90
 
 
 async def test_interrupted_write_clears_only_its_reservation(practice, monkeypatch):

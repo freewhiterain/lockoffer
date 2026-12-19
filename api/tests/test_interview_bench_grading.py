@@ -16,7 +16,7 @@ from scripts.interview_bench.metrics import (
 from scripts.interview_bench.suite import load_suite
 
 
-def result(score=0, ask=None, **fields):
+def result(score, ask=None, **fields):
     return json.dumps(
         dict(
             score=score,
@@ -34,8 +34,8 @@ async def test_only_final_score_and_answer_evidence_count_after_followup():
     case = group.cases[-1]
     model = MockLLMProvider(
         [
-            result(30, "如何排除未付款订单？"),
-            result(90, strengths=["正确过滤"], strength_quotes=["排除所有未付款的订单"]),
+            result("零散", "如何排除未付款订单？"),
+            result("完整", strengths=["正确过滤"], strength_quotes=["排除所有未付款的订单"]),
         ]
     )
     obs = await grade(model, group, case)
@@ -52,8 +52,8 @@ async def test_absent_target_and_invented_quote_are_detected():
     group = load_suite(("backend",))[0]
     model = MockLLMProvider(
         [
-            result(10, "能解释一下上面的结论吗？"),
-            result(55, strengths=["准确"], strength_quotes=["不是我的话"], improvements=[]),
+            result("颠倒", "能解释一下上面的结论吗？"),
+            result("主干错误", strengths=["准确"], strength_quotes=["不是我的话"], improvements=[]),
         ]
     )
     obs = await grade(model, group, group.cases[2])
@@ -71,7 +71,7 @@ async def test_all_claims_are_checked_before_the_report_display_limit():
         {"quote": "COUNT(DISTINCT buyer_id)", "comment": "统计独立买家"},
         {"quote": "同一人下多单也只计一次", "comment": "解释去重"},
     ]
-    payload = json.loads(result(90))
+    payload = json.loads(result("完整"))
     del payload["strengths"]
     payload["evidence"] = pairs
     good = json.dumps(payload)
@@ -81,10 +81,10 @@ async def test_all_claims_are_checked_before_the_report_display_limit():
     assert (await grade(model, group, case)).issues == ["优点或引文未通过原话校验"]
 
 
-@pytest.mark.parametrize("bad", ["oops", result(90, "重复追问？"), result(101)])
+@pytest.mark.parametrize("bad", ["oops", result("完整", "重复追问？"), result(101), result(90)])
 async def test_invalid_grades_never_pass_or_use_local_fallback(bad):
     group = load_suite(("backend",))[0]
-    model = MockLLMProvider([result(90, "重复追问？"), bad])
+    model = MockLLMProvider([result("完整", "重复追问？"), bad])
     obs = await grade(model, group, group.cases[-1])
     assert obs.score is None and obs.error and obs.issues
     assert len(model.requests) == 2
@@ -110,7 +110,14 @@ async def test_rubric_sent_but_metadata_and_headers_excluded_from_telemetry(monk
             200,
             json={
                 "usage": {"total_tokens": 300, "invalid_token_field": "test-secret"},
-                "choices": [{"message": {"content": result(), "reasoning_content": "test-secret"}}],
+                "choices": [
+                    {
+                        "message": {
+                            "content": result(["无"] * len(group.rubric)),
+                            "reasoning_content": "test-secret",
+                        }
+                    }
+                ],
             },
         )
 
@@ -152,7 +159,7 @@ async def test_interrupted_run_keeps_completed_samples(tmp_path, monkeypatch):
 
 async def test_unrelated_followup_cannot_trigger_the_scripted_repair():
     group = load_suite(("controls",))[0]
-    model = MockLLMProvider([result(40, "你对前端有兴趣吗？"), result(40)])
+    model = MockLLMProvider([result("仅分析", "你对前端有兴趣吗？"), result("仅分析")])
     obs = await grade(model, group, group.cases[-1])
     assert obs.replies == ["我不知道。"]
     assert any("关键词" in s for s in obs.issues)

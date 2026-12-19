@@ -86,7 +86,11 @@ export default function InterviewSessionPage() {
       try {
         await apiStreamSse(
           path + "/turns/" + current.id + "/answer",
-          { answer_text: text.trim(), expected_followup_index: step },
+          {
+            answer_text: text.trim(),
+            expected_followup_index: step,
+            ...(voiceMode && preferences.autoRead && { prepare_read_aloud: true }),
+          },
           (event) => {
             if (event.event === "done") done = true;
           },

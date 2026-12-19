@@ -196,6 +196,36 @@ describe("模拟面试", () => {
       }),
     );
   });
+  it.each([true, false])("语音面试仅在自动读题开启时允许预连接 %s", async (autoRead) => {
+    const user = userEvent.setup();
+    const sent = vi.fn();
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/settings/speech")) return ok({ qwen_read_aloud: false });
+      if (url.endsWith("/answer")) {
+        sent(JSON.parse(String(init?.body)));
+        return new Response("event: done\ndata: {}\n\n");
+      }
+      return ok({
+        session: { status: "active", interview_type: "tech_1", blueprint: { mode: "voice" } },
+        current_turn_id: sent.mock.calls.length ? null : "first",
+        turns: [{
+          id: "first", turn_index: 1, status: "active", topic_key: "beh.conflict",
+          question_text: "你如何化解冲突？", followups: [],
+        }],
+      });
+    });
+    render(<Session />);
+    const toggle = await screen.findByLabelText("自动读题");
+    if (!autoRead) await user.click(toggle);
+    await user.type(screen.getByRole("textbox", { name: "你的回答" }), "分批发布");
+    await user.click(screen.getByRole("button", { name: "提交回答" }));
+    await screen.findByRole("button", { name: "结束面试并生成报告" });
+    expect(sent).toHaveBeenCalledWith({
+      answer_text: "分批发布",
+      expected_followup_index: 0,
+      ...(autoRead && { prepare_read_aloud: true }),
+    });
+  });
   it("按当前追问序号作答，收到 SSE 完成事件后结算", async () => {
     const user = userEvent.setup();
     const answers: unknown[] = [];

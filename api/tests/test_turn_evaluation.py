@@ -285,6 +285,20 @@ def test_review_hint_is_only_for_low_scores_without_a_curated_answer(score, outl
     guidance = sessions.TurnGuidance(rubric=[], followup_hints=None, reference_outline=outline)
     _, evaluation = sessions._turn_score("我的回答", model, guidance)
     assert evaluation.get("reference_answer") == expected
+    if score < 75:
+        assert "参考思路" in evaluation["improvements"][0]
+    else:
+        assert evaluation["improvements"] == []
+
+
+def test_low_score_with_empty_feedback_without_reference_gets_a_next_step():
+    model = sessions.TurnEvalLLMResult(
+        score=0, strengths=[], improvements=["  "], needs_followup=False, followup_question=None
+    )
+    _, grade = sessions._turn_score("跑题回答", model, sessions.TurnGuidance([], None, None))
+    assert "直接回答原题" in grade["improvements"][0]
+    assert "reference_answer" not in grade
+    assert grade["strengths"] == []
 
 
 async def test_invalid_model_result_uses_local_score_without_resending(practice, monkeypatch):

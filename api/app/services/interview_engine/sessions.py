@@ -547,7 +547,7 @@ def _turn_score(
         "strengths": supported_strengths(
             answer_text, llm_result.score, llm_result.strengths, llm_result.strength_quotes
         ),
-        "improvements": llm_result.improvements,
+        "improvements": [item.strip() for item in llm_result.improvements if item.strip()][:2],
         "evidence_quote": answer_text[:240],
         "skipped": False,
     }
@@ -557,6 +557,12 @@ def _turn_score(
         hint = llm_result.review_hint.strip()
         if 4 <= len(hint) <= 240:
             evaluation["reference_answer"] = f"AI 参考思路 · {hint}"
+    if llm_result.score < 75 and not evaluation["improvements"]:
+        evaluation["improvements"] = [
+            "对照下方参考思路，逐项指出自己的回答漏了什么，再用自己的话回答一次。"
+            if evaluation.get("reference_answer")
+            else "先用一句话直接回答原题，再补充一个能验证该结论的例子。"
+        ]
     return llm_result.score, evaluation
 
 

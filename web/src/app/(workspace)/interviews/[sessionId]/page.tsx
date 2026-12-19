@@ -89,6 +89,7 @@ export default function InterviewSessionPage() {
           {
             answer_text: text.trim(),
             expected_followup_index: step,
+            ...(voice !== undefined && { interaction_mode: voice ? "voice" : "text" }),
             ...(voiceMode && preferences.autoRead && { prepare_read_aloud: true }),
           },
           (event) => {

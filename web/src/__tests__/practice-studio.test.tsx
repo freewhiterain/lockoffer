@@ -226,6 +226,39 @@ describe("模拟面试", () => {
       ...(autoRead && { prepare_read_aloud: true }),
     });
   });
+  it.each([true, false])("切换输入方式后按当前模式作答，初始语音为 %s", async (initialVoice) => {
+    const user = userEvent.setup();
+    const sent = vi.fn();
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/settings/speech")) return ok({ qwen_read_aloud: false });
+      if (url.endsWith("/answer")) {
+        sent(JSON.parse(String(init?.body)));
+        return new Response("event: done\ndata: {}\n\n");
+      }
+      return ok({
+        session: {
+          status: "active", interview_type: "tech_1",
+          blueprint: { mode: initialVoice ? "voice" : "text" },
+        },
+        current_turn_id: sent.mock.calls.length ? null : "first",
+        turns: [{
+          id: "first", turn_index: 1, status: "active", topic_key: "beh.conflict",
+          question_text: "你如何化解冲突？", followups: [],
+        }],
+      });
+    });
+    render(<Session />);
+    await user.click(await screen.findByRole("button", { name: initialVoice ? "切换文字" : "切换语音" }));
+    await user.type(screen.getByRole("textbox", { name: "你的回答" }), "确认目标");
+    await user.click(screen.getByRole("button", { name: "提交回答" }));
+    await screen.findByRole("button", { name: "结束面试并生成报告" });
+    expect(sent).toHaveBeenCalledWith({
+      answer_text: "确认目标",
+      expected_followup_index: 0,
+      interaction_mode: initialVoice ? "text" : "voice",
+      ...(!initialVoice && { prepare_read_aloud: true }),
+    });
+  });
   it("按当前追问序号作答，收到 SSE 完成事件后结算", async () => {
     const user = userEvent.setup();
     const answers: unknown[] = [];

@@ -381,6 +381,7 @@ async def submit_interview_answer(
         answer_text=body.answer_text,
         expected_followup_index=body.expected_followup_index,
         prepare_reader=playback_preparation(user) if body.prepare_read_aloud else None,
+        interaction_mode=body.interaction_mode,
         live_client=getattr(request.app.state, "live_grading", None),
     )
     events = [_sse(result["event"], result)]

@@ -15,6 +15,7 @@ from app.core.responses import APIError
 from app.core.security import create_token
 from app.main import app
 from app.models import User
+from app.providers.llm import OpenAICompatibleProvider
 from app.providers.qwen_stream import SpeechStreamError, TranscriptUpdate
 from app.services.interview_engine import sessions
 from app.services.interview_engine.prepared_audio import PreparedReaders, prepared_readers
@@ -230,6 +231,33 @@ async def test_only_current_authorized_answer_can_warm_a_reader(
             assert provider.closed
     finally:
         await prepared_readers.close()
+
+
+@pytest.mark.parametrize("mode", ["voice", "text"])
+async def test_switching_mode_controls_current_grading_without_changing_session(
+    client, practice, monkeypatch, mode
+):
+    model = OpenAICompatibleProvider(
+        base_url="https://api.deepseek.com", api_key="offline", default_model="deepseek-flash"
+    )
+    monkeypatch.setattr(sessions, "_evaluation_provider", lambda _: model)
+
+    async def grade(provider, *_):
+        assert (provider is model) is (mode == "text")
+        return sessions.TurnEvalLLMResult(
+            score=90,
+            strengths=[],
+            improvements=[],
+            needs_followup=False,
+            followup_question=None,
+        )
+
+    monkeypatch.setattr(sessions, "_model_evaluation", grade)
+    data = {**STEP, "answer_text": "我测过延迟。", "interaction_mode": mode}
+    answer = await client.post(practice.turn + "/answer", json=data)
+    assert answer.status_code == 200 and not practice.provider.connected.is_set()
+    snapshot = (await client.get(practice.base)).json()["data"]
+    assert snapshot["session"]["blueprint"]["mode"] == "voice"
 
 
 async def test_dictation_is_a_draft_and_never_answers_or_scores(client, practice):

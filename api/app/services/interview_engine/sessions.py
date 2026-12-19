@@ -5,7 +5,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 import httpx
@@ -663,6 +663,7 @@ async def answer_turn(
     demo_transcript: bool = False,
     expected_followup_index: int | None = None,
     prepare_reader: Callable[[], Preparation | None] | None = None,
+    interaction_mode: Literal["text", "voice"] | None = None,
     live_client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
     session, turn = await lock_step(
@@ -678,9 +679,8 @@ async def answer_turn(
     )
     guidance = TurnGuidance.from_slot(_slot_metadata(session, turn.turn_index))
     provider = _evaluation_provider(await db.get(User, user_id))
-    if (session.blueprint_json or {}).get("mode") == "voice" and isinstance(
-        provider, OpenAICompatibleProvider
-    ):
+    mode = interaction_mode or (session.blueprint_json or {}).get("mode")
+    if mode == "voice" and isinstance(provider, OpenAICompatibleProvider):
         provider = provider.for_live_turn(live_client)
     prompt = turn.question_text
     lease = await EvaluationLease.reserve(db, turn, user_id) if provider is not None else None
@@ -688,7 +688,7 @@ async def answer_turn(
     try:
         llm_result = None
         if lease is not None and provider is not None:
-            if prepare_reader:
+            if prepare_reader and mode == "voice":
                 pending = prepare_reader()
             llm_result = await _model_evaluation(provider, prompt, answer, guidance)
             session, turn = await lease.reclaim(db)

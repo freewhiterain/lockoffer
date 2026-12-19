@@ -40,6 +40,7 @@ class InterviewAnswerBody(StrictInterviewModel):
 
 
 class InterviewTurnAnswerBody(InterviewAnswerBody):
+    interaction_mode: Literal["text", "voice"] | None = None
     prepare_read_aloud: bool = Field(default=False, strict=True)
     expected_followup_index: int | None = Field(
         default=None, ge=0, le=2, description="当前回答的追问序号，原题为 0"

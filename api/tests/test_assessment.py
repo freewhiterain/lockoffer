@@ -82,6 +82,9 @@ async def test_decline_stops_followups_without_erasing_earlier_credit():
     assert grade.score == 70
     assert "最多还能追问0次" in model.requests[0][0]["content"]
     assert "我先说明原因" in model.requests[0][1]["content"]
+    schema = json.loads(model.requests[0][0]["content"].split("JSON schema:\n")[-1])
+    marks = schema["properties"]["score"]
+    assert marks["minItems"] == marks["maxItems"] == 2
 
 
 @pytest.mark.parametrize(

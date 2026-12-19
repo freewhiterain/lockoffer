@@ -15,6 +15,7 @@ from app.services.interview_engine.assessment import (
     Band,
     Credit,
     resolve_score,
+    rubric_schema,
     score_instruction,
 )
 from app.services.interview_engine.evaluation import supported_strengths
@@ -106,7 +107,11 @@ async def compare_attempts(
         async with asyncio.timeout(12):
             result = await provider.complete_structured(
                 messages,
-                response_model=_WeightedRetry if rubric else _OpenRetry,
+                response_model=rubric_schema(
+                    _WeightedRetry, len(rubric), "initial_score", "retry_score"
+                )
+                if rubric
+                else _OpenRetry,
                 model=get_settings().llm_model_fast,
                 temperature=0.0,
                 max_retries=0,

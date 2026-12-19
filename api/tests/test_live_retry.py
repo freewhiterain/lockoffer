@@ -107,6 +107,10 @@ async def test_paired_grading_has_its_own_baseline_and_can_handle_empty_suggesti
     prompt = model.requests[0][-1]["content"]
     assert WRONG in prompt and RIGHT in prompt and "两个概念说反了" not in prompt
     assert '"weight": 50' in prompt
+    schema = json.loads(model.requests[0][0]["content"].split("JSON schema:\n")[-1])
+    for field in ("initial_score", "retry_score"):
+        marks = schema["properties"][field]
+        assert marks["minItems"] == marks["maxItems"] == 2
     assert comparison["same_scale"] == dict(
         method="model", initial_score=0, retry_score=100, delta=100
     )

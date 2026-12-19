@@ -1,9 +1,11 @@
 """Turn model judgements into comparable scores without a second model call."""
 
+import json
 from fractions import Fraction
-from typing import Annotated, Any, Literal
+from functools import lru_cache
+from typing import Annotated, Any, Literal, TypeVar
 
-from pydantic import Field
+from pydantic import BaseModel, Field, create_model
 
 Percent = Annotated[int, Field(ge=0, le=100)]
 Band = Literal["无关", "颠倒", "零散", "仅分析", "主干错误", "可行但漏项", "含糊", "完整", "深入"]
@@ -20,6 +22,7 @@ BANDS: dict[Band, int] = {
 }
 Credit = Literal["全", "半", "无"]
 CREDIT: dict[Credit, int] = {"全": 2, "半": 1, "无": 0}
+_Model = TypeVar("_Model", bound=BaseModel)
 
 GRADING_SCALE = (
     "聚合候选人各轮的有效证据，明确更正覆盖旧说法，追问中补齐与初答答全等价。"
@@ -38,12 +41,24 @@ GRADING_SCALE = (
 )
 
 
+@lru_cache(maxsize=32)
+def rubric_schema(base: type[_Model], count: int, *fields: str) -> type[_Model]:
+    """Expose exact mark counts to the provider without caching any interview data."""
+    return create_model(
+        f"{base.__name__}_{count}",
+        __base__=base,
+        **{key: (list[Credit], Field(min_length=count, max_length=count)) for key in fields},
+    )
+
+
 def score_instruction(count: int, fields: str = "score") -> str:
     if not count:
         return f"{fields} 必须填写一个中文档名，不写数字。"
     return (
         f"{fields} 必须按 rubric 原顺序给出 {count} 项，每项只填全、半、无。"
-        "全表示已满足，半表示只答对其中一部分，无表示缺失或错误。不要自行求和。"
+        "全表示已满足，半表示只答对其中一部分，无表示缺失或错误。"
+        "无论追问还是结算，每个采分项（包括附加项）各占一个位置，不可省略。不要自行求和。"
+        f"全未答对时的数组示例：{json.dumps(['无'] * count, ensure_ascii=False)}。"
     )
 
 

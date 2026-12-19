@@ -109,10 +109,19 @@ class EvaluationLease:
             user_id=self.user_id,
             expected=self.step,
         )
-        if turn.evaluation_id != self.token:
+        self.claim_locked(turn)
+        return session, turn
+
+    def claim_locked(self, turn: InterviewTurn) -> None:
+        """The caller has re-locked the appropriate active or completed turn."""
+        if (
+            turn.id != self.turn_id
+            or turn.session_id != self.session_id
+            or turn.evaluation_id != self.token
+            or len(turn.followups_json or []) != self.step
+        ):
             raise APIError(409, 40901, "本次评分已被替换，请刷新进度")
         _clear(turn)
-        return session, turn
 
     async def release(self, db: AsyncSession) -> None:
         """A cancelled worker must never clear a newer worker's lease."""

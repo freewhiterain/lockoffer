@@ -28,7 +28,6 @@ from app.models import (
     MemorySource,
     User,
 )
-from app.providers.llm import resolve_user_llm
 from app.providers.speech import FileTranscriber, create_speech_provider
 from app.schemas.interviews import (
     InterviewAnswerBody,
@@ -446,21 +445,7 @@ async def start_interview_retry(
     user: CurrentUser,
     db: Database,
 ) -> dict[str, Any]:
-    preferences = user.preferences if isinstance(user.preferences, dict) else {}
-    config = preferences.get("_llm_config", {})
-    profiles = config.get("profiles", []) if isinstance(config, dict) else []
-    active_id = (
-        config.get("active_profile_id", "default") if isinstance(config, dict) else "default"
-    )
-    has_custom = (
-        active_id != "default"
-        and isinstance(profiles, list)
-        and any(
-            isinstance(profile, dict) and profile.get("id") == active_id for profile in profiles
-        )
-    )
-    provider = resolve_user_llm(user).provider if has_custom else None
-    result = await start_retry_question(db, turn_id=turn_id, user_id=user.id, provider=provider)
+    result = await start_retry_question(db, turn_id=turn_id, user_id=user.id)
     return _success(request, result)
 
 

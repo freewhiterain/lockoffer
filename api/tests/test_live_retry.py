@@ -1,0 +1,204 @@
+"""Retry comparisons with controlled model outputs and independent database sessions."""
+
+import asyncio
+import json
+from datetime import UTC, datetime
+from uuid import uuid4
+
+import pytest
+from fastapi import BackgroundTasks
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from app.core.responses import APIError
+from app.models import InterviewSession, InterviewTurn, MemorySource, User
+from app.providers.llm import MockLLMProvider
+from app.services.interview_engine import retry
+
+WRONG = "RDB 追加写命令日志，重启重放，AOF 保存快照。"
+RIGHT = "AOF 追加写命令日志，重启重放，RDB 保存快照。"
+VALID = json.dumps(
+    {"initial_score": 12, "retry_score": 96, "strengths": ["恢复原理"], "improvements": []}
+)
+
+
+@pytest.fixture
+async def completed(test_engine):
+    factory = async_sessionmaker(test_engine, expire_on_commit=False)
+    async with factory.begin() as db:
+        user = User(name="二刷", email="review@example.org", password_hash="unused")
+        db.add(user)
+        await db.flush()
+        session = InterviewSession(
+            user_id=user.id,
+            session_kind="mock_interview",
+            status="completed",
+            completed_at=datetime.now(UTC),
+            report_json={"overall_score": 20},
+        )
+        db.add(session)
+        await db.flush()
+        turn = InterviewTurn(
+            session_id=session.id,
+            turn_index=1,
+            topic_key="redis.persistence",
+            question_text="Redis 的 AOF 与 RDB 怎样恢复数据？",
+            answer_text=WRONG,
+            score=20,
+            evaluation_json={"improvements": ["两个概念说反了"]},
+            quota_type="foundation",
+            difficulty_level=2,
+            retry_question_text="沿用原题条件，请向新同事解释 AOF 和 RDB。",
+        )
+        db.add(turn)
+        await db.flush()
+        session.blueprint_json = {
+            "slots": [
+                {
+                    "order": 1,
+                    "topic_key": turn.topic_key,
+                    "question_text": turn.question_text,
+                    "rubric": [{"point": "AOF", "weight": 50}, {"point": "RDB", "weight": 50}],
+                }
+            ]
+        }
+    return factory, dict(turn_id=turn.id, user_id=user.id)
+
+
+async def _submit(factory, target, answer=RIGHT):
+    async with factory() as db:
+        return await retry.submit_retry_answer(
+            db, **target, answer_text=answer, background_tasks=BackgroundTasks()
+        )
+
+
+async def test_identical_wrong_answer_keeps_original_score_without_new_inference(
+    completed, monkeypatch
+):
+    factory, target = completed
+    monkeypatch.setattr(
+        retry, "_evaluation_provider", lambda _: pytest.fail("charged for duplicate")
+    )
+    comparison = (await _submit(factory, target, WRONG))["comparison"]
+    assert comparison["initial_score"] == comparison["retry_score"] == 20
+    assert comparison["delta"] == 0
+    assert comparison["retry_evaluation"]["improvements"] == ["两个概念说反了"]
+    async with factory() as db:
+        evidence = json.loads((await db.scalar(select(MemorySource))).content_text)
+        assert evidence["observations"][0]["score_normalized"] == 0.2
+
+
+async def test_paired_grading_has_its_own_baseline_and_can_handle_empty_suggestions(
+    completed, monkeypatch
+):
+    factory, target = completed
+    model = MockLLMProvider([VALID])
+    monkeypatch.setattr(retry, "_evaluation_provider", lambda _: model)
+    comparison = (await _submit(factory, target))["comparison"]
+    assert len(model.requests) == 1
+    prompt = model.requests[0][-1]["content"]
+    assert WRONG in prompt and RIGHT in prompt and "两个概念说反了" not in prompt
+    assert '"weight": 50' in prompt
+    assert comparison["same_scale"] == dict(
+        method="model", initial_score=12, retry_score=96, delta=84
+    )
+    assert comparison["initial_score"] == 20 and comparison["delta"] == 84
+    async with factory() as db:
+        turn = await db.get(InterviewTurn, target["turn_id"])
+        assert turn.score == 20 and turn.retry_score == 96 and turn.evaluation_id is None
+        assert (await db.get(InterviewSession, turn.session_id)).report_json == {
+            "overall_score": 20
+        }
+
+
+async def test_invalid_evaluation_is_recoverable_without_a_silent_local_grade(
+    completed, monkeypatch
+):
+    factory, target = completed
+    model = MockLLMProvider(["{}", VALID])
+    monkeypatch.setattr(retry, "_evaluation_provider", lambda _: model)
+    with pytest.raises(APIError) as error:
+        await _submit(factory, target)
+    assert error.value.status_code == 503 and len(model.requests) == 1
+    async with factory() as db:
+        turn = await db.get(InterviewTurn, target["turn_id"])
+        assert turn.evaluation_id is None and turn.retry_answer_text is None
+        assert await db.scalar(select(MemorySource)) is None
+    assert (await _submit(factory, target))["comparison"]["retry_score"] == 96
+
+
+@pytest.mark.parametrize("outcome", ["ok", "cancel", "superseded", "write_failure"])
+async def test_retry_does_not_lock_the_database_or_race_with_another_request(
+    completed, monkeypatch, outcome
+):
+    factory, target = completed
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    class Paused(MockLLMProvider):
+        async def complete_structured(self, *a, **kw):
+            started.set()
+            await resume.wait()
+            return await super().complete_structured(*a, **kw)
+
+    model = Paused([VALID])
+    monkeypatch.setattr(retry, "_evaluation_provider", lambda _: model)
+    task = asyncio.create_task(_submit(factory, target))
+    replacement = uuid4()
+    try:
+        async with asyncio.timeout(3):
+            await started.wait()
+            with pytest.raises(APIError) as error:
+                await _submit(factory, target, WRONG)
+            assert error.value.status_code == 409
+            if outcome == "superseded":
+                async with factory.begin() as db:
+                    (await db.get(InterviewTurn, target["turn_id"])).evaluation_id = replacement
+        if outcome == "write_failure":
+
+            async def fail(db, *args):
+                await db.flush()
+                raise RuntimeError("write failed")
+
+            monkeypatch.setattr(retry, "_record_retry", fail)
+        if outcome == "cancel":
+            task.cancel()
+        resume.set()
+        if outcome == "ok":
+            assert (await task)["comparison"]["retry_score"] == 96
+        else:
+            with pytest.raises(
+                {
+                    "cancel": asyncio.CancelledError,
+                    "superseded": APIError,
+                    "write_failure": RuntimeError,
+                }[outcome]
+            ):
+                await task
+        async with factory() as db:
+            turn = await db.get(InterviewTurn, target["turn_id"])
+            assert turn.evaluation_id == (replacement if outcome == "superseded" else None)
+            assert turn.retry_score == (96 if outcome == "ok" else None)
+    finally:
+        resume.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_bank_retry_preserves_the_actual_question_without_giving_away_rubric(
+    completed, monkeypatch
+):
+    factory, target = completed
+    async with factory.begin() as db:
+        turn = await db.get(InterviewTurn, target["turn_id"])
+        turn.retry_question_text = None
+        session = await db.get(InterviewSession, turn.session_id)
+        slot = session.blueprint_json["slots"][0]
+        session.blueprint_json = {
+            "slots": [{**slot, "rubric": [{"point": "私有评分细节", "weight": 100}]}]
+        }
+    monkeypatch.setattr(
+        retry, "_evaluation_provider", lambda _: pytest.fail("unnecessary generation")
+    )
+    async with factory() as db:
+        q = await retry.start_retry_question(db, **target)
+    assert q["initial_question"] in q["retry_question_text"]
+    assert "私有评分细节" not in q["retry_question_text"]

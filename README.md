@@ -39,6 +39,9 @@ uv run --locked python -m scripts.interview_bench
 uv run --locked python -m scripts.interview_bench --live --mode text --suite calibration --out ../../output/base
 uv run --locked python -m scripts.interview_bench --live --mode text --suite calibration --baseline ../../output/base/report.json --out ../../output/candidate
 uv run --locked python -m scripts.interview_bench --live --mode voice --repeat 2 --out ../../output/voice
+uv run --locked python -m scripts.interview_bench --live --mode voice --suite dialogue --out ../../output/dialogue
+uv run --locked python -m scripts.interview_bench --live --mode text --suite holdout --out ../../output/holdout
+uv run --locked python -m scripts.interview_bench --live --mode text --suite validation --out ../../output/validation
 uv run --locked python -m scripts.interview_bench --replay ../../output/voice/report.json --strict --out ../../output/review
 ```
 
@@ -48,21 +51,40 @@ flagged cases, actual follow-ups, candidate quotes, timings and usage.
 Store both locally. Replay and baseline loading recheck recorded responses
 with the installed checks. Comparisons require identical fixture fingerprints,
 input mode and repeat count. The model and code revision may change.
+If a live run is interrupted, `partial.jsonl` retains the header and completed
+cases. It cannot serve as a full baseline. Starting a fresh run incurs new
+charges. Usage from interrupted cases may be missing.
 
-- **Data**. [The fixtures](api/benchmarks/interview) contain 18 calibration
-  cases and 12 transfer cases across four roles. Use `--suite transfer`
-  after freezing the grading rules. The default `all` runs both. Expected
+- **Data**. The original [fixtures](api/benchmarks/interview) contain 18
+  calibration cases and 12 transfer cases across four roles. For comparison
+  with earlier recordings, the default `all` still runs these 30 cases.
+  Run `dialogue` (10), `holdout` (8) and `validation` (8) separately for
+  corrections, refusals and repairs after one or two follow-ups. All three
+  panels have now informed development. Use fresh cases to test transfer. Expected
   scores, reasons and targets stay local. Only the question, answer, optional
   rubric and prior exchanges go to the application grading function.
+- **Scoring**. The grader selects a band on open questions. With a rubric it
+  assigns full, half or no credit to each criterion in order. The application
+  normalizes the weighted sum to a percentage. Invalid marks or omitted items
+  invalidate the model result. The same conversion applies to each answer in
+  a paired retry. A fully incorrect answer can tie a refusal at zero.
+  The strict ordering check flags that tie for review.
 - **Scope**. Text and voice exercise their respective grading configurations.
   Both use a dedicated pooled HTTP client. Latency covers individual grading
   calls. The benchmark uses no database, speech service or second AI judge.
   A case makes at most three calls including follow-ups. The scripted candidate
-  declines further questions unless a matching repair is provided. A rejected
+  gives a scripted reply only when the current question matches that
+  step's target terms. Otherwise it declines, so a missed synonym can
+  change the conversation and score. A rejected
   follow-up, malformed output or timeout cannot count as a final grade.
 - **Interpretation**. The six answer levels and score intervals are provisional
   labels. Review ties, inversions, missing advice and unsupported quotes.
+  Check the actual follow-up and final feedback. A narrow offline check flags
+  some reversed gains, priorities and omitted conversions in the synthetic
+  funnel question. Older reports may lack the model's review hint.
   Keyword matches and verbatim excerpts still need human interpretation.
+  Invalid JSON, mismatched mark counts, invalid grades and malformed feedback
+  have separate error labels. The diagnostic never stores the raw response.
   Equivalence checks allow five points of drift. With `--repeat 2` through
   `--repeat 5`, a spread over five points or a change in follow-up count
   flags the group. Missing usage stays unknown.

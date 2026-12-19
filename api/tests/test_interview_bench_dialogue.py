@@ -47,7 +47,9 @@ def test_title_conflicts_match_references_to_prior_records_but_not_concurrency()
         assert not targets_gap("你用什么机制防止并发写入？", case, 0)
 
 
-@pytest.mark.parametrize(("name", "count"), [("dialogue", 10), ("dialogue_holdout", 8)])
+@pytest.mark.parametrize(
+    ("name", "count"), [("dialogue", 10), ("dialogue_holdout", 8), ("validation", 8)]
+)
 def test_dialogue_suites_include_both_direct_and_multi_turn_examples(name, count):
     cases = [c for g in load_suite((name,)) for c in g.cases]
     assert len(cases) == count

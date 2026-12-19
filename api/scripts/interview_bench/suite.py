@@ -14,6 +14,7 @@ SETS = {
     "transfer": ("transfer",),
     "dialogue": ("dialogue",),
     "holdout": ("dialogue_holdout",),
+    "validation": ("validation",),
 }
 LADDER = ("giveup", "wrong", "fragment", "partial", "complete", "advanced")
 Identifier = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,40}$")]

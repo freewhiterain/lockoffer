@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { InterviewPromptTarget } from "@/lib/api";
 import { playQuestionAudio } from "@/lib/questionAudio";
 import type { SpeechSettings } from "@/lib/types";
@@ -60,7 +60,7 @@ async function readQuestion(
 ) {
   if (config.qwen_read_aloud) {
     if (!config.qwen_available) throw new Error("当前账号未开通千问朗读，请在语音设置中关闭流式朗读。");
-    return playQuestionAudio(target, signal);
+    return playQuestionAudio(target, signal, config.qwen_dictation === true);
   }
   if (config.tts_provider === "edge_tts") {
     try {
@@ -81,9 +81,15 @@ export function useQuestionReader(
   autoRead: boolean,
   lastRead: RefObject<string | null>,
   setError: (error: string) => void,
+  blocked = false,
 ) {
   const [speaking, setSpeaking] = useState(false);
   const playback = useRef<AbortController | null>(null);
+  const key = [sessionId, turnId, step].join(".");
+  const ready = !!config && !blocked && !!question.trim();
+  const provider = config?.qwen_read_aloud
+    ? (config.qwen_available ? "qwen" : "unavailable")
+    : config?.tts_provider;
 
   const stopPlayback = useCallback(() => {
     playback.current?.abort();
@@ -91,15 +97,21 @@ export function useQuestionReader(
     setSpeaking(false);
   }, []);
 
-  const speak = useCallback(async () => {
-    if (!config) return;
-    playback.current?.abort();
+  async function speak(automatic = false) {
+    if (!ready || !config || playback.current) return;
     const controller = new AbortController();
     playback.current = controller;
     const { signal } = controller;
-    setSpeaking(true);
-    setError("");
     try {
+      // Let Strict Mode's cleanup or an immediate switch cancel an automatic
+      // start before claiming the turn. Manual playback needs the user gesture.
+      if (automatic) {
+        await Promise.resolve();
+        if (signal.aborted || lastRead.current === key) return;
+      }
+      if (provider !== "unavailable") lastRead.current = key;
+      setSpeaking(true);
+      setError("");
       await readQuestion({ sessionId, turnId, step }, question, config, signal);
     } catch (error) {
       if (!signal.aborted) {
@@ -112,18 +124,15 @@ export function useQuestionReader(
         setSpeaking(false);
       }
     }
-  }, [sessionId, turnId, step, question, config, setError]);
+  }
 
-  useEffect(() => {
-    const key = [sessionId, turnId, step].join(".");
-    if (!autoRead) lastRead.current = null;
-    if (autoRead && config && (!config.qwen_read_aloud || lastRead.current !== key)) {
-      // The session can remount this question after a lost answer acknowledgement.
-      if (config.qwen_read_aloud) lastRead.current = key;
-      void speak();
-    }
-    return () => playback.current?.abort();
-  }, [autoRead, config, lastRead, sessionId, turnId, step, speak]);
+  // A new settings object or a changed recording preference must not interrupt
+  // playback. Only the current prompt and its playback eligibility own it.
+  const autoSpeak = useEffectEvent(() => void speak(true));
+  useLayoutEffect(() => {
+    if (autoRead && ready) autoSpeak();
+    return stopPlayback;
+  }, [key, provider, ready, autoRead, stopPlayback]);
 
   return { speaking, speak, stopPlayback };
 }

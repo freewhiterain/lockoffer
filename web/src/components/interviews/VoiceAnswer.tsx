@@ -14,6 +14,7 @@ import s from "./practice.module.css";
 export type VoicePreferences = { autoRead: boolean; autoSubmit: boolean; autoVad?: boolean };
 type VoiceProps = {
   target: InterviewPromptTarget;
+  speechState?: ReturnType<typeof useData<SpeechSettings>>;
   lastRead: React.RefObject<string | null>;
   preferences: VoicePreferences;
   updatePreferences: (next: VoicePreferences) => void;
@@ -34,6 +35,7 @@ function speechLabel(config?: SpeechSettings) {
 
 export default function VoiceAnswer({
   target,
+  speechState,
   lastRead,
   question,
   draft,
@@ -44,7 +46,8 @@ export default function VoiceAnswer({
   preferences,
   updatePreferences,
 }: VoiceProps) {
-  const speech = useData<SpeechSettings>("/settings/speech");
+  const localSpeech = useData<SpeechSettings>(speechState ? null : "/settings/speech");
+  const speech = speechState ?? localSpeech;
   const [error, setError] = useState("");
   const [phase, setPhase] = useState<"idle" | "listening" | "opening" | "transcribing">("idle");
   const [preview, setPreview] = useState("");
@@ -52,12 +55,12 @@ export default function VoiceAnswer({
   const [seconds, setSeconds] = useState(0);
   const { autoRead, autoSubmit } = preferences;
   const autoVad = preferences.autoVad ?? speech.data?.auto_vad ?? true;
+  const active = phase !== "idle";
   const { speaking, speak, stopPlayback } = useQuestionReader(
-    target, question, speech.data, autoRead, lastRead, setError,
+    target, question, speech.data, autoRead, lastRead, setError, busy || active,
   );
   const capture = useRef<{ finish?: () => void; release: () => void } | null>(null);
   const recording = phase === "listening";
-  const active = phase !== "idle";
   const openingLabel = speech.data?.qwen_dictation ? "准备听写…" : "请求权限…";
 
   useEffect(() => () => capture.current?.release(), []);

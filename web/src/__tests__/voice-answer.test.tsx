@@ -23,6 +23,21 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+function voiceProps(automatic?: { current: string | null }) {
+  return {
+    target: { sessionId: "session", turnId: "turn", step: 1 },
+    lastRead: automatic ?? { current: null },
+    question: "你负责什么？",
+    preferences: { autoRead: !!automatic, autoSubmit: true },
+    busy: false,
+    draft: "先说明背景",
+    submit: vi.fn(),
+    setDraft: vi.fn(),
+    onActive: vi.fn(),
+    updatePreferences: vi.fn(),
+  };
+}
+
 function mount(
   settings: Partial<SpeechSettings> = {},
   response?: Promise<Response>,
@@ -35,18 +50,7 @@ function mount(
       ? Promise.resolve(Response.json({ data: config }))
       : request(path, options),
   );
-  const props = {
-    target: { sessionId: "session", turnId: "turn", step: 1 },
-    lastRead: automatic ?? { current: null },
-    question: "你负责什么？",
-    preferences: { autoRead: !!automatic, autoSubmit: true },
-    busy: false,
-    draft: "先说明背景",
-    submit: vi.fn(),
-    setDraft: vi.fn(),
-    onActive: vi.fn(),
-    updatePreferences: vi.fn(),
-  };
+  const props = voiceProps(automatic);
   return { ...props, request, ...render(<VoiceAnswer {...props} />) };
 }
 
@@ -83,6 +87,107 @@ function installRecognition() {
 describe("千问面试语音", () => {
   const enabled = { qwen_available: true, qwen_dictation: true, qwen_read_aloud: true };
 
+  function ready() {
+    const data = { ...enabled, auto_vad: true, tts_provider: "browser" } as SpeechSettings;
+    vi.stubGlobal("fetch", vi.fn());
+    vi.mocked(playQuestionAudio).mockImplementation(() => new Promise(() => {}));
+    return {
+      ...voiceProps({ current: null }),
+      speechState: { data, error: undefined, reload: vi.fn() },
+    };
+  }
+
+  it("复用已加载的设置，严格模式与配置重渲染不会打断或重复合成", async () => {
+    const props = ready();
+    const view = render(<VoiceAnswer {...props} />, { reactStrictMode: true });
+    await screen.findByRole("button", { name: "停止朗读" });
+    const signal = vi.mocked(playQuestionAudio).mock.calls[0][1];
+    const speechState = { ...props.speechState, data: { ...props.speechState.data, auto_vad: false } };
+    view.rerender(<VoiceAnswer {...props} speechState={speechState} />);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(signal.aborted).toBe(false);
+    expect(playQuestionAudio).toHaveBeenCalledOnce();
+    view.rerender(<VoiceAnswer {...props} busy />);
+    expect(signal.aborted).toBe(true);
+    expect(screen.getByRole("button", { name: "朗读题目" })).toBeDisabled();
+    view.rerender(<VoiceAnswer {...props} />);
+    expect(screen.getByRole("button", { name: "朗读题目" })).toBeEnabled();
+    expect(playQuestionAudio).toHaveBeenCalledOnce();
+  });
+
+  it("切走时丢弃尚未启动的自动朗读，不占用该题名额", async () => {
+    const props = ready();
+    const view = render(<VoiceAnswer {...props} />);
+    await act(async () => view.unmount());
+    expect(playQuestionAudio).not.toHaveBeenCalled();
+    expect(props.lastRead.current).toBeNull();
+    render(<VoiceAnswer {...props} />);
+    await screen.findByRole("button", { name: "停止朗读" });
+    expect(playQuestionAudio).toHaveBeenCalledOnce();
+  });
+
+  it("关闭再开启自动读题不会重复合成当前题，仍可手动重播", async () => {
+    const props = ready();
+    const view = render(<VoiceAnswer {...props} />);
+    await screen.findByRole("button", { name: "停止朗读" });
+    const calls = vi.mocked(playQuestionAudio).mock.calls;
+    const muted = { ...props.preferences, autoRead: false };
+    view.rerender(<VoiceAnswer {...props} preferences={muted} />);
+    expect(calls[0][1].aborted).toBe(true);
+    await act(async () => view.rerender(<VoiceAnswer {...props} />));
+    expect(calls).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "朗读题目" }));
+    expect(calls).toHaveLength(2);
+    expect(calls[1][1].aborted).toBe(false);
+  });
+
+  it("连续追问和换题只保留当前播放，旧请求迟到的错误不会覆盖新题", async () => {
+    const props = ready();
+    const first = deferred<void>();
+    vi.mocked(playQuestionAudio).mockImplementationOnce(async () => {
+      await first.promise;
+      throw new Error("旧题播放失败");
+    });
+    const view = render(<VoiceAnswer {...props} />);
+    await screen.findByRole("button", { name: "停止朗读" });
+    const calls = vi.mocked(playQuestionAudio).mock.calls;
+    const followup = { ...props.target, step: 2 };
+    view.rerender(<VoiceAnswer {...props} target={followup} question="结果如何？" />);
+    expect(calls[0][1].aborted).toBe(true);
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1][0]).toEqual(followup);
+    const next = { ...props.target, turnId: "next", step: 0 };
+    view.rerender(<VoiceAnswer {...props} target={next} question="遇到过什么问题？" />);
+    expect(calls[1][1].aborted).toBe(true);
+    await act(async () => first.resolve());
+    expect(calls).toHaveLength(3);
+    expect(calls[2][0]).toEqual(next);
+    expect(calls[2][1].aborted).toBe(false);
+    expect(screen.queryByText(/旧题播放失败/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "停止朗读" }));
+    expect(calls[2][1].aborted).toBe(true);
+  });
+
+  it("录音初始化前先中断朗读，取消录音后保持安静", async () => {
+    const props = ready();
+    render(<VoiceAnswer {...props} />);
+    await screen.findByRole("button", { name: "停止朗读" });
+    const signal = vi.mocked(playQuestionAudio).mock.calls[0][1];
+    const interrupted = vi.fn();
+    vi.mocked(startDictation).mockImplementationOnce(async (_, options) => {
+      interrupted(signal.aborted);
+      options.onListening(vi.fn());
+      return new Promise(() => {});
+    });
+    await start();
+    expect(interrupted).toHaveBeenCalledExactlyOnceWith(true);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "取消录音" }));
+    });
+    expect(screen.getByRole("button", { name: "朗读题目" })).toBeEnabled();
+    expect(playQuestionAudio).toHaveBeenCalledOnce();
+  });
+
   it.each([true, false])("只在完整定稿后才允许自动提交，已定稿 %s", async (ok) => {
     const pending = deferred<{ text: string; warning?: string }>();
     vi.mocked(startDictation).mockImplementationOnce(async (_, options) => {
@@ -109,7 +214,7 @@ describe("千问面试语音", () => {
     vi.mocked(playQuestionAudio).mockImplementation(async () => new Promise(() => {}));
     const view = mount(enabled, undefined, lastRead);
     await screen.findByRole("button", { name: "停止朗读" });
-    expect(playQuestionAudio).toHaveBeenCalledWith(view.target, expect.any(AbortSignal));
+    expect(playQuestionAudio).toHaveBeenCalledWith(view.target, expect.any(AbortSignal), true);
     const first = vi.mocked(playQuestionAudio).mock.calls[0][1];
     view.unmount();
     expect(first.aborted).toBe(true);
@@ -121,6 +226,15 @@ describe("千问面试语音", () => {
     vi.mocked(startDictation).mockResolvedValue({ text: "" });
     await start();
     await waitFor(() => expect(vi.mocked(playQuestionAudio).mock.calls[1][1].aborted).toBe(true));
+  });
+
+  it("仅朗读时不预连接实时听写", async () => {
+    const view = mount({ ...enabled, qwen_dictation: false });
+    await screen.findByText(/千问朗读/);
+    fireEvent.click(screen.getByRole("button", { name: "朗读题目" }));
+    await waitFor(() => expect(playQuestionAudio).toHaveBeenCalledExactlyOnceWith(
+      view.target, expect.any(AbortSignal), false,
+    ));
   });
 
   it("权限撤销后不自动切换供应商或请求麦克风", async () => {

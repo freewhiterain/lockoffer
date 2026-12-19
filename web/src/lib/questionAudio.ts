@@ -100,16 +100,23 @@ class PcmQueue {
 export async function playQuestionAudio(
   { sessionId, turnId, step }: InterviewPromptTarget,
   signal: AbortSignal,
+  prepareDictation = false,
 ): Promise<void> {
   signal.throwIfAborted();
   if (!window.AudioContext) throw new Error("当前设备不支持流式朗读。");
   const context = new window.AudioContext();
   const queue = new PcmQueue(context);
   const request = new AbortController();
+  let pending: Promise<Response> | undefined;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   const stop = () => {
-    request.abort();
+    if (request.signal.aborted) return;
     queue.stop();
+    request.abort();
+    // A response can still win the race with abort. Dispose of its body even
+    // when we have already moved on to recording or reading another prompt.
+    if (reader) void reader.cancel().catch(() => {});
+    else void pending?.then((response) => response.body?.cancel()).catch(() => {});
   };
   signal.addEventListener("abort", stop, { once: true });
   try {
@@ -119,10 +126,13 @@ export async function playQuestionAudio(
     if (context.state !== "running") throw new Error(UNLOCK_MESSAGE);
     const path = "/interviews/sessions/" + encodeURIComponent(sessionId)
       + "/turns/" + encodeURIComponent(turnId) + "/read-aloud";
-    const pending = apiStreamRequest(path, {
+    pending = apiStreamRequest(path, {
       method: "POST",
       headers: { Accept: "audio/pcm" },
-      body: JSON.stringify({ expected_followup_index: step }),
+      body: JSON.stringify({
+        expected_followup_index: step,
+        ...(prepareDictation === true && { prepare_dictation: true }),
+      }),
       signal: request.signal,
     });
     const response = await waitFor(pending, signal, 20_000);
@@ -137,12 +147,12 @@ export async function playQuestionAudio(
       queue.push(value);
     }
     await queue.drain(signal);
+    signal.throwIfAborted();
   } catch (error) {
     stop();
     throw error;
   } finally {
     signal.removeEventListener("abort", stop);
-    void reader?.cancel().catch(() => {});
     reader?.releaseLock();
     void context.close().catch(() => {});
   }

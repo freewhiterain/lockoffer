@@ -61,6 +61,18 @@ afterEach(() => {
 });
 
 describe("按当前题目流式朗读", () => {
+  it.each([true, false])("只有显式开启千问听写时才请求预连接 %s", async (enabled) => {
+    const { fetch, controller } = playback();
+    fetch.mockReturnValue(new Promise(() => {}));
+    const result = playQuestionAudio(target, controller.signal, enabled);
+    expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toEqual({
+      expected_followup_index: 2,
+      ...(enabled && { prepare_dictation: true }),
+    });
+    controller.abort();
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+  });
+
   it("续签后只上传题号与追问序号，正确拼接跨块的有符号小端采样，实际播完才结束", async () => {
     saveAuthSession({
       access_token: "old",
@@ -116,13 +128,28 @@ describe("按当前题目流式朗读", () => {
     const result = start();
     await vi.waitFor(() => expect(sources.length).toBeGreaterThan(1));
     controller.abort();
-    await expect(result).rejects.toMatchObject({ name: "AbortError" });
     expect(fetch.mock.calls[0][1].signal?.aborted).toBe(true);
     if (phase === "接收中") expect(cancel).toHaveBeenCalledOnce();
     for (const source of sources) {
       expect(source.stop).toHaveBeenCalledOnce();
       expect(source.disconnect).toHaveBeenCalledOnce();
     }
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    expect(response.body?.locked).toBe(false);
+    expect(audio.close).toHaveBeenCalledOnce();
+  });
+
+  it("取消正在解锁的声卡后，即使恢复也不再请求合成", async () => {
+    const { start, audio, fetch, controller } = playback();
+    audio.state = "suspended";
+    let unlock!: () => void;
+    audio.resume.mockReturnValue(new Promise((resolve) => { unlock = resolve; }));
+    const result = start();
+    controller.abort();
+    audio.state = "running";
+    unlock();
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetch).not.toHaveBeenCalled();
     expect(audio.close).toHaveBeenCalledOnce();
   });
 
@@ -146,8 +173,11 @@ describe("按当前题目流式朗读", () => {
     controller.abort();
     expect(fetch.mock.calls[0][1].signal?.aborted).toBe(true);
     await expect(result).rejects.toMatchObject({ name: "AbortError" });
-    reply(new Response(silence(400), { headers }));
-    await Promise.resolve();
+    const { response, writer, cancel } = responseStream();
+    writer.enqueue(silence(400));
+    reply(response);
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+    expect(response.body?.locked).toBe(false);
     expect(sources).toHaveLength(0);
     expect(audio.close).toHaveBeenCalledOnce();
   });

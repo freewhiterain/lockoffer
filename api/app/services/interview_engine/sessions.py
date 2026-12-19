@@ -526,9 +526,8 @@ def _next_followup(
     if followup_count >= 2:
         return None
     if llm_result is not None:
-        if (llm_result.needs_followup or _is_vague(answer_text)) and llm_result.followup_question:
-            return llm_result.followup_question.strip()
-        return None
+        asked = [turn.question_text, *(item["question"] for item in turn.followups_json or [])]
+        return llm_result.next_question(asked, answer_text)
     if _is_vague(answer_text):
         return _followup_question(turn, followup_count + 1, followup_hints=guidance.followup_hints)
     return None

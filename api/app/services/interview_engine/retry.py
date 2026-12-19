@@ -17,7 +17,11 @@ from app.core.config import get_settings
 from app.core.responses import APIError
 from app.models import InterviewSession, InterviewTurn, MemorySource, User
 from app.providers.llm import LLMProvider, create_llm_provider
-from app.services.interview_engine.mock_evidence import memory_quote, persist_mock_interview_memory
+from app.services.interview_engine.mock_evidence import (
+    memory_quote,
+    persist_mock_interview_memory,
+    provisional_retry,
+)
 from app.services.interview_engine.retry_evaluation import compare_attempts, unchanged_evaluation
 from app.services.interview_engine.rubric import usable_rubric
 from app.services.interview_engine.sessions import (
@@ -94,7 +98,7 @@ async def _record_retry(
 ) -> UUID | None:
     answer = turn.retry_answer_text or ""
     quote = memory_quote(answer)
-    if turn.topic_key not in TAXONOMY or not quote:
+    if turn.topic_key not in TAXONOMY or not quote or provisional_retry(turn):
         return None
     # Never copy an audio transcript into the mock evidence stream. A retry is a
     # new practice event on its submission date and can be removed independently.

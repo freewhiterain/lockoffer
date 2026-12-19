@@ -28,9 +28,20 @@ def _answered(turn: InterviewTurn) -> bool:
     return bool(turn.answer_text) and not (turn.evaluation_json or {}).get("skipped")
 
 
+def provisional_retry(turn: InterviewTurn) -> bool:
+    grade = turn.evaluation_json or {}
+    return (
+        bool(grade.get("provisional"))
+        and (grade.get("retry_evaluation") or {}).get("used_fallback") is not False
+    )
+
+
 def _turn_observations(turn: InterviewTurn, weight: float) -> list[dict[str, Any]]:
-    initial = memory_quote(turn.answer_text or "") if _answered(turn) else None
-    retry = memory_quote(turn.retry_answer_text or "") if turn.retry_score is not None else None
+    verified = _answered(turn) and not (turn.evaluation_json or {}).get("provisional")
+    initial = memory_quote(turn.answer_text or "") if verified else None
+    retry = None
+    if turn.retry_score is not None and not provisional_retry(turn):
+        retry = memory_quote(turn.retry_answer_text or "")
     common = {
         "topic_key": turn.topic_key,
         "observation_type": "answer_eval",

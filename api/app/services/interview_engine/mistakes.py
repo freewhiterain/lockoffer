@@ -102,6 +102,7 @@ async def list_mistakes(
             turn.score.between(0, _RETRY_THRESHOLD - 1),
             # Skips, including unfinished questions on early finish, score zero.
             turn.evaluation_json["skipped"].as_boolean().is_not(True),
+            turn.evaluation_json["provisional"].as_boolean().is_not(True),
             turn.answer_text.regexp_match(r"\S"),
             session.blueprint_json["demo_transcript"].as_boolean().is_not(True),
             or_(

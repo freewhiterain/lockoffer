@@ -619,6 +619,39 @@ async def _model_evaluation(
         return None
 
 
+async def _apply_answer(
+    db: AsyncSession,
+    turn: InterviewTurn,
+    answer: _Answer,
+    guidance: TurnGuidance,
+    llm_result: TurnEvalLLMResult | None,
+    *,
+    model_requested: bool,
+) -> dict[str, Any]:
+    latest = answer.followups[-1]["answer"] if answer.followups else answer.original
+    question = _next_followup(turn, latest, len(answer.followups), llm_result, guidance)
+    turn.answer_text = answer.combined
+    turn.audio_duration_sec = answer.duration
+    if question:
+        turn.followups_json = [*answer.followups, {"question": question, "answer": ""}]
+        return {
+            "event": "followup",
+            "turn_id": str(turn.id),
+            "followup_index": len(turn.followups_json),
+            "question_text": question,
+            "current_turn_id": str(turn.id),
+            "session_complete": False,
+        }
+    turn.followups_json = answer.followups
+    score, evaluation = _turn_score(answer.combined, llm_result, guidance)
+    evaluation["used_fallback"] = llm_result is None
+    if model_requested and llm_result is None:
+        # A malformed model response can only provide a local estimate.
+        # Keep deliberate offline practice and legacy sessions unchanged.
+        evaluation["provisional"] = True
+    return await _complete_turn(db, turn, score, evaluation)
+
+
 async def answer_turn(
     db: AsyncSession,
     *,
@@ -659,26 +692,11 @@ async def answer_turn(
                 pending = prepare_reader()
             llm_result = await _model_evaluation(provider, prompt, answer, guidance)
             session, turn = await lease.reclaim(db)
-        question = _next_followup(turn, answer_text, len(answer.followups), llm_result, guidance)
         if demo_transcript:
             session.blueprint_json = {**(session.blueprint_json or {}), "demo_transcript": True}
-        turn.answer_text = answer.combined
-        turn.audio_duration_sec = answer.duration
-        if question:
-            turn.followups_json = [*answer.followups, {"question": question, "answer": ""}]
-            result = {
-                "event": "followup",
-                "turn_id": str(turn_id),
-                "followup_index": len(turn.followups_json),
-                "question_text": question,
-                "current_turn_id": str(turn_id),
-                "session_complete": False,
-            }
-        else:
-            turn.followups_json = answer.followups
-            score, evaluation = _turn_score(answer.combined, llm_result, guidance)
-            evaluation["used_fallback"] = llm_result is None
-            result = await _complete_turn(db, turn, score, evaluation)
+        result = await _apply_answer(
+            db, turn, answer, guidance, llm_result, model_requested=provider is not None
+        )
         await db.commit()
         if pending and result["current_turn_id"]:
             pending.target = (

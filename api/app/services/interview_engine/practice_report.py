@@ -136,7 +136,7 @@ def _practice_summary(answered: list[TopicRadarItem], skipped: list[TopicRadarIt
         result = f"已答题目均达到 {_REVIEW_SCORE} 分，超过 {_PASS_SCORE} 分达标线。"
         if skipped:
             return f"{result}{skipped_note}下次先补练「{skipped[0].topic_label}」。"
-        return f"{result}换个场景重答{question}，看看原来的判断是否仍然成立。"
+        return f"{result}下次新建练习时，围绕{question}换个场景，看看原来的判断是否仍然成立。"
 
     outcome = "已达标" if lowest.passed else "未达标"
     action = "举例说明判断依据" if lowest.passed else "对照参考思路补全要点"
@@ -180,8 +180,18 @@ async def build_practice_report(
 
     # Keep the original summary and topic selection when replaying legacy reports.
     if session.is_mock and not old:
-        summary = _practice_summary(answered, skipped)
-        candidates = answered
+        estimates = {
+            number
+            for number, turn in numbered_turns
+            if (turn.evaluation_json or {}).get("provisional")
+        }
+        candidates = [item for item in answered if item.turn_index not in estimates]
+        summary = (
+            f"本场有 {len(estimates)} 题因评分格式异常采用规则估分，总分仅供参考。"
+            "估分题不计入个人掌握度和错题本。"
+            if estimates
+            else _practice_summary(answered, skipped)
+        )
     else:
         summary = old.get("summary") or "本次练习已完成。复盘低分考点并用真实项目补充证据。"
         candidates = radar

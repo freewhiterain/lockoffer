@@ -14,6 +14,8 @@ from app.core.responses import APIError
 from app.models import InterviewSession, InterviewTurn, User
 from app.providers.llm import MockLLMProvider
 from app.services.interview_engine import sessions
+from app.services.interview_engine.mistakes import list_mistakes
+from app.services.interview_engine.mock_evidence import _turn_observations
 
 
 @pytest.fixture
@@ -289,10 +291,37 @@ async def test_invalid_model_result_uses_local_score_without_resending(practice,
             db, **target, answer_text="我检查慢查询日志并分析执行计划" * 5
         )
         assert result["evaluation"]["used_fallback"]
+        assert result["evaluation"]["provisional"]
+        kwargs = {"session_id": target["session_id"], "user_id": target["user_id"]}
+        end = await sessions.finish_session(db, **kwargs, background_tasks=BackgroundTasks())
+        assert end["memory_job_id"] is None
+        assert "估分" in end["report"]["summary"] and end["report"]["weak_topics"] == []
+        book = await list_mistakes(
+            db, user_id=target["user_id"], status=None, topic_key=None, page=1, page_size=5
+        )
+        assert book["total"] == 0
     assert len(model.requests) == 1
     async with factory() as reader:
         row = await reader.get(InterviewTurn, target["turn_id"])
         assert row.evaluation_id is None and row.evaluation_expires_at is None
+
+
+def test_replaying_estimate_cannot_reinstate_provisional_evidence():
+    turn = InterviewTurn(
+        answer_text="我先比较慢查询日志。",
+        score=49,
+        evaluation_json={"provisional": True, "retry_evaluation": {"used_fallback": True}},
+        retry_answer_text="我先比较慢查询日志。",
+        retry_score=49,
+        topic_key="mysql.optimization",
+        difficulty_level=2,
+    )
+    assert _turn_observations(turn, 1.0) == []
+    turn.evaluation_json["retry_evaluation"]["used_fallback"] = False
+    turn.retry_answer_text = "补充执行计划中的扫描行数。"
+    turn.retry_score = 87
+    (new,) = _turn_observations(turn, 1.0)
+    assert new["quote"] == turn.retry_answer_text and new["score_normalized"] == 0.87
 
 
 @pytest.mark.parametrize("failure", [TimeoutError, httpx.ConnectError, httpx.ReadTimeout])

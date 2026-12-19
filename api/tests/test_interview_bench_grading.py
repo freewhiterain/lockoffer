@@ -1,0 +1,165 @@
+import json
+
+import httpx
+import pytest
+
+from app.core.config import get_settings
+from app.providers.llm import MockLLMProvider, create_llm_provider
+from scripts.interview_bench.grading import grade
+from scripts.interview_bench.live import Calls, run_live
+from scripts.interview_bench.metrics import (
+    check_repeatability,
+    compare_answers,
+    compare_runs,
+    summarize,
+)
+from scripts.interview_bench.suite import load_suite
+
+
+def result(score=0, ask=None, **fields):
+    return json.dumps(
+        dict(
+            score=score,
+            needs_followup=bool(ask),
+            followup_question=ask,
+            strengths=[],
+            improvements=["说明具体措施。"],
+        )
+        | fields
+    )
+
+
+async def test_only_final_score_and_answer_evidence_count_after_followup():
+    group = load_suite(("controls",))[0]
+    case = group.cases[-1]
+    model = MockLLMProvider(
+        [
+            result(30, "如何排除未付款订单？"),
+            result(90, strengths=["正确过滤"], strength_quotes=["排除所有未付款的订单"]),
+        ]
+    )
+    obs = await grade(model, group, case)
+    assert not obs.error and not obs.issues
+    assert obs.score == 90 and obs.replies == [case.reply]
+    assert len(obs.latencies_ms) == 2
+    # The assessor must never see the label, expected range or scripted future reply.
+    first = model.requests[0][-1]["content"]
+    assert not any(v in first for v in [case.reason, case.reply, "min_score", "equivalent_to"])
+    assert case.reply in model.requests[1][-1]["content"]
+
+
+async def test_absent_target_and_invented_quote_are_detected():
+    group = load_suite(("backend",))[0]
+    model = MockLLMProvider(
+        [
+            result(10, "能解释一下上面的结论吗？"),
+            result(55, strengths=["准确"], strength_quotes=["不是我的话"], improvements=[]),
+        ]
+    )
+    obs = await grade(model, group, group.cases[2])
+    assert obs.score == 55
+    assert obs.replies == ["我不知道。"]
+    assert len(obs.issues) == 3
+    assert any("关键词" in s for s in obs.issues)
+
+
+@pytest.mark.parametrize("bad", ["oops", result(90, "重复追问？"), result(101)])
+async def test_invalid_grades_never_pass_or_use_local_fallback(bad):
+    group = load_suite(("backend",))[0]
+    model = MockLLMProvider([result(90, "重复追问？"), bad])
+    obs = await grade(model, group, group.cases[-1])
+    assert obs.score is None and obs.error and obs.issues
+    assert len(model.requests) == 2
+
+
+async def test_rubric_sent_but_metadata_and_headers_excluded_from_telemetry(monkeypatch):
+    group = load_suite(("backend",))[1]
+    settings = get_settings()
+    monkeypatch.setattr(settings, "llm_provider", "openai_compatible")
+    monkeypatch.setattr(settings, "llm_base_url", "https://api.deepseek.com")
+    monkeypatch.setattr(settings, "llm_model_fast", "deepseek-flash")
+    monkeypatch.setattr(settings, "llm_api_key", type(settings.llm_api_key)("test-secret"))
+    calls = Calls()
+
+    def receive(request):
+        body = json.loads(request.content)
+        assert body["thinking"]["type"] == "disabled"
+        candidate = body["messages"][-1]["content"]
+        assert group.rubric[0].point in candidate and group.cases[0].reason not in candidate
+        if len(calls.items) > 1:
+            return httpx.Response(503, text="test-secret")
+        return httpx.Response(
+            200,
+            json={
+                "usage": {"total_tokens": 300, "invalid_token_field": "test-secret"},
+                "choices": [{"message": {"content": result(), "reasoning_content": "test-secret"}}],
+            },
+        )
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(receive),
+        event_hooks={"request": [calls.sent], "response": [calls.received]},
+    ) as client:
+        provider = create_llm_provider(settings, http_client=client).for_live_turn()
+        valid = await grade(provider, group, group.cases[0])
+        invalid = await grade(provider, group, group.cases[0])
+    assert not valid.issues
+    assert invalid.error == "HTTP 503" and invalid.score is None
+    assert calls.items == [{"status": 200, "total_tokens": 300}, {"status": 503}]
+
+
+async def test_live_does_not_accept_mock(monkeypatch):
+    monkeypatch.setattr(get_settings(), "llm_provider", "mock")
+    with pytest.raises(ValueError, match="live benchmark"):
+        await run_live(load_suite(), "voice", 1)
+
+
+def test_ties_fail_even_in_range_and_errors_remain_in_denominators():
+    group = load_suite(("backend",))[0]
+    rows = [
+        dict(
+            key=case.id,
+            score=score,
+            error="TimeoutError" if score is None else None,
+            min_score=case.min_score,
+            max_score=case.max_score,
+            expect_followup=case.followup,
+            issues=[],
+            followups=["?"] * int(case.followup),
+            latencies_ms=[100],
+            calls=[{}],
+        )
+        for case, score in zip(group.cases, [0, 10, None, 70, 90, 90], strict=True)
+    ]
+    ordered, pairs = compare_answers(group, rows)
+    # Only 0→10 and 70→90 are strictly ordered. The missing grade breaks two pairs.
+    assert (ordered, pairs) == (2, 5)
+    assert rows[-1]["issues"]
+    summary = summarize(rows, ordered, pairs, 0)
+    assert summary["in_band"] == 5 and summary["errors"] == 1
+    assert summary["passed"] == 4 and summary["total"] == 6
+    assert summary["missing_usage"] == 6
+
+
+def test_equivalent_answers_and_repeated_runs():
+    group = load_suite(("controls",))[0]
+    rows = [dict(score=score, issues=[]) for score in [0, 0, 10, 80, 90, 85]]
+    assert compare_answers(group, rows) == (0, 0)
+    assert rows[-2]["issues"] and not rows[-1]["issues"]
+    samples = [dict(key="x", score=s, followups=[], issues=[], error=None) for s in (80, 85, 86)]
+    assert check_repeatability(samples) == 1 and all(r["issues"] for r in samples)
+
+
+def test_compare_incompatible_input_or_regressions():
+    row = dict(key="g/c", run=1, issues=[])
+    base = dict(version=1, suite_hash="abc", mode="voice", repeat=1, rows=[row])
+    current = base | dict(rows=[row | dict(issues=["missing"])])
+    assert compare_runs(current, base) == ["g/c#1"]
+    for change in [
+        dict(mode="text"),
+        dict(suite_hash="wrong"),
+        dict(rows=[]),
+        dict(rows=[row, row]),
+    ]:
+        with pytest.raises(ValueError):
+            compare_runs(current, base | change)

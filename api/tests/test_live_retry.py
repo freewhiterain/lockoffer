@@ -14,6 +14,7 @@ from app.core.responses import APIError
 from app.models import InterviewSession, InterviewTurn, MemorySource, User
 from app.providers.llm import MockLLMProvider
 from app.services.interview_engine import retry
+from app.services.interview_engine.evaluation import GRADING_SCALE, evaluate_answer_with_llm
 
 WRONG = "RDB 追加写命令日志，重启重放，AOF 保存快照。"
 RIGHT = "AOF 追加写命令日志，重启重放，RDB 保存快照。"
@@ -109,6 +110,24 @@ async def test_paired_grading_has_its_own_baseline_and_can_handle_empty_suggesti
         assert (await db.get(InterviewSession, turn.session_id)).report_json == {
             "overall_score": 20
         }
+
+
+async def test_initial_and_paired_evaluations_share_one_scale(completed, monkeypatch):
+    factory, target = completed
+    assessment = dict(
+        score=10, strengths=[], improvements=[], needs_followup=False, followup_question=None
+    )
+    model = MockLLMProvider([json.dumps(assessment), VALID])
+    monkeypatch.setattr(retry, "_evaluation_provider", lambda _: model)
+    await evaluate_answer_with_llm(
+        question_text="Redis 的 AOF 与 RDB 怎样恢复数据？", answer_text=WRONG, llm_provider=model
+    )
+    await _submit(factory, target)
+    assert len(model.requests) == 2
+    for messages in model.requests:
+        assert messages[0]["role"] == "system"
+        assert GRADING_SCALE in messages[0]["content"]
+        assert WRONG not in messages[0]["content"]
 
 
 async def test_weak_retry_with_empty_feedback_uses_shared_outline_once(completed, monkeypatch):

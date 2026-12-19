@@ -27,6 +27,50 @@ Append a path relative to `api/`, such as `tests/test_job_transactions.py`, to r
 a focused suite. Append `--cov=app --cov-branch` to measure coverage. Migration tests
 include a downgrade and require a disposable database.
 
+## Interview grading benchmark
+
+Run from `api/`. The first command validates the fixtures offline. Only
+`--live` uses the configured model and can incur charges. Set
+`LLM_PROVIDER=openai_compatible`, `LLM_BASE_URL`, `LLM_API_KEY` and
+`LLM_MODEL_FAST` in the local environment before a live run.
+
+```sh
+uv run --locked python -m scripts.interview_bench
+uv run --locked python -m scripts.interview_bench --live --mode text --suite calibration --out ../../output/base
+uv run --locked python -m scripts.interview_bench --live --mode text --suite calibration --baseline ../../output/base/report.json --out ../../output/candidate
+uv run --locked python -m scripts.interview_bench --live --mode voice --repeat 2 --out ../../output/voice
+uv run --locked python -m scripts.interview_bench --replay ../../output/voice/report.json --strict --out ../../output/review
+```
+
+Choose a new output directory each time. Open `report.html` to inspect
+flagged cases, actual follow-ups, candidate quotes, timings and usage.
+`report.json` contains the synthetic transcripts, model feedback and counters.
+Store both locally. Replay and baseline loading recheck recorded responses
+with the installed checks. Comparisons require identical fixture fingerprints,
+input mode and repeat count. The model and code revision may change.
+
+- **Data**. [The fixtures](api/benchmarks/interview) contain 18 calibration
+  cases and 12 transfer cases across four roles. Use `--suite transfer`
+  after freezing the grading rules. The default `all` runs both. Expected
+  scores, reasons and targets stay local. Only the question, answer, optional
+  rubric and prior exchanges go to the application grading function.
+- **Scope**. Text and voice exercise their respective grading configurations.
+  Both use a dedicated pooled HTTP client. Latency covers individual grading
+  calls. The benchmark uses no database, speech service or second AI judge.
+  A case makes at most three calls including follow-ups. The scripted candidate
+  declines further questions unless a matching repair is provided. A rejected
+  follow-up, malformed output or timeout cannot count as a final grade.
+- **Interpretation**. The six answer levels and score intervals are provisional
+  labels. Review ties, inversions, missing advice and unsupported quotes.
+  Keyword matches and verbatim excerpts still need human interpretation.
+  Equivalence checks allow five points of drift. With `--repeat 2` through
+  `--repeat 5`, a spread over five points or a change in follow-up count
+  flags the group. Missing usage stays unknown.
+- **Exit status**. A completed run returns 0 unless a case errored or a new
+  issue appeared against the baseline. Either gives 1, as does any review
+  flag with `--strict`. Invalid inputs or configuration give 2. HTTP 401, 402,
+  403 and 429 stop further calls and preserve completed results.
+
 ## Optional real-time interview audio
 
 Live dictation and question playback are off by default. To enable them for

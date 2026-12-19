@@ -6,6 +6,9 @@ from typing import Any
 from app.services.interview_engine.rubric import usable_rubric
 
 _SENTENCE = re.compile(r"[。！？；\n!?;]+|(?<!\d)\.(?:\s+|$)")
+_CLAUSE = re.compile(r"[,，]|(?=而|但是)")
+_NEGATION = re.compile(r"不(?!仅|但|只|同)|没有|[并绝而]非|从未|无需|\b(?:not|never)\b", re.ASCII)
+_IDENTIFIER = re.compile(r"[a-z0-9_+#.-]+")
 _TERM = re.compile(r"[a-z0-9_+#.-]{2,}|[\u4e00-\u9fff]{2,4}")
 _MEASUREMENT = re.compile(r"\d+(?:\.\d+)?\s*(?:%|倍|ms|秒|qps|分钟|小时|次|条|个)", re.I)
 _REASON = re.compile(r"(?:因为|由于|如果|为了|当).{4,100}(?:所以|因此|就|则|时|，).{4,}")
@@ -34,28 +37,56 @@ def _structure(text: str) -> tuple[int, list[str]]:
     return score, improvements
 
 
-def _rubric_hit(statements: list[str], criterion: dict[str, Any]) -> bool:
+def _explanations(statements: list[str], criteria: list[dict[str, Any]]) -> dict[str, list[str]]:
+    # Prefer the longest label. A technical identifier must stand on its own
+    # relative to other ASCII words, but may be adjacent to Chinese text.
+    points = sorted({item["point"].casefold() for item in criteria}, key=len, reverse=True)
+    labels = re.compile(
+        "|".join(
+            rf"(?<!\w){re.escape(p)}(?!\w)" if _IDENTIFIER.fullmatch(p) else re.escape(p)
+            for p in points
+        ),
+        re.ASCII,
+    )
+    evidence: dict[str, list[str]] = {}
+    for statement in statements:
+        subject = None
+        for clause in _CLAUSE.split(statement):
+            # An unnamed continuation belongs to the last subject. Allow a
+            # definition before its label, but stop at the next named concept.
+            names = list(labels.finditer(clause))
+            if not names and subject is not None:
+                evidence[subject].append(clause)
+            for i, name in enumerate(names):
+                subject = name.group()
+                start = name.start() if i else 0
+                end = names[i + 1].start() if i + 1 < len(names) else len(clause)
+                evidence.setdefault(subject, []).append(clause[start:end])
+    return evidence
+
+
+def _rubric_hit(
+    statements: list[str], criterion: dict[str, Any], evidence: dict[str, list[str]]
+) -> bool:
     point = criterion["point"].casefold()
     detail = str(criterion.get("detail") or "").strip().casefold()
-    # Keep a named concept together with its explanation. Otherwise exchanging
-    # the definitions of two concepts would still match every word in the answer.
-    named = [s for s in statements if point in s]
-    if named and not detail:
-        return any(sum(c.isalnum() for c in s.replace(point, "")) >= 4 for s in named)
-    if named:
+    if point in evidence:
+        # Reject the entire negated assertion, including later fragments of a
+        # tokenized phrase, without discarding a subsequent correction.
+        named = [s for s in evidence[point] if not _NEGATION.search(s)]
+        if not detail:
+            return any(sum(c.isalnum() for c in s.replace(point, "")) >= 4 for s in named)
         terms = set(_TERM.findall(detail)) - {point}
-        return any(_affirmed_term(s, term) for s in named for term in terms)
+        return any(term in s for s in named for term in terms)
     # Longer criterion labels often paraphrase the candidate's actual words.
-    if re.fullmatch(r"[a-z0-9_+#.-]+", point):
+    if _IDENTIFIER.fullmatch(point):
         return False
     terms = set(_TERM.findall(f"{point} {detail}"))
-    return any(sum(term in s for term in terms) >= 2 for s in statements)
-
-
-def _affirmed_term(statement: str, term: str) -> bool:
-    # Only reject explicit negations immediately before a matching phrase.
-    before, found, _ = statement.partition(term)
-    return bool(found) and not before.rstrip().endswith(("不", "不会", "并非", "不是", "没有"))
+    affirmed = (
+        "，".join(clause for clause in _CLAUSE.split(s) if not _NEGATION.search(clause))
+        for s in statements
+    )
+    return any(sum(term in s for term in terms) >= 2 for s in affirmed)
 
 
 def _with_rubric(
@@ -63,8 +94,9 @@ def _with_rubric(
 ) -> tuple[int, list[str], list[str]]:
     matched, missing = [], []
     earned = 0
+    evidence = _explanations(statements, criteria)
     for item in criteria:
-        if _rubric_hit(statements, item):
+        if _rubric_hit(statements, item, evidence):
             earned += item["weight"]
             matched.append(item["point"])
         else:

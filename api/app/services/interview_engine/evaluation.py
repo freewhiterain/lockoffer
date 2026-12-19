@@ -129,6 +129,20 @@ def _resolve_score(
     return TurnEvalLLMResult(**decision.model_dump(exclude={"score"}), score=score)
 
 
+def _after_first_reply(remaining: int) -> str:
+    """After an actual clarification, assess the accumulated answer before moving on."""
+    if remaining != 1:
+        return ""
+    return (
+        "\n当前是第一次补答后的决定。先用 assessed_requirement 逐项列出初答已满足的要求、"
+        "补答新增或修正的内容，再决定 missing_point。未被更正的初答继续有效，"
+        "不用重新举证。不要把题设条件当作答题要求。核对先后顺序和约束。\n"
+        "合并后若要求都已满足，立即结算。若补答提出了新做法，但这个做法仍然违反原题约束，"
+        "即使做法错误，也应给最后一次纠正机会：needs_followup=true，"
+        "只针对这个做法问一个验证问题。不得直接给改法。若只是放弃、跑题或原样重复则结算。"
+    )
+
+
 def _compact(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
 
@@ -181,6 +195,8 @@ async def evaluate_answer_with_llm(
         remaining = 0
     criteria = usable_rubric(rubric)
     instructions = score_instruction(len(criteria))
+    if criteria:
+        instructions += "若所有项均为无，仍要逐项填无，直接结算，不追问。"
     untrusted_payload = (
         json.dumps(
             {
@@ -227,6 +243,7 @@ async def evaluate_answer_with_llm(
                 "计算题用文字提示核对步骤，不给速算公式或数值结果。"
                 "比较定量方案时，固定其余条件，分别从头逐步重算到同一最终指标，再与原值比较，"
                 "不能把中间环节增量当最终结果。不要编造经历。其余情况为 null。"
+                f"{_after_first_reply(remaining)}"
             ),
         },
         {

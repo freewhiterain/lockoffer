@@ -82,3 +82,27 @@ async def test_decline_stops_followups_without_erasing_earlier_credit():
     assert grade.score == 70
     assert "最多还能追问0次" in model.requests[0][0]["content"]
     assert "我先说明原因" in model.requests[0][1]["content"]
+
+
+@pytest.mark.parametrize(
+    ("replies", "merge"),
+    [
+        ([], False),
+        (["我不知道。"], False),
+        (["我会这样修正。"], True),
+        (["我会这样修正。", "这里再加一个限制。"], False),
+    ],
+)
+async def test_only_first_substantive_reply_gets_a_second_chance(replies, merge):
+    model = _model("仅分析")
+    await evaluate_answer_with_llm(
+        question_text="你会怎么解决？",
+        answer_text="我先说明原因。",
+        followups=[{"question": "怎么处理？", "answer": reply} for reply in replies],
+        llm_provider=model,
+    )
+    system, data = model.requests[0]
+    assert ("第一次补答后的决定" in system["content"]) == merge
+    assert "我先说明原因" in data["content"]
+    for reply in replies:
+        assert reply in data["content"] and reply not in system["content"]

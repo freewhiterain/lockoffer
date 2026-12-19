@@ -21,6 +21,8 @@ def sentence(index, text, end):
 
 
 class Replay:
+    close_code = None
+
     def __init__(self):
         self.sent = []
         self.frames = asyncio.Queue()
@@ -216,6 +218,35 @@ async def test_tts_deduplicates_cumulative_metrics_and_preserves_pcm_samples(soc
     assert not any(
         secret in caplog.text + str(stats) for secret in ["sensitive", "私人问题", "test-only"]
     )
+
+
+async def test_asr_handshake_does_not_start_a_task_or_send_audio_before_consumption(socket):
+    provider = qwen.QwenStream("test-only")
+    await provider.preconnect(qwen.ASR_MODEL)
+    assert socket.opens == 1 and not socket.sent
+    socket.queue(event("task-started"), sentence(1, "短句", True), event("task-finished"))
+    async with provider.dictation() as stream:
+        await stream.send_audio(b"aa")
+        await stream.finish()
+        updates = [r async for r in stream]
+    assert updates[-1].final and updates[-1].text == "短句"
+    assert socket.opens == socket.closes == 1
+    assert socket.sent[0]["payload"]["model"] == qwen.ASR_MODEL
+
+
+async def test_expired_idle_socket_is_replaced_before_the_only_task(socket, monkeypatch):
+    provider = qwen.QwenStream("test-only")
+    await provider.preconnect()
+    socket.close_code = 1000
+    fresh = Replay()
+
+    async def replacement():
+        return fresh
+
+    monkeypatch.setattr(provider, "_connect", replacement)
+    fresh.queue(event("task-started"), b"aa", event("task-finished"))
+    assert [part async for part in provider.read_aloud("问题")] == [b"aa"]
+    assert socket.closed and not socket.sent and fresh.closed
 
 
 async def test_tts_preconnect_only_handshakes_then_transfers_ownership(socket, caplog):

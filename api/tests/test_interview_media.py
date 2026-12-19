@@ -16,9 +16,13 @@ from app.core.security import create_token
 from app.main import app
 from app.models import User
 from app.providers.llm import OpenAICompatibleProvider
-from app.providers.qwen_stream import SpeechStreamError, TranscriptUpdate
+from app.providers.qwen_stream import ASR_MODEL, SpeechStreamError, TranscriptUpdate
 from app.services.interview_engine import sessions
-from app.services.interview_engine.prepared_audio import PreparedReaders, prepared_readers
+from app.services.interview_engine.prepared_audio import (
+    PreparedStreams,
+    prepared_dictations,
+    prepared_readers,
+)
 
 
 class FakeProvider:
@@ -32,7 +36,8 @@ class FakeProvider:
         self.opened = 0
         self.connected = asyncio.Event()
 
-    async def preconnect(self):
+    async def preconnect(self, model):
+        self.prepared_model = model
         assert not self.db.in_transaction()
         self.connected.set()
 
@@ -147,7 +152,7 @@ STEP = {"expected_followup_index": 0}
 
 
 async def test_preconnect_is_private_bounded_and_single_use():
-    pool = PreparedReaders(capacity=1)
+    pool = PreparedStreams(capacity=1)
     uid, sid, tid = uuid4(), uuid4(), uuid4()
     reader = FakeProvider(SimpleNamespace(in_transaction=lambda: False))
     slot = pool.start(uid, lambda: reader)
@@ -168,7 +173,7 @@ async def test_preconnect_is_private_bounded_and_single_use():
 
 
 async def test_abandoned_preparation_expires_without_synthesis():
-    pool = PreparedReaders(lifetime=0.01)
+    pool = PreparedStreams(lifetime=0.01)
     uid = uuid4()
     reader = FakeProvider(SimpleNamespace(in_transaction=lambda: False))
     slot = pool.start(uid, lambda: reader)
@@ -179,10 +184,10 @@ async def test_abandoned_preparation_expires_without_synthesis():
 
 
 async def test_failed_handshake_falls_back_without_sending_text():
-    async def unavailable():
+    async def unavailable(model):
         raise SpeechStreamError("failed")
 
-    pool = PreparedReaders()
+    pool = PreparedStreams()
     uid = uuid4()
     reader = FakeProvider(None)
     reader.preconnect = unavailable
@@ -258,6 +263,37 @@ async def test_switching_mode_controls_current_grading_without_changing_session(
     assert answer.status_code == 200 and not practice.provider.connected.is_set()
     snapshot = (await client.get(practice.base)).json()["data"]
     assert snapshot["session"]["blueprint"]["mode"] == "voice"
+
+
+@pytest.mark.parametrize("enabled,requested", [(True, True), (True, False), (False, True)])
+async def test_playback_can_only_prepare_an_authorized_dictation(
+    client, practice, monkeypatch, enabled, requested
+):
+    if not enabled:
+        await client.put("/api/v1/settings/speech", json={"qwen_dictation": False})
+    path = practice.turn + "/read-aloud"
+    provider = practice.provider
+    try:
+        assert (
+            await client.post(path, json={**STEP, "prepare_dictation": "yes"})
+        ).status_code == 400
+        assert (
+            await client.post(path, json={**STEP, "prepare_dictation": requested})
+        ).status_code == 200
+        await asyncio.sleep(0)
+        assert provider.connected.is_set() == (enabled and requested)
+        assert not provider.opened and not provider.audio
+        if enabled and requested:
+            assert provider.prepared_model == ASR_MODEL
+            monkeypatch.setattr(routes, "_provider", lambda: pytest.fail("missed warm dictation"))
+            await client.put("/api/v1/settings/speech", json={"qwen_dictation": False})
+            assert (await exchange(practice))[-1] == 4403
+            assert not provider.opened
+            await client.put("/api/v1/settings/speech", json={"qwen_dictation": True})
+            assert (await exchange(practice, b"aa", FINISH))[-1] == 1000
+            assert provider.opened == 1
+    finally:
+        await prepared_dictations.close()
 
 
 async def test_dictation_is_a_draft_and_never_answers_or_scores(client, practice):

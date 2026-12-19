@@ -295,7 +295,7 @@ class QwenStream:
         self._api_key = api_key.strip()
         if not self._api_key or not self._api_key.isascii() or not self._api_key.isprintable():
             raise SpeechStreamError("Missing or invalid speech credential")
-        self._prepared: tuple[ClientConnection, int] | None = None
+        self._prepared: tuple[ClientConnection, int, str] | None = None
         self._preparing = False
         self._closed = False
 
@@ -314,8 +314,8 @@ class QwenStream:
             )
         )
 
-    async def preconnect(self) -> None:
-        """Prepare one TTS socket. Only read_aloud may start a task or send text."""
+    async def preconnect(self, model: str = TTS_MODEL) -> None:
+        """Authenticate a socket without starting a task or sending text or audio."""
         if self._closed or self._preparing or self._prepared is not None:
             raise SpeechStreamError("Cannot prepare another speech connection")
         self._preparing = True
@@ -325,7 +325,7 @@ class QwenStream:
             if self._closed:
                 await _close_socket(socket)
                 raise SpeechStreamError("Speech connection was released")
-            self._prepared = socket, round((time.monotonic() - started) * 1000)
+            self._prepared = socket, round((time.monotonic() - started) * 1000), model
         finally:
             self._preparing = False
 
@@ -338,16 +338,22 @@ class QwenStream:
 
     @asynccontextmanager
     async def _task(self, model: str) -> AsyncIterator[_Task]:
-        if self._closed or (model == TTS_MODEL and self._preparing):
+        if self._closed or self._preparing:
             raise SpeechStreamError("Speech connection is unavailable")
         # Start the deadline and latency clock at consumption, excluding any idle time.
         metrics = _Metrics(model)
         socket = None
         try:
-            if model == TTS_MODEL and self._prepared is not None:
-                socket, metrics.preconnect_ms = self._prepared
+            if self._prepared is not None and self._prepared[2] == model:
+                socket, metrics.preconnect_ms, _ = self._prepared
                 self._prepared = None
-            else:
+                # A server may expire an idle handshake before our local timeout.
+                # Only replace a socket before attempting the first run-task.
+                if socket.close_code is not None:
+                    await _close_socket(socket)
+                    socket = None
+                    metrics.preconnect_ms = None
+            if socket is None:
                 socket = await self._connect()
             metrics.connected_ms = metrics.elapsed()
             task = _Task(socket, metrics)

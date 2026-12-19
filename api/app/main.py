@@ -14,7 +14,7 @@ from app.core.config import get_settings
 from app.core.job_recovery import lifespan as job_lifespan
 from app.core.responses import APIError, error_response, success_response
 from app.providers.llm import live_grading_client
-from app.services.interview_engine.prepared_audio import prepared_readers
+from app.services.interview_engine.prepared_audio import prepared_dictations, prepared_readers
 
 settings = get_settings()
 
@@ -28,6 +28,7 @@ async def lifespan(app: FastAPI):
         finally:
             app.state.live_grading = None
             await prepared_readers.close()
+            await prepared_dictations.close()
 
 
 app = FastAPI(title="LockOffer API", version="0.1.0", lifespan=lifespan)

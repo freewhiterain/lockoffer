@@ -23,7 +23,12 @@ from app.models import User
 from app.providers.qwen_stream import Dictation, QwenStream, SpeechStreamError
 from app.providers.speech import resolve_user_speech_config
 from app.services.interview_engine.media import MediaSlots, current_prompt
-from app.services.interview_engine.prepared_audio import Preparation, PromptKey, prepared_readers
+from app.services.interview_engine.prepared_audio import (
+    Preparation,
+    PromptKey,
+    prepared_dictations,
+    prepared_readers,
+)
 
 router = APIRouter(prefix="/sessions/{session_id}/turns/{turn_id}")
 slots = MediaSlots()
@@ -33,6 +38,10 @@ _SEND_TIMEOUT = 10
 class PromptVersion(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     expected_followup_index: int = Field(ge=0)
+
+
+class PlaybackRequest(PromptVersion):
+    prepare_dictation: bool = False
 
 
 class Start(PromptVersion):
@@ -80,7 +89,9 @@ async def _receive(socket: WebSocket, timeout: int) -> dict:
     return message
 
 
-async def _authorize(socket: WebSocket, db: Database, session_id: UUID, turn_id: UUID) -> UUID:
+async def _authorize(
+    socket: WebSocket, db: Database, session_id: UUID, turn_id: UUID
+) -> tuple[UUID, PromptKey]:
     raw = (await _receive(socket, 5)).get("text")
     if not raw or len(raw) > 8192:
         raise APIError(400, 40001, "请先发送听写授权")
@@ -91,7 +102,7 @@ async def _authorize(socket: WebSocket, db: Database, session_id: UUID, turn_id:
     await current_prompt(
         db, user, session_id, turn_id, start.expected_followup_index, "qwen_dictation"
     )
-    return uid
+    return uid, (session_id, turn_id, start.expected_followup_index)
 
 
 @dataclass
@@ -143,8 +154,10 @@ class LiveDraft:
         await _receive(self.socket, 15)
         raise APIError(400, 40001, "本次听写已结束")
 
-    async def publish(self) -> None:
-        async with _provider().dictation() as stream:
+    async def publish(self, uid: UUID, target: PromptKey) -> None:
+        # Authorization, prompt version and slot limits are checked before claiming.
+        prepared = await prepared_dictations.take(uid, target)
+        async with aclosing(prepared or _provider()) as provider, provider.dictation() as stream:
             self.stream = stream
             await self.socket.send_json({"event": "ready"})
             async for update in stream:
@@ -162,11 +175,11 @@ class LiveDraft:
 
 async def _dictate(socket: WebSocket, db: Database, session_id: UUID, turn_id: UUID) -> None:
     try:
-        uid = await _authorize(socket, db, session_id, turn_id)
+        uid, target = await _authorize(socket, db, session_id, turn_id)
         with slots.acquire(uid, "qwen_dictation"):
             draft = LiveDraft(socket)
             async with asyncio.timeout(215):
-                await _until_one_finishes(draft.listen(), draft.publish())
+                await _until_one_finishes(draft.listen(), draft.publish(uid, target))
     except ValidationError:
         code, message = 4400, "听写消息格式无效"
     except APIError as exc:
@@ -190,10 +203,18 @@ async def dictate(socket: WebSocket, session_id: UUID, turn_id: UUID, db: Databa
 
 
 class QuestionAudio(StreamingResponse):
-    def __init__(self, uid: UUID, prompt: str, target: PromptKey | None = None):
+    def __init__(
+        self,
+        uid: UUID,
+        prompt: str,
+        target: PromptKey | None = None,
+        *,
+        prepare_dictation: bool = False,
+    ):
         self.uid = uid
         self.prompt = prompt
         self.target = target
+        self.prepare_dictation = prepare_dictation
         super().__init__(
             self._audio(),
             media_type="audio/pcm",
@@ -214,6 +235,10 @@ class QuestionAudio(StreamingResponse):
         # Wait for real audio before sending a 200. An interrupted body must not
         # masquerade as a complete response or contain an error message as PCM.
         with slots.acquire(self.uid, "qwen_read_aloud"):
+            if self.prepare_dictation and self.target:
+                slot = prepared_dictations.start(self.uid, _provider)
+                if slot:
+                    slot.target = self.target
             async with aclosing(self.body_iterator) as audio:
                 try:
                     first = await anext(audio)
@@ -239,10 +264,13 @@ class QuestionAudio(StreamingResponse):
 
 @router.post("/read-aloud", response_class=StreamingResponse)
 async def read_aloud(
-    session_id: UUID, turn_id: UUID, body: PromptVersion, user: CurrentUser, db: Database
+    session_id: UUID, turn_id: UUID, body: PlaybackRequest, user: CurrentUser, db: Database
 ) -> StreamingResponse:
     uid = user.id
+    prepare = body.prepare_dictation and resolve_user_speech_config(user)["qwen_dictation"]
     prompt = await current_prompt(
         db, user, session_id, turn_id, body.expected_followup_index, "qwen_read_aloud"
     )
-    return QuestionAudio(uid, prompt, (session_id, turn_id, body.expected_followup_index))
+    return QuestionAudio(
+        uid, prompt, (session_id, turn_id, body.expected_followup_index), prepare_dictation=prepare
+    )

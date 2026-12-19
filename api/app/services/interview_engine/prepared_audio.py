@@ -1,11 +1,11 @@
-"""Overlap a credential-only speech handshake with scoring, never with an unverified draft."""
+"""Overlap credential-only speech handshakes with grading or question playback."""
 
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from uuid import UUID
 
-from app.providers.qwen_stream import QwenStream, SpeechStreamError
+from app.providers.qwen_stream import ASR_MODEL, TTS_MODEL, QwenStream, SpeechStreamError
 
 # The worker never retains the question, answer, access token or a synthesized recording.
 PromptKey = tuple[UUID, UUID, int]  # session, turn, follow-up index
@@ -23,10 +23,11 @@ class Preparation:
             self.task.cancel()
 
 
-class PreparedReaders:
-    """One short-lived optional connection per user. A miss uses normal playback."""
+class PreparedStreams:
+    """One short-lived optional connection per user per pool. A miss uses a new socket."""
 
-    def __init__(self, *, lifetime: float = 6.0, capacity: int = 8):
+    def __init__(self, *, model: str = TTS_MODEL, lifetime: float = 6.0, capacity: int = 8):
+        self._model = model
         self._pending: dict[UUID, Preparation] = {}
         self._lifetime = lifetime
         self._capacity = capacity
@@ -51,7 +52,7 @@ class PreparedReaders:
         try:
             reader = factory()
             try:
-                await reader.preconnect()
+                await reader.preconnect(self._model)
                 slot.reader = reader
                 slot.ready.set()
                 await asyncio.sleep(self._lifetime)
@@ -86,4 +87,5 @@ class PreparedReaders:
         await asyncio.gather(*(s.task for s in pending if s.task), return_exceptions=True)
 
 
-prepared_readers = PreparedReaders()
+prepared_readers = PreparedStreams()
+prepared_dictations = PreparedStreams(model=ASR_MODEL, lifetime=15)

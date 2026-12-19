@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.providers.llm import MockLLMProvider
-from scripts.interview_bench.grading import grade
+from scripts.interview_bench.grading import grade, targets_gap
 from scripts.interview_bench.suite import Case, fingerprint, load_suite
 
 
@@ -38,6 +38,13 @@ def _response(question=None):
 def test_original_recording_ids_stay_stable():
     assert fingerprint(load_suite()).startswith("f9c871cc6791")
     assert fingerprint(load_suite(("backend", "controls"))).startswith("589a6e4097b8")
+
+
+def test_title_conflicts_match_references_to_prior_records_but_not_concurrency():
+    ticket = load_suite(("dialogue",))[0]
+    for case in ticket.cases[1:4]:
+        assert targets_gap("标题与已有记录不同时，你会返回什么结果？", case, 0)
+        assert not targets_gap("你用什么机制防止并发写入？", case, 0)
 
 
 @pytest.mark.parametrize(("name", "count"), [("dialogue", 10), ("dialogue_holdout", 8)])

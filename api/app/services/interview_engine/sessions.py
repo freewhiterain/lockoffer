@@ -45,6 +45,7 @@ from app.services.interview_engine.evaluation import (
 )
 from app.services.interview_engine.mock_evidence import persist_mock_interview_memory
 from app.services.interview_engine.practice_report import build_practice_report
+from app.services.interview_engine.public_blueprint import public_blueprint
 from app.services.interview_engine.question_bank import pick_bank_questions_for_slots
 from app.services.interview_engine.schedule import time_until_interview
 from app.services.interview_engine.scoring import score_answer
@@ -476,7 +477,9 @@ def serialize_session(
             "total_score": session.total_score,
             "verdict": session.verdict,
             "report": session.report_json,
-            "blueprint": session.blueprint_json,
+            "blueprint": public_blueprint(session.blueprint_json)
+            if session.is_mock and session.status == "active"
+            else session.blueprint_json,
             "created_at": session.created_at,
             "completed_at": session.completed_at,
         },

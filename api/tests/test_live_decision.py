@@ -91,15 +91,34 @@ async def test_only_official_flash_live_structured_call_can_skip_thinking(url, m
 
 
 @pytest.mark.parametrize(
-    ("options", "opening"),
+    ("options", "opening", "merge"),
     [
-        ({}, True),
-        ({"followups": [{"question": "验证什么？", "answer": "看延迟。"}]}, False),
-        ({"rubric": [{"point": "核对耗时", "weight": 1}]}, False),
+        ({}, True, False),
+        ({"followups": [{"question": "验证什么？", "answer": "看延迟。"}]}, False, True),
+        ({"followups": [{"question": "验证什么？", "answer": "我不知道。"}]}, False, False),
+        (
+            {
+                "followups": [
+                    {"question": "验证什么？", "answer": "看延迟。"},
+                    {"question": "怎么比？", "answer": "看趋势。"},
+                ]
+            },
+            False,
+            False,
+        ),
+        ({"rubric": [{"point": "核对耗时", "weight": 1}]}, False, False),
+        (
+            {
+                "rubric": [{"point": "核对耗时", "weight": 1}],
+                "followups": [{"question": "验证什么？", "answer": "看延迟。"}],
+            },
+            False,
+            False,
+        ),
     ],
 )
 async def test_compact_voice_instruction_preserves_schema_and_verbatim_evidence(
-    monkeypatch, options, opening
+    monkeypatch, options, opening, merge
 ):
     requests = []
     quote = "对比 SQL 耗时。"
@@ -133,6 +152,8 @@ async def test_compact_voice_instruction_preserves_schema_and_verbatim_evidence(
     assert "单行紧凑JSON" in live[0]["content"] and "单行紧凑JSON" not in normal[0]["content"]
     assert ("直接按颠倒档结算" in live[0]["content"]) is opening
     assert "直接按颠倒档结算" not in normal[0]["content"]
+    assert ("逐项合并后只记候选人实际给出的结论" in live[0]["content"]) is merge
+    assert "逐项合并后只记候选人实际给出的结论" not in normal[0]["content"]
     assert (
         live[0]["content"].split("JSON schema:")[-1]
         == normal[0]["content"].split("JSON schema:")[-1]

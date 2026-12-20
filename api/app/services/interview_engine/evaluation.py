@@ -292,6 +292,13 @@ async def evaluate_answer_with_llm(
                 "\n若关键结论全部说反且没有正确步骤，直接按颠倒档结算。"
                 "追问只核对缺口，不纠正、不提供正确公式。"
             )
+        if not criteria and remaining == 1:
+            messages[0]["content"] += (
+                "\n逐项合并后只记候选人实际给出的结论，不能替他补全。"
+                "做法已点明对象和取舍条件就算交代了依据，不再单独追问理由。"
+                "除放弃、跑题、重复外，补答违反任一原约束也算未解决。"
+                "若 missing_point 非空，必须追问这一点，不得提前给改进或终分。"
+            )
     decision = await asyncio.wait_for(
         llm_provider.complete_structured(
             messages,

@@ -4,7 +4,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import SecretStr
@@ -190,6 +190,28 @@ async def test_abandoned_preparation_expires_without_synthesis():
     await pool.close()
 
 
+async def test_waiting_for_handshake_can_be_cancelled_without_a_paid_task():
+    pool = PreparedStreams()
+    reader = FakeProvider(None)
+    uid = uuid4()
+
+    async def blocked(model):
+        reader.connected.set()
+        await asyncio.Future()
+
+    reader.preconnect = blocked
+    slot = pool.start(uid, lambda: reader)
+    slot.target = uuid4(), uuid4(), 0
+    await reader.connected.wait()
+    consumer = asyncio.create_task(pool.take(uid, slot.target))
+    await asyncio.sleep(0)
+    consumer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await consumer
+    await pool.close()
+    assert reader.closed and not reader.prompts and not reader.opened
+
+
 async def test_failed_handshake_falls_back_without_sending_text():
     async def unavailable(model):
         raise SpeechStreamError("failed")
@@ -301,6 +323,57 @@ async def test_playback_can_only_prepare_an_authorized_dictation(
             assert provider.opened == 1
     finally:
         await prepared_dictations.close()
+
+
+@pytest.mark.parametrize("enabled,requested", [(False, True), (True, False), (True, True)])
+async def test_finish_prepares_only_the_matching_automatic_answer(
+    client, practice, monkeypatch, enabled, requested
+):
+    if not enabled:
+        await client.put("/api/v1/settings/speech", json={"qwen_read_aloud": False})
+    provider = practice.provider
+    finish = json.dumps({"event": "finish", "prepare_read_aloud": requested})
+    try:
+        assert (await exchange(practice, b"aa", finish))[-1] == 1000
+        await asyncio.sleep(0)
+        assert provider.connected.is_set() == (enabled and requested)
+        assert not provider.prompts
+        assert (await client.get(practice.base)).json()["data"] == practice.initial
+        if not enabled or not requested:
+            return
+        key = UUID(practice.initial["session"]["id"]), UUID(practice.initial["current_turn_id"]), 0
+        assert await prepared_readers.take(practice.uid, key) is None
+        wrong = key[0], key[1], 1
+        assert prepared_readers.start(practice.uid, routes._provider, resume=wrong) is None
+        monkeypatch.setattr(routes, "_provider", lambda: pytest.fail("must reuse early socket"))
+        monkeypatch.setattr(sessions, "_evaluation_provider", lambda _: object())
+
+        async def grade(*_):
+            return sessions.TurnEvalLLMResult(
+                score=35,
+                strengths=[],
+                improvements=[],
+                needs_followup=True,
+                followup_question="你如何确认收益？",
+            )
+
+        monkeypatch.setattr(sessions, "_model_evaluation", grade)
+        data = {**STEP, "answer_text": "我测过延迟。", "prepare_read_aloud": True}
+        assert (await client.post(practice.turn + "/answer", json=data)).status_code == 200
+        assert prepared_readers.start(practice.uid, routes._provider, resume=key) is None
+        assert not provider.prompts
+        response = await client.post(
+            practice.turn + "/read-aloud", json={"expected_followup_index": 1}
+        )
+        assert response.content == b"aabb" and provider.prompts == ["你如何确认收益？"]
+    finally:
+        await prepared_readers.close()
+
+
+async def test_finish_rejects_ambiguous_preparation_flag(practice):
+    finish = json.dumps({"event": "finish", "prepare_read_aloud": "false"})
+    assert (await exchange(practice, b"aa", finish))[-1] == 4400
+    assert not practice.provider.connected.is_set() and not practice.provider.prompts
 
 
 async def test_dictation_is_a_draft_and_never_answers_or_scores(client, practice):

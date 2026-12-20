@@ -375,6 +375,8 @@ async def submit_interview_answer(
     db: Database,
 ) -> StreamingResponse:
     started = monotonic()
+    step = body.expected_followup_index
+    source = (session_id, turn_id, step) if step is not None else None
     result = await answer_turn(
         db,
         session_id=session_id,
@@ -382,7 +384,7 @@ async def submit_interview_answer(
         user_id=user.id,
         answer_text=body.answer_text,
         expected_followup_index=body.expected_followup_index,
-        prepare_reader=playback_preparation(user) if body.prepare_read_aloud else None,
+        prepare_reader=playback_preparation(user, source) if body.prepare_read_aloud else None,
         interaction_mode=body.interaction_mode,
         live_client=getattr(request.app.state, "live_grading", None),
     )

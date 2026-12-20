@@ -51,6 +51,7 @@ class Start(PromptVersion):
 class Finish(BaseModel):
     model_config = ConfigDict(extra="forbid")
     event: Literal["finish"]
+    prepare_read_aloud: bool = Field(default=False, strict=True)
 
 
 async def _until_one_finishes(*operations: Coroutine[Any, Any, None]) -> None:
@@ -71,14 +72,17 @@ def _provider() -> QwenStream:
     return QwenStream(api_key=get_settings().dashscope_api_key.get_secret_value())
 
 
-def playback_preparation(user: User) -> Callable[[], Preparation | None] | None:
+PrepareReader = Callable[[], Preparation | None]
+
+
+def playback_preparation(user: User, source: PromptKey | None = None) -> PrepareReader | None:
     uid = user.id
     if (
         not get_settings().qwen_available(uid)
         or not resolve_user_speech_config(user)["qwen_read_aloud"]
     ):
         return None
-    return lambda: prepared_readers.start(uid, _provider)
+    return lambda: prepared_readers.start(uid, _provider, resume=source)
 
 
 async def _receive(socket: WebSocket, timeout: int) -> dict:
@@ -100,7 +104,7 @@ async def _write(operation: Coroutine[Any, Any, None]) -> None:
 
 async def _authorize(
     socket: WebSocket, db: Database, session_id: UUID, turn_id: UUID
-) -> tuple[UUID, PromptKey]:
+) -> tuple[UUID, PromptKey, PrepareReader | None]:
     raw = (await _receive(socket, 5)).get("text")
     if not raw or len(raw) > 8192:
         raise APIError(400, 40001, "请先发送听写授权")
@@ -108,10 +112,11 @@ async def _authorize(
     credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=start.access_token)
     user = await get_current_user(credentials, db)
     uid = user.id
+    prepare = playback_preparation(user)
     await current_prompt(
         db, user, session_id, turn_id, start.expected_followup_index, "qwen_dictation"
     )
-    return uid, (session_id, turn_id, start.expected_followup_index)
+    return uid, (session_id, turn_id, start.expected_followup_index), prepare
 
 
 @dataclass
@@ -135,8 +140,10 @@ class AudioBudget:
 
 
 class LiveDraft:
-    def __init__(self, socket: WebSocket):
+    def __init__(self, socket: WebSocket, target: PromptKey, prepare: PrepareReader | None):
         self.socket = socket
+        self.target = target
+        self.prepare = prepare
         self.stream: Dictation | None = None
 
     async def listen(self) -> None:
@@ -157,15 +164,19 @@ class LiveDraft:
         raw = frame.get("text")
         if not raw or len(raw) > 128 or not budget.size or not self.stream:
             raise APIError(400, 40001, "没有可用录音")
-        Finish.model_validate_json(raw)
+        request = Finish.model_validate_json(raw)
         await self.stream.finish()
+        if request.prepare_read_aloud and self.prepare:
+            slot = self.prepare()
+            if slot:
+                slot.source = self.target
         # Stay responsive to cancellation until the upstream confirms the whole task.
         await _receive(self.socket, 15)
         raise APIError(400, 40001, "本次听写已结束")
 
-    async def publish(self, uid: UUID, target: PromptKey) -> None:
+    async def publish(self, uid: UUID) -> None:
         # Authorization, prompt version and slot limits are checked before claiming.
-        prepared = await prepared_dictations.take(uid, target)
+        prepared = await prepared_dictations.take(uid, self.target)
         async with aclosing(prepared or _provider()) as provider, provider.dictation() as stream:
             self.stream = stream
             await _write(self.socket.send_json({"event": "ready"}))
@@ -183,11 +194,11 @@ class LiveDraft:
 
 async def _dictate(socket: WebSocket, db: Database, session_id: UUID, turn_id: UUID) -> None:
     try:
-        uid, target = await _authorize(socket, db, session_id, turn_id)
+        uid, target, prepare = await _authorize(socket, db, session_id, turn_id)
         with slots.acquire(uid, "qwen_dictation"):
-            draft = LiveDraft(socket)
+            draft = LiveDraft(socket, target, prepare)
             async with asyncio.timeout(215):
-                await _until_one_finishes(draft.listen(), draft.publish(uid, target))
+                await _until_one_finishes(draft.listen(), draft.publish(uid))
     except ValidationError:
         code, message = 4400, "听写消息格式无效"
     except APIError as exc:

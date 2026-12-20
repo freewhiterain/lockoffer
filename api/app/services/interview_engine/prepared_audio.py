@@ -15,6 +15,7 @@ PromptKey = tuple[UUID, UUID, int]  # session, turn, follow-up index
 class Preparation:
     ready: asyncio.Event
     task: asyncio.Task[None] | None = None
+    source: PromptKey | None = None
     target: PromptKey | None = None
     reader: QwenStream | None = None
 
@@ -32,7 +33,19 @@ class PreparedStreams:
         self._lifetime = lifetime
         self._capacity = capacity
 
-    def start(self, uid: UUID, factory: Callable[[], QwenStream]) -> Preparation | None:
+    def start(
+        self,
+        uid: UUID,
+        factory: Callable[[], QwenStream],
+        *,
+        resume: PromptKey | None = None,
+    ) -> Preparation | None:
+        # A finish frame can start the handshake, but only grading this exact
+        # answer may adopt it. Playback still needs a committed target.
+        existing = self._pending.get(uid)
+        if existing and resume is not None and existing.source == resume:
+            existing.source = None
+            return existing
         if uid in self._pending or len(self._pending) >= self._capacity:
             return None
         slot = Preparation(asyncio.Event())

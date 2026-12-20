@@ -1,0 +1,88 @@
+.title {
+  scroll-margin-top: 96px;
+}
+.segment {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 18px;
+  align-items: center;
+  padding: 18px 0;
+  scroll-margin-block: 96px 160px;
+}
+.meta {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  color: var(--quiet);
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+.meta strong {
+  color: var(--teal);
+}
+.meta span:first-of-type {
+  font-family: "JetBrains Mono Variable", monospace;
+}
+.choices {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+.choices label {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 10px;
+  min-height: 42px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  color: var(--quiet);
+  cursor: pointer;
+}
+.choices label:hover,
+.choices label:has(:checked) {
+  color: var(--pine);
+  background: var(--brand-soft);
+  border-color: var(--teal);
+}
+.choices input {
+  scroll-margin-block: 96px 160px;
+}
+.choices label:has(:focus-visible) {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
+.actions {
+  position: sticky;
+  bottom: 0;
+  display: grid;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-surface);
+  padding-block: 14px max(14px, env(safe-area-inset-bottom));
+}
+@media (max-width: 800px) {
+  .segment {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .choices label {
+    padding-inline: 2px;
+    gap: 4px;
+  }
+}
+@media (max-width: 480px) {
+  .choices {
+    gap: 4px;
+    font-size: 13px;
+  }
+  .actions > div > :global(.button) {
+    width: 100%;
+  }
+}
+@media (max-height: 500px) {
+  .actions {
+    position: static;
+  }
+}

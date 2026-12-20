@@ -20,20 +20,29 @@ import { apiRequest } from "@/lib/api";
 import { formatBytes, formatClock, formatShortDate } from "@/lib/format";
 import type { ApplicationBoard, InterviewOverview } from "@/lib/types";
 import { message, useData, useTask } from "./shared";
+import TranscriptReview, { type ReviewJob } from "./TranscriptReview";
 import s from "./practice.module.css";
 
-type Review = InterviewOverview["sessions"][number];
-type Upload = { job_id: string; session_id: string };
+type Review = InterviewOverview["sessions"][number] & { needs_confirmation?: boolean };
+type Upload = ReviewJob & { confirmed?: boolean };
 type Job = {
   status: "pending" | "running" | "completed" | "failed";
   progress: number;
   error_message?: string;
-  result?: { session_id: string };
+  result?: { session_id: string; needs_confirmation?: boolean };
 };
 const maxSize = 150 * 1024 * 1024;
 const extensions = [".mp3", ".wav", ".m4a", ".ogg", ".webm"];
 
-function HistoryList() {
+function HistoryList({
+  current,
+  editing,
+  review,
+}: {
+  current?: string;
+  editing: boolean;
+  review: (id: string) => void;
+}) {
   const { data, error, reload } = useData<{ items: Review[] }>("/interviews/sessions");
   const reviews = data?.items.filter((record) => record.session_kind === "real_audio_review") ?? [];
   const active = reviews.some((record) => record.status === "evaluating");
@@ -68,7 +77,11 @@ function HistoryList() {
               <div>
                 <strong>{formatShortDate(record.created_at)}</strong>
                 <p className="muted">
-                  {record.total_score != null ? "综合得分 " + record.total_score : "录音复盘"}
+                  {record.needs_confirmation ? (
+                    <span className={s.warn}>待核对</span>
+                  ) : record.status === "failed" ? (
+                    <span className={s.warn}>处理失败</span>
+                  ) : record.total_score != null ? "综合得分 " + record.total_score : "录音复盘"}
                 </p>
               </div>
               {record.status === "completed" ? (
@@ -76,10 +89,20 @@ function HistoryList() {
                   {record.is_demo ? "示例报告" : "查看报告"}
                   <ChevronRight size={15} />
                 </Link>
+              ) : record.status === "failed" ? (
+                record.needs_confirmation !== false && record.id !== current && (
+                  <button
+                    className={s.link}
+                    disabled={editing}
+                    title={editing ? "请先上传或移除当前录音" : undefined}
+                    onClick={() => review(record.id)}
+                  >
+                    核对转写
+                    <ChevronRight size={15} />
+                  </button>
+                )
               ) : (
-                <span className={record.status === "failed" ? s.warn : "badge"}>
-                  {record.status === "failed" ? "处理失败" : "整理中"}
-                </span>
+                <span className="badge">整理中</span>
               )}
             </div>
           ))}
@@ -93,14 +116,18 @@ function Processing({
   upload,
   reset,
   complete,
+  review,
 }: {
   upload: Upload;
   reset: () => void;
   complete: () => void;
+  review: (id: string) => void;
 }) {
   const [job, setJob] = useState<Job>({ status: "pending", progress: 0 });
   const [error, setError] = useState("");
   const [version, setVersion] = useState(0);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => heading.current?.focus(), []);
   function retry() {
     setError("");
     setVersion((n) => n + 1);
@@ -129,8 +156,11 @@ function Processing({
   }, [upload, version, complete]);
   const done = job.status === "completed";
   const failed = job.status === "failed";
+  const needsReview = failed && job.result?.needs_confirmation;
   const phase =
-    job.status === "pending"
+    upload.confirmed
+      ? job.progress < 88 ? "已确认转写，正在分析问答" : "汇总报告"
+      : job.status === "pending"
       ? "已上传，正在排队"
       : job.progress < 45
         ? "转写录音"
@@ -142,9 +172,9 @@ function Processing({
   return (
     <section className="panel stack">
       <div className="between">
-        <h2 className={s.headingIcon}>
+        <h2 ref={heading} tabIndex={-1} className={s.headingIcon} aria-live="polite">
           {done ? <Check /> : <AudioLines />}
-          {done ? "复盘报告已生成" : failed ? "录音未处理完成" : "正在整理录音"}
+          {done ? "复盘报告已生成" : needsReview ? "转写待核对" : failed ? "录音未处理完成" : "正在整理录音"}
         </h2>
         {!done && !failed && (
           <button className="icon-button" aria-label="刷新处理进度" onClick={retry}>
@@ -153,7 +183,17 @@ function Processing({
         )}
       </div>
       {error && <Notice retry={retry}>{error}</Notice>}
-      {failed ? (
+      {needsReview ? (
+        <>
+          <p className={s.callout} role="status">
+            已保留转写原文。请标出面试官的提问和你的回答，无需重新上传录音。
+          </p>
+          <button className="button" onClick={() => review(upload.session_id)}>
+            核对转写
+            <ChevronRight size={16} />
+          </button>
+        </>
+      ) : failed ? (
         <Notice>{job.error_message || "处理失败，请检查录音格式和语音服务后重试。"}</Notice>
       ) : done ? (
         <Link
@@ -174,7 +214,7 @@ function Processing({
         </div>
       )}
       <button className="button secondary" onClick={reset}>
-        {failed ? "重新选择录音" : "添加另一段录音"}
+        {failed && !needsReview ? "重新选择录音" : "添加另一段录音"}
       </button>
     </section>
   );
@@ -205,7 +245,13 @@ function FilePreview({ file, clear, busy }: { file: File; clear: () => void; bus
   );
 }
 
-function Intake({ onUpload }: { onUpload: (upload: Upload) => void }) {
+function Intake({
+  onUpload,
+  onEditing,
+}: {
+  onUpload: (upload: Upload) => void;
+  onEditing: (active: boolean) => void;
+}) {
   const board = useData<ApplicationBoard>("/applications/board");
   const [application, setApplication] = useState("");
   const [file, setFile] = useState<File>();
@@ -217,6 +263,9 @@ function Intake({ onUpload }: { onUpload: (upload: Upload) => void }) {
   const recorder = useRef<MediaRecorder | null>(null);
   const mounted = useRef(false);
   const recording = phase === "recording";
+  useEffect(() => {
+    onEditing(!!file || phase !== "idle");
+  }, [file, phase, onEditing]);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -424,8 +473,28 @@ function Intake({ onUpload }: { onUpload: (upload: Upload) => void }) {
 
 export default function AudioReviewHub() {
   const [upload, setUpload] = useState<Upload>();
+  const [editing, setEditing] = useState(false);
+  const [reviewId, setReviewId] = useState<string>();
   const [refresh, setRefresh] = useState(0);
   const complete = useCallback(() => setRefresh((n) => n + 1), []);
+  function processReview(value: Upload) {
+    setReviewId(undefined);
+    setEditing(false);
+    setUpload(value);
+    complete();
+  }
+  if (reviewId) {
+    return (
+      <TranscriptReview
+        sessionId={reviewId}
+        onConfirm={(value) => processReview({ ...value, confirmed: true })}
+        onBack={() => {
+          setReviewId(undefined);
+          if (upload?.session_id === reviewId) setUpload(undefined);
+        }}
+      />
+    );
+  }
   return (
     <div className={"page " + s.workspace}>
       <header className="heading">
@@ -439,16 +508,21 @@ export default function AudioReviewHub() {
       </header>
       <div className="split">
         {upload ? (
-          <Processing upload={upload} complete={complete} reset={() => setUpload(undefined)} />
-        ) : (
-          <Intake
-            onUpload={(value) => {
-              setUpload(value);
-              complete();
-            }}
+          <Processing
+            upload={upload}
+            complete={complete}
+            review={setReviewId}
+            reset={() => setUpload(undefined)}
           />
+        ) : (
+          <Intake onUpload={processReview} onEditing={setEditing} />
         )}
-        <HistoryList key={refresh} />
+        <HistoryList
+          key={refresh}
+          current={upload?.session_id}
+          editing={editing}
+          review={setReviewId}
+        />
       </div>
     </div>
   );

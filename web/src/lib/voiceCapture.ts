@@ -48,6 +48,7 @@ async function recognizeInBrowser(capture: Capture, silenceMs = 2000): Promise<T
   recognition.interimResults = true;
   let finalText = "";
   let interim = "";
+  let resumedBeforeFinal = false;
   let finishing = false;
   let ended = false;
   let pause: ReturnType<typeof setTimeout> | undefined;
@@ -89,21 +90,30 @@ async function recognizeInBrowser(capture: Capture, silenceMs = 2000): Promise<T
         if (signal.aborted || ended) return;
         onListening(finish);
       };
-      recognition.onspeechstart = cancelPause;
-      recognition.onspeechend = waitForPause;
+      recognition.onspeechstart = () => {
+        // A pending interim can be confirmed while the next utterance is
+        // already in progress. Only its own speechend can establish silence.
+        if (pause !== undefined && interim.trim()) resumedBeforeFinal = true;
+        cancelPause();
+      };
+      recognition.onspeechend = () => {
+        resumedBeforeFinal = false;
+        waitForPause();
+      };
       recognition.onresult = ({ results }) => {
         if (signal.aborted || ended) return;
         // Each event replaces the mutable suffix of the full recognition result.
         const parts = Array.from(results);
         const previousFinal = finalText;
-        const hadInterim = !!interim.trim();
+        const previousInterim = interim;
         finalText = parts.filter((part) => part.isFinal).map((part) => part[0].transcript).join("");
         interim = parts.filter((part) => !part.isFinal).map((part) => part[0].transcript).join("");
+        if (finalText === previousFinal && interim === previousInterim) return;
         onPreview(finalText + interim);
         // Some engines only report speechend when shutting down. A new final
         // can signal a pause, but confirming an interim mustn't restart it.
-        if (interim.trim() || (!hadInterim && finalText !== previousFinal)) cancelPause();
-        if (!interim.trim()) waitForPause();
+        if (interim.trim() || !previousInterim.trim()) cancelPause();
+        if (!interim.trim() && !resumedBeforeFinal) waitForPause();
       };
       recognition.onerror = () => {
         ended = true;

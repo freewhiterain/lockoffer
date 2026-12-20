@@ -77,6 +77,56 @@ describe("浏览器连续作答", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("再次开口后前句才定稿，直到本句结束才计算停顿", async () => {
+    const { run, instances, callbacks } = install();
+    const result = run();
+    const speech = instances[0];
+    speech.onspeechstart?.();
+    speech.result([], "第一句");
+    speech.onspeechend?.();
+    vi.advanceTimersByTime(400);
+    speech.onspeechstart?.();
+    speech.result(["第一句。"]);
+    vi.advanceTimersByTime(1200);
+    expect(speech.stop).not.toHaveBeenCalled();
+    expect(callbacks.onFinishing).not.toHaveBeenCalled();
+    speech.result(["第一句。"], "第二");
+    speech.result(["第一句。", "第二句。"]);
+    speech.onspeechend?.();
+    vi.advanceTimersByTime(950);
+    expect(speech.stop).toHaveBeenCalledOnce();
+    speech.onend?.();
+    await expect(result).resolves.toEqual({ text: "第一句。第二句。" });
+  });
+
+  it("停顿后重复的临时字幕不会取消或重置静音计时", async () => {
+    const { run, instances } = install();
+    const result = run();
+    const speech = instances[0];
+    speech.onspeechstart?.();
+    speech.result([], "第一句");
+    speech.onspeechend?.();
+    vi.advanceTimersByTime(700);
+    speech.result([], "第一句");
+    vi.advanceTimersByTime(250);
+    expect(speech.stop).toHaveBeenCalledOnce();
+    speech.onend?.();
+    await expect(result).resolves.toEqual({ text: "", warning: expect.stringMatching(/未能定稿/) });
+  });
+
+  it("识别器只报告 speechstart 时仍可根据定稿自动结束", async () => {
+    const { run, instances } = install();
+    const result = run();
+    const speech = instances[0];
+    speech.onspeechstart?.();
+    speech.result([], "第一");
+    speech.result(["第一句。"]);
+    vi.advanceTimersByTime(950);
+    expect(speech.stop).toHaveBeenCalledOnce();
+    speech.onend?.();
+    await expect(result).resolves.toEqual({ text: "第一句。" });
+  });
+
   it("没有 speechstart 时临时字幕也会打断静音计时，手动停止无需等待", async () => {
     const { run, instances, callbacks } = install();
     const result = run();

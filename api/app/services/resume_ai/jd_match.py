@@ -30,6 +30,11 @@ _HEADING = re.compile(
 _METADATA = re.compile(
     r"^(?:(?:公司|公司名称|职位|岗位|岗位名称|职位名称|用工类型|薪资|薪资范围)\s*[:：]|工作地点|办公地点|工作地址)"
 )
+_QUALIFIED = re.compile(
+    r"没有|未曾|从未|并未|尚未|未参与|未使用|未做过|不具备|暂无|仅了解|计划学习|准备学习|"
+    r"\b(?:no experience|never|not yet|plan to learn)\b",
+    re.I,
+)
 _IDENTIFIERS = re.compile(r"[a-z][a-z0-9]*(?:[.#-][a-z0-9]+)*[+#]*")
 
 
@@ -116,7 +121,33 @@ def _rewrite(source: Evidence, decision: JdDecision) -> str | None:
     return None
 
 
-def _classify(requirement: str, rows: list[JdDecision], evidence: list[Evidence]):
+def _gap(
+    requirement: str, reason: str, evidence: list[Evidence]
+) -> JdClarificationItem | JdRealGapItem:
+    # An existing experience on the same controlled topic is a lead, not
+    # proof of the more specific requirement. Don't fabricate a rewrite.
+    topic = normalize_topic(requirement)
+    if topic is not None:
+        for source in evidence:
+            if not source.editable or _QUALIFIED.search(source.text):
+                continue
+            if normalize_topic(source.text) == topic:
+                return JdClarificationItem(
+                    jd_requirement=requirement,
+                    section_path=source.path,
+                    section_label=source.label,
+                    current_resume_text=source.text,
+                    evidence_quote=source.text,
+                    reason=f"这条经历涉及「{topic.topic_label}」，还需核对是否涵盖岗位要求的具体场景。",
+                )
+    return JdRealGapItem(
+        jd_requirement=requirement, topic_key=topic.topic_key if topic else None, advice=reason
+    )
+
+
+def _classify(
+    requirement: str, rows: list[JdDecision], evidence: list[Evidence]
+) -> JdMatchedItem | JdClarificationItem | JdRealGapItem | JdUnresolvedItem:
     def unresolved(reason: str) -> JdUnresolvedItem:
         return JdUnresolvedItem(jd_requirement=requirement, reason=reason)
 
@@ -128,16 +159,17 @@ def _classify(requirement: str, rows: list[JdDecision], evidence: list[Evidence]
     if row.status == "real_gap":
         if not row.reason or row.quote or row.evidence_id is not None:
             return unresolved("缺口判断缺少说明或与引用的经历冲突。")
-        return JdRealGapItem(
-            jd_requirement=requirement,
-            topic_key=topic_key_for_requirement(requirement),
-            advice=row.reason,
-        )
-    if not row.evidence_id or row.evidence_id > len(evidence):
-        return unresolved("没有找到引用的简历条目。")
+        return _gap(requirement, row.reason, evidence)
+    if (
+        not row.evidence_id
+        or row.evidence_id > len(evidence)
+        or not row.quote
+        or row.quote not in evidence[row.evidence_id - 1].text
+    ):
+        return unresolved("未找到与引文一致的简历条目，请核对原文。")
     source = evidence[row.evidence_id - 1]
-    if not row.quote or row.quote not in source.text:
-        return unresolved("引文与指定条目的原文不一致。")
+    if _QUALIFIED.search(source.text):
+        return unresolved("引用的原文含否定或计划表述，请核对实际参与过的工作。")
     if row.status == "matched":
         return JdMatchedItem(
             jd_requirement=requirement,

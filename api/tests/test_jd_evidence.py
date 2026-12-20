@@ -130,3 +130,39 @@ async def test_truncation_and_empty_reason_are_visible():
     result = await analyze_jd_match(resume(), jd, provider=Provider())
     assert len(result.unresolved) == 40 and "43" in result.summary_note
     assert not result.matched and not result.needs_clarification
+
+
+async def test_same_specific_topic_is_not_an_absent_skill_when_detail_is_unproven():
+    requirement = "了解 Redis AOF 重写期间的流量保护"
+    result = await analyze_jd_match(resume(), requirement, provider=Provider(gap(1)))
+    [item] = result.needs_clarification
+    assert item.evidence_quote == REDIS and not result.real_gaps
+    assert item.suggested_rewrite is None and "Redis 持久化" in item.reason
+
+
+@pytest.mark.parametrize(
+    "denial",
+    ["没有 Kubernetes 生产排障经验。", "计划学习 Kubernetes 运维。", "未曾参与 Kubernetes 部署。"],
+)
+async def test_a_quote_omitting_a_qualification_does_not_prove_hands_on_work(denial):
+    value = resume()
+    value.projects[0].bullets[0].text = denial
+    result = await analyze_jd_match(
+        value, "具备 Kubernetes 排障经验", provider=Provider(hit(1, 1, "Kubernetes"))
+    )
+    assert len(result.unresolved) == 1 and not result.matched
+
+
+async def test_non_editable_evidence_is_citable_without_offering_a_bullet_rewrite():
+    data = ResumeContent.model_validate(
+        {"skills": [{"id": "db", "category": "数据库", "items": "MySQL、Redis"}]}
+    )
+    row = {
+        **hit(1, 1, "MySQL"),
+        "status": "needs_clarification",
+        "reason": "缺少项目说明。",
+        "suggested_rewrite": "使用 MySQL。",
+    }
+    result = await analyze_jd_match(data, "使用 MySQL 进行数据库调优", provider=Provider(row))
+    [item] = result.needs_clarification
+    assert item.section_path == "/skills/0/items" and item.suggested_rewrite is None

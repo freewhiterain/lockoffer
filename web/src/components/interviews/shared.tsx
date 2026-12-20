@@ -21,8 +21,14 @@ export function useData<T>(path: string | null) {
   const [version, setVersion] = useState(0);
   const reload = useCallback(() => setVersion((n) => n + 1), []);
   const key = path + "#" + version;
+  const replace = useCallback((data: T) => {
+    setState((previous) => previous?.key === key ? { key, data } : previous);
+  }, [key]);
   useEffect(() => {
-    if (!path) return;
+    if (!path) {
+      setState(undefined);
+      return;
+    }
     const controller = new AbortController();
     apiRequest<T>(path, { signal: controller.signal }).then(
       (data) => {
@@ -38,6 +44,7 @@ export function useData<T>(path: string | null) {
     data: state?.key === key ? state.data : undefined,
     error: state?.key === key ? state.error : undefined,
     reload,
+    replace,
   };
 }
 

@@ -14,7 +14,7 @@ import s from "./practice.module.css";
 export type VoicePreferences = { autoRead: boolean; autoSubmit: boolean; autoVad?: boolean };
 type VoiceProps = {
   target: InterviewPromptTarget;
-  speechState?: ReturnType<typeof useData<SpeechSettings>>;
+  speechState?: Pick<ReturnType<typeof useData<SpeechSettings>>, "data" | "error" | "reload">;
   lastRead: React.RefObject<string | null>;
   preferences: VoicePreferences;
   updatePreferences: (next: VoicePreferences) => void;

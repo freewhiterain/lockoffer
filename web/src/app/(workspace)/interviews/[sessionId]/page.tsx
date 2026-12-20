@@ -8,9 +8,10 @@ import { Dialog, Loading, Notice } from "@/components/kit";
 import { post, useData, useTask } from "@/components/interviews/shared";
 import s from "@/components/interviews/practice.module.css";
 import VoiceAnswer, { type VoicePreferences } from "@/components/interviews/VoiceAnswer";
-import { apiStreamSse, ApiError } from "@/lib/api";
+import { apiStreamSse, ApiError, type SseEvent } from "@/lib/api";
+import { confirmedProgress } from "@/lib/interviewProgress";
 import { formatClock, INTERVIEW_TYPE_LABELS, topicLabel } from "@/lib/format";
-import type { InterviewSessionPayload } from "@/lib/types";
+import type { InterviewSessionPayload, SpeechSettings } from "@/lib/types";
 
 function Elapsed() {
   const [seconds, setSeconds] = useState(0);
@@ -29,7 +30,7 @@ export default function InterviewSessionPage() {
   const { sessionId } = useParams<{ sessionId: string }>();
   const path = "/interviews/sessions/" + sessionId;
   const router = useRouter();
-  const { data, error, reload } = useData<InterviewSessionPayload>(path);
+  const { data, error, reload, replace } = useData<InterviewSessionPayload>(path);
   const [draft, setDraft] = useState({ key: "", text: "" });
   const [voice, setVoice] = useState<boolean>();
   const lastRead = useRef<string | null>(null);
@@ -40,11 +41,14 @@ export default function InterviewSessionPage() {
   });
   const [confirm, setConfirm] = useState<"finish" | "skip" | null>(null);
   const task = useTask();
+  const voiceMode = voice ?? data?.session.blueprint?.mode === "voice";
+  const speechState = useData<SpeechSettings>(
+    voiceMode && data?.current_turn_id ? "/settings/speech" : null,
+  );
   if (error) return <Notice retry={reload}>{error}</Notice>;
   if (!data) return <Loading />;
   const { session, turns, current_turn_id } = data;
   const current = turns.find((t) => t.id === current_turn_id);
-  const voiceMode = voice ?? session.blueprint?.mode === "voice";
   const step = current?.followups.length ?? 0;
   const key = sessionId + "." + current?.id + "." + step;
   const prompt = current?.followups.at(-1)?.question || current?.question_text || "";
@@ -82,7 +86,7 @@ export default function InterviewSessionPage() {
   const submit = (text: string) =>
     task.run(async () => {
       if (!current || !text.trim() || text.length > 10000) return;
-      let done = false;
+      const events: SseEvent[] = [];
       try {
         await apiStreamSse(
           path + "/turns/" + current.id + "/answer",
@@ -92,13 +96,13 @@ export default function InterviewSessionPage() {
             ...(voice !== undefined && { interaction_mode: voice ? "voice" : "text" }),
             ...(voiceMode && preferences.autoRead && { prepare_read_aloud: true }),
           },
-          (event) => {
-            if (event.event === "done") done = true;
-          },
+          (event) => events.push(event),
         );
-        if (!done) throw new Error("未收到提交确认");
+        if (events.at(-1)?.event !== "done") throw new Error("未收到提交确认");
+        const progress = voiceMode && confirmedProgress(data, text.trim(), events);
         setAnswer("");
-        reload();
+        if (progress) replace(progress);
+        else reload();
       } catch (e) {
         reconcile(e);
       }
@@ -200,6 +204,7 @@ export default function InterviewSessionPage() {
               )}
               {voiceMode && (
                 <VoiceAnswer
+                  speechState={speechState}
                   target={{ sessionId, turnId: current.id, step }}
                   lastRead={lastRead}
                   preferences={preferences}

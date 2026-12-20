@@ -226,6 +226,88 @@ describe("模拟面试", () => {
       ...(autoRead && { prepare_read_aloud: true }),
     });
   });
+  it("连续语音追问、切题和收尾直接使用确认结果，不重复加载会话或语音偏好", async () => {
+    const user = userEvent.setup();
+    const reads: string[] = [];
+    const writes: unknown[] = [];
+    const event = (name: string, data: object) =>
+      "event: " + name + "\ndata: " + JSON.stringify(data) + "\n\n";
+    const next = "刚才你提到了订单。怎么避免重复提交？";
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/answer")) {
+        writes.push(JSON.parse(String(init?.body)));
+        const i = writes.length;
+        const ack = { current_turn_id: i === 1 ? "a" : i === 2 ? "b" : null, session_complete: i === 3 };
+        const result = i === 1
+          ? event("followup", { ...ack, event: "followup", turn_id: "a", followup_index: 1, question_text: "结果怎样？" })
+          : event("turn_complete", {
+              ...ack, event: "turn_complete", turn_id: i === 2 ? "a" : "b",
+              score: 80, evaluation: {}, next_question: i === 2 ? next : null,
+            });
+        return new Response(result +
+          (i === 2 ? event("question", { turn_id: "b", question_text: next }) : "") +
+          event("done", ack));
+      }
+      reads.push(url);
+      if (url.endsWith("/settings/speech")) return ok({ qwen_read_aloud: false });
+      return ok({
+        session: { status: "active", interview_type: "tech_1", blueprint: { mode: "voice" } },
+        current_turn_id: "a",
+        turns: ["a", "b"].map((id, index) => ({
+          id, turn_index: index + 1, status: "active", topic_key: "beh.conflict",
+          question_text: index ? "原题" : "介绍一下项目", followups: [],
+        })),
+      });
+    });
+    render(<Session />);
+    async function answer(text: string) {
+      await user.type(await screen.findByRole("textbox", { name: "你的回答" }), text);
+      await user.click(screen.getByRole("button", { name: "提交回答" }));
+    }
+    await answer("订单服务");
+    await screen.findByText("结果怎样？");
+    expect(screen.getByText("订单服务")).toBeInTheDocument();
+    await answer("减少重复下单");
+    await screen.findByText(next);
+    expect(screen.getByRole("progressbar")).toHaveAttribute("value", "1");
+    await answer("使用唯一约束");
+    await screen.findByRole("button", { name: "结束面试并生成报告" });
+    expect(screen.getByRole("progressbar")).toHaveAttribute("value", "2");
+    expect(writes).toEqual([0, 1, 0].map((expected_followup_index) =>
+      expect.objectContaining({ expected_followup_index })));
+    expect(reads).toEqual([expect.stringMatching(/sessions\/abc$/), expect.stringMatching(/settings\/speech$/)]);
+  });
+  it.each(["题目不一致", "序号不一致", "重复结果"])("语音回执%s时只重新读取进度", async (reason) => {
+    const user = userEvent.setup();
+    let snapshots = 0;
+    let answers = 0;
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url.endsWith("/settings/speech")) return ok({ qwen_read_aloud: false });
+      if (url.endsWith("/answer")) {
+        answers++;
+        const ack = { current_turn_id: "a", session_complete: false };
+        const result = { ...ack, event: "followup", turn_id: "a", question_text: "错误追问",
+          followup_index: reason === "序号不一致" ? 2 : 1 };
+        const block = "event: followup\ndata: " + JSON.stringify(result) + "\n\n";
+        if (reason === "题目不一致") ack.current_turn_id = "b";
+        return new Response(block.repeat(reason === "重复结果" ? 2 : 1) +
+          "event: done\ndata: " + JSON.stringify(ack) + "\n\n");
+      }
+      snapshots++;
+      return ok({
+        session: { status: "active", interview_type: "tech_1", blueprint: { mode: "voice" } },
+        current_turn_id: "a",
+        turns: [{ id: "a", turn_index: 1, status: "active", topic_key: "beh.conflict",
+          question_text: "问题", followups: snapshots === 1 ? [] : [{ question: "最新追问" }] }],
+      });
+    });
+    render(<Session />);
+    await user.type(await screen.findByRole("textbox", { name: "你的回答" }), "提交一次");
+    await user.click(screen.getByRole("button", { name: "提交回答" }));
+    await screen.findByText("最新追问");
+    expect(snapshots).toBe(2);
+    expect(answers).toBe(1);
+  });
   it.each([true, false])("切换输入方式后按当前模式作答，初始语音为 %s", async (initialVoice) => {
     const user = userEvent.setup();
     const sent = vi.fn();

@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import KnowledgeEdge, KnowledgeState, MemoryIssue
 from app.services.memory_engine.corrections import (
     extract_correction_note,
+    public_evidence_ids,
     replace_correction_note,
 )
 from app.services.memory_engine.gate import GateResult, GateStatus
@@ -283,7 +284,10 @@ async def _replace_edges(
 
 
 async def _reconcile_issues(
-    db: AsyncSession, user_id: UUID, candidates: Mapping[str, _IssueCandidate]
+    db: AsyncSession,
+    user_id: UUID,
+    candidates: Mapping[str, _IssueCandidate],
+    active_evidence_ids: set[str],
 ) -> None:
     existing_issues = list(
         (await db.scalars(select(MemoryIssue).where(MemoryIssue.user_id == user_id))).all()
@@ -318,8 +322,15 @@ async def _reconcile_issues(
         issue.severity = candidate.severity
 
     for issue in existing_issues:
-        if issue.issue_key not in candidates and issue.status in _ISSUE_STATUS_ACTIVE:
+        if issue.issue_key in candidates:
+            continue
+        if issue.status in _ISSUE_STATUS_ACTIVE:
             issue.status = "resolved"
+        # Historical issues may outlive a deleted source or a superseded version.
+        issue.evidence_ids = replace_correction_note(
+            [key for key in public_evidence_ids(issue.evidence_ids) if key in active_evidence_ids],
+            extract_correction_note(issue.evidence_ids),
+        )
 
 
 async def project_memory(
@@ -348,5 +359,5 @@ async def project_memory(
 
     await _reconcile_states(db, user_id, topics)
     await _replace_edges(db, user_id, topics, observations)
-    await _reconcile_issues(db, user_id, candidates)
+    await _reconcile_issues(db, user_id, candidates, {str(item.id) for item in observations})
     await db.flush()

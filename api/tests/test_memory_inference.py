@@ -597,6 +597,7 @@ async def test_issue_lifecycle_open_resolved_recurred_stable_key(db_session) -> 
         jd_topic_keys=set(),
     )
     assert original_issue.status == "resolved"
+    assert original_issue.evidence_ids == ["gap-answer-1", "gap-answer-2"]
 
     original_issue.evidence_ids = replace_correction_note(
         original_issue.evidence_ids,
@@ -612,9 +613,46 @@ async def test_issue_lifecycle_open_resolved_recurred_stable_key(db_session) -> 
     )
     assert original_issue.issue_key == original_key
     assert original_issue.status == "recurred"
+    assert jd_observation.id in original_issue.evidence_ids
     assert extract_correction_note(original_issue.evidence_ids) == (
         "项目复盘中承担了故障演练和告警治理。"
     )
+
+
+@pytest.mark.parametrize("status", ["resolved", "dismissed"])
+async def test_inactive_issue_drops_superseded_evidence_but_keeps_note(client, db_session, status):
+    user = await _create_memory_user(db_session)
+    source = dict(
+        user_id=user.id,
+        source_type="jd_target",
+        ref_id=uuid4(),
+        occurred_at=datetime(2026, 12, 1, tzinfo=UTC),
+        content_text="岗位要求 Redis AOF 持久化",
+    )
+    old = await upsert_source(db_session, **source, version=1)
+    observations = await observe_source(db_session, old)
+    previous = next(row for row in observations if row.topic_key == "redis.persistence")
+    note = "实际负责的是持久化告警治理。"
+    issue = MemoryIssue(
+        user_id=user.id,
+        issue_key=f"history:{user.id}",
+        issue_type="knowledge_gap",
+        topic_key=previous.topic_key,
+        title="需要加强 Redis 持久化",
+        severity="medium",
+        status=status,
+        evidence_ids=replace_correction_note([str(previous.id)], note),
+    )
+    db_session.add(issue)
+    await upsert_source(db_session, **source, version=2)
+    await recompute_user_memory(db_session, user_id=user.id, as_of=old.occurred_at)
+
+    response = await client.get("/api/v1/memory/issues", headers=_memory_auth_headers(user))
+    assert response.status_code == 200
+    (item,) = response.json()["data"]
+    assert item["status"] == status
+    assert item["correction_note"] == note
+    assert item["evidence_ids"] == []
 
 
 @pytest.mark.asyncio
@@ -902,6 +940,12 @@ async def test_source_deletion_erases_conclusion_and_perf_3000(db_session) -> No
     assert state is not None
     assert state.status == "unassessed"
     assert issue.status == "resolved"
+    remaining_id = await db_session.scalar(
+        select(MemoryObservation.id).where(
+            MemoryObservation.user_id == user.id, MemoryObservation.topic_key == issue.topic_key
+        )
+    )
+    assert remaining_id is not None and issue.evidence_ids == [str(remaining_id)]
 
     started = time.perf_counter()
     infer_all(

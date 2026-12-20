@@ -740,6 +740,17 @@ async def test_invalid_quote_and_missing_diarization_use_safe_fallback(
     assert timeout_session.report_json["comparable_sessions"] == 1
     assert not timeout_session.report_json["memory_updates"]
     assert not valid_session.report_json["memory_updates"]
+    assert "仅供参考" in valid_session.report_json["verdict_label"]
+    # A later fully verified review must never compare itself to these estimates.
+    monkeypatch.setattr(review_module, "create_llm_provider", FakeReviewLLMProvider)
+    graded_session, graded_job = await _create_audio_job(
+        db_session, user_id=user.id, storage=storage
+    )
+    await execute_async_job(graded_job.id, session_factory=_worker_session_factory(db_session))
+    await db_session.refresh(graded_session)
+    assert graded_session.report_json["overall_score"] == 78
+    assert graded_session.report_json["previous_score"] is None
+    assert graded_session.report_json["comparable_sessions"] == 0
     assert timeout_turn.evaluation_json["quote"] in "\n".join(
         segment.text for segment in _TRANSCRIPT_SEGMENTS
     )

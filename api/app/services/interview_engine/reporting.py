@@ -26,7 +26,12 @@ class Comparison:
 
 
 async def compare_sessions(
-    db: AsyncSession, session: InterviewSession, *, is_demo: bool = False, provisional: bool = False
+    db: AsyncSession,
+    session: InterviewSession,
+    *,
+    is_demo: bool = False,
+    provisional: bool = False,
+    audio_estimate: bool = False,
 ) -> Comparison:
     """Compare earlier completed rounds only. Never mix roles, modes or demo sources."""
     when = session.completed_at or session.created_at
@@ -54,6 +59,10 @@ async def compare_sessions(
         blueprint = session.blueprint_json or {}
         for key in ("role_category", "mode"):
             query = query.where(row.blueprint_json[key].astext == blueprint.get(key))
+    elif session.session_kind == "real_audio_review":
+        # Legacy reports already identify provisional scores per answer.
+        estimates = row.report_json["turns"].contains([{"used_fallback": True}])
+        query = query.where(estimates.is_(True) if audio_estimate else estimates.is_not(True))
     # Legacy recordings lack reliable provenance. Keep them visible but do not
     # let an unknown recording contribute to real audio trends.
     demo = row.report_json["is_demo"].as_boolean()

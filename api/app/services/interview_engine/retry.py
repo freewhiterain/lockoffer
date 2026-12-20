@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.responses import APIError
 from app.models import InterviewSession, InterviewTurn, MemorySource, User
-from app.providers.llm import LLMProvider, create_llm_provider
+from app.providers.llm import LLMProvider, OpenAICompatibleProvider, create_llm_provider
 from app.services.interview_engine.mock_evidence import (
     memory_quote,
     persist_mock_interview_memory,
@@ -334,6 +334,11 @@ async def submit_retry_answer(
         raise APIError(409, 40901, "请先生成二刷题目")
     evaluation = unchanged_evaluation(turn, answer_text)
     provider = None if evaluation else _evaluation_provider(await db.get(User, user_id))
+    if session.session_kind == "real_audio_review" and isinstance(
+        provider, OpenAICompatibleProvider
+    ):
+        # Paired grading must fit the interactive deadline even with recorded follow-ups.
+        provider = provider.for_live_turn()
     async with _retry_write(db, turn, user_id, provider) as relock:
         if provider:
             shared = _shared_rubric(session, turn)

@@ -5,14 +5,16 @@ import json
 from datetime import UTC, datetime
 from uuid import uuid4
 
+import httpx
 import pytest
 from fastapi import BackgroundTasks
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.core.config import get_settings
 from app.core.responses import APIError
 from app.models import InterviewSession, InterviewTurn, MemorySource, User
-from app.providers.llm import MockLLMProvider
+from app.providers.llm import MockLLMProvider, OpenAICompatibleProvider
 from app.services.interview_engine import retry
 from app.services.interview_engine.assessment import GRADING_SCALE
 from app.services.interview_engine.evaluation import evaluate_answer_with_llm
@@ -121,6 +123,51 @@ async def test_paired_grading_has_its_own_baseline_and_can_handle_empty_suggesti
         assert (await db.get(InterviewSession, turn.session_id)).report_json == {
             "overall_score": 20
         }
+
+
+@pytest.mark.parametrize(
+    ("recording", "effort", "interactive"),
+    [(True, None, True), (True, "high", False), (False, None, False)],
+)
+async def test_only_default_recording_retry_uses_low_latency_grading(
+    completed, monkeypatch, recording, effort, interactive
+):
+    factory, target = completed
+    result = json.loads(VALID)
+    if recording:
+        async with factory.begin() as db:
+            turn = await db.get(InterviewTurn, target["turn_id"])
+            session = await db.get(InterviewSession, turn.session_id)
+            session.session_kind = "real_audio_review"
+            session.blueprint_json = {}
+            turn.quota_type = "real_audio"
+        result.update(initial_score="颠倒", retry_score="完整")
+    requests = []
+
+    async def capture(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(result)}}]})
+
+    monkeypatch.setattr(get_settings(), "llm_model_fast", "deepseek-flash")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(capture)) as http:
+        provider = OpenAICompatibleProvider(
+            base_url="https://api.deepseek.com",
+            default_model="deepseek-flash",
+            api_key="test",
+            http_client=http,
+            reasoning_effort=effort,
+        )
+        monkeypatch.setattr(retry, "_evaluation_provider", lambda _: provider)
+        comparison = (await _submit(factory, target))["comparison"]
+        assert not provider.uses_live_flash("deepseek-flash")
+
+    assert comparison["retry_score"] == (90 if recording else 100)
+    [payload] = requests
+    assert payload["model"] == "deepseek-flash"
+    if interactive:
+        assert payload["thinking"] == {"type": "disabled"} and "reasoning_effort" not in payload
+    else:
+        assert "thinking" not in payload and payload["reasoning_effort"] == (effort or "low")
 
 
 async def test_initial_and_paired_evaluations_share_one_scale(completed, monkeypatch):

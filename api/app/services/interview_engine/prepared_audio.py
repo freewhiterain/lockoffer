@@ -27,6 +27,9 @@ class Preparation:
 class PreparedStreams:
     """One short-lived optional connection per user per pool. A miss uses a new socket."""
 
+    # Leave time for a cold handshake and first audio within the browser's deadline.
+    _WAIT_SECONDS = 3.0
+
     def __init__(self, *, model: str = TTS_MODEL, lifetime: float = 6.0, capacity: int = 8):
         self._model = model
         self._pending: dict[UUID, Preparation] = {}
@@ -82,9 +85,14 @@ class PreparedStreams:
         slot = self._pending.get(uid)
         if slot is None or slot.target != key:
             return None
-        # A very short evaluation can finish before the handshake.
+        # A fast navigation or evaluation can finish before the handshake.
         try:
-            await slot.ready.wait()
+            async with asyncio.timeout(self._WAIT_SECONDS):
+                await slot.ready.wait()
+        except TimeoutError:
+            # Only a credential handshake is in flight. Never retry a speech task.
+            slot.cancel()
+            return None
         except asyncio.CancelledError:
             slot.cancel()
             raise

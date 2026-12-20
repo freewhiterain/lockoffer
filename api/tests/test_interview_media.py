@@ -226,6 +226,29 @@ async def test_failed_handshake_falls_back_without_sending_text():
     await pool.close()
 
 
+async def test_stalled_first_handshake_allows_one_cold_playback(client, practice, monkeypatch):
+    pending = FakeProvider(None)
+
+    async def stalled(model):
+        pending.connected.set()
+        await asyncio.Future()
+
+    pending.preconnect = stalled
+    monkeypatch.setattr(prepared_readers, "_WAIT_SECONDS", 0.01)
+    slot = prepared_readers.start(practice.uid, lambda: pending)
+    first = practice.initial["turns"][0]
+    slot.target = UUID(practice.initial["session"]["id"]), UUID(first["id"]), 0
+    try:
+        async with asyncio.timeout(2):
+            await pending.connected.wait()
+            response = await client.post(practice.turn + "/read-aloud", json=STEP)
+        assert response.content == b"aabb"
+        assert practice.provider.prompts == [first["question_text"]]
+        assert slot.task.cancelled() and pending.closed and not pending.prompts
+    finally:
+        await prepared_readers.close()
+
+
 async def test_session_creation_does_not_wait_for_first_prompt_handshake(
     client, practice, monkeypatch
 ):

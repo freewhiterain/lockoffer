@@ -109,7 +109,7 @@ async def practice(client, api_user, db_session, monkeypatch):
     )
 
 
-async def exchange(practice, *frames, hello=None):
+async def exchange(practice, *frames, hello=None, on_write=None):
     messages = asyncio.Queue()
     messages.put_nowait({"type": "websocket.connect"})
 
@@ -129,11 +129,18 @@ async def exchange(practice, *frames, hello=None):
         if message["type"] == "websocket.send":
             data = json.loads(message["text"])
             sent.append(data)
-            if data["event"] == "ready":
+            event = data["event"]
+            if event == "ready":
                 for frame in frames:
                     enqueue(frame)
         elif message["type"] == "websocket.close":
-            sent.append(message["code"])
+            event = message["code"]
+            sent.append(event)
+        else:
+            assert message["type"] == "websocket.accept"
+            event = "accept"
+        if on_write:
+            await on_write(event)
 
     scope = {
         "type": "websocket",
@@ -328,6 +335,57 @@ async def test_disconnect_cancels_waiting_provider_and_releases_slot(practice):
     assert await exchange(practice, b"aa", None) == [{"event": "ready"}]
     assert practice.provider.closed and not practice.provider.finished.is_set()
     assert (await exchange(practice, b"aa", FINISH))[-1] == 1000
+
+
+@pytest.mark.parametrize("stalled", ["accept", "ready", "preview", "final", "error", 1000, 1011])
+async def test_stalled_dictation_write_is_terminal(practice, monkeypatch, stalled):
+    monkeypatch.setattr(routes, "_SEND_TIMEOUT", 0.02)
+    practice.provider.fail = stalled in ("error", 1011)
+    writes = []
+
+    async def stall(event):
+        writes.append(event)
+        if event == stalled:
+            await asyncio.Future()
+
+    await exchange(practice, b"aa", FINISH, on_write=stall)
+    assert writes.count(stalled) == 1 and writes[-1] == stalled
+    if stalled == "accept":
+        assert not practice.provider.opened
+    else:
+        assert practice.provider.closed
+    assert (practice.uid, "qwen_dictation") not in routes.slots.active
+
+
+async def test_disconnect_interrupts_a_pending_dictation_write(practice):
+    cancelled = asyncio.Event()
+
+    async def stall(event):
+        if event == "ready":
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+    assert await exchange(practice, None, on_write=stall) == [{"event": "ready"}]
+    assert cancelled.is_set() and practice.provider.closed
+    assert (practice.uid, "qwen_dictation") not in routes.slots.active
+
+
+async def test_cancelling_dictation_during_preview_releases_provider_and_slot(practice):
+    blocked = asyncio.Event()
+
+    async def stall(event):
+        if event == "preview":
+            blocked.set()
+            await asyncio.Future()
+
+    async with asyncio.timeout(2), asyncio.TaskGroup() as group:
+        request = group.create_task(exchange(practice, b"aa", FINISH, on_write=stall))
+        await blocked.wait()
+        request.cancel()
+    assert request.cancelled() and practice.provider.closed
+    assert (practice.uid, "qwen_dictation") not in routes.slots.active
 
 
 async def test_authentication_and_stale_steps_are_checked_before_connecting(client, practice):

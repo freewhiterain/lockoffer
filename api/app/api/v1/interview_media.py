@@ -89,6 +89,15 @@ async def _receive(socket: WebSocket, timeout: int) -> dict:
     return message
 
 
+async def _write(operation: Coroutine[Any, Any, None]) -> None:
+    try:
+        async with asyncio.timeout(_SEND_TIMEOUT):
+            await operation
+    except OSError:
+        # Includes TimeoutError. Never try to report an error over a stalled socket.
+        raise WebSocketDisconnect(code=1006) from None
+
+
 async def _authorize(
     socket: WebSocket, db: Database, session_id: UUID, turn_id: UUID
 ) -> tuple[UUID, PromptKey]:
@@ -159,15 +168,14 @@ class LiveDraft:
         prepared = await prepared_dictations.take(uid, target)
         async with aclosing(prepared or _provider()) as provider, provider.dictation() as stream:
             self.stream = stream
-            await self.socket.send_json({"event": "ready"})
+            await _write(self.socket.send_json({"event": "ready"}))
             async for update in stream:
-                await self.socket.send_json(
-                    {
-                        "event": "final" if update.final else "preview",
-                        "confirmed": update.confirmed,
-                        "text": update.text,
-                    }
-                )
+                message = {
+                    "event": "final" if update.final else "preview",
+                    "confirmed": update.confirmed,
+                    "text": update.text,
+                }
+                await _write(self.socket.send_json(message))
                 if update.final:
                     return
             raise SpeechStreamError("Missing final transcript")
@@ -187,16 +195,16 @@ async def _dictate(socket: WebSocket, db: Database, session_id: UUID, turn_id: U
     except (TimeoutError, SpeechStreamError):
         code, message = 1011, "实时听写中断，请核对已有文字或重新录音"
     else:
-        await socket.close(code=1000)
+        await _write(socket.close(code=1000))
         return
-    await socket.send_json({"event": "error", "message": message})
-    await socket.close(code=code)
+    await _write(socket.send_json({"event": "error", "message": message}))
+    await _write(socket.close(code=code))
 
 
 @router.websocket("/dictation")
 async def dictate(socket: WebSocket, session_id: UUID, turn_id: UUID, db: Database) -> None:
-    await socket.accept()
     try:
+        await _write(socket.accept())
         await _dictate(socket, db, session_id, turn_id)
     except WebSocketDisconnect:
         return

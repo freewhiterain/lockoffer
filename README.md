@@ -114,21 +114,47 @@ without buffering. The included Nginx and Docker configurations handle both.
 When running the Next.js standalone output manually, also copy `web/public`
 and `web/.next/static` into the standalone directory at `public` and
 `.next/static`.
+For a rolling update, deploy the API before the web client. Older API workers
+reject the optional `prepare_dictation` and `prepare_read_aloud` fields on
+playback requests and dictation finish frames respectively.
 
 - **Dictation** streams up to three minutes of mono audio to
   `qwen-audio-3.1-asr-flash-streaming`. Interim captions stay separate from
   the answer. Review the final draft before submitting, or opt in to automatic
   submission in the interview room. An interrupted recording requires review.
+  After the user starts recording and grants permission, the browser holds
+  up to 15 seconds of queued audio in memory while the service connects.
+  Transmission waits for an authorized, ready stream. A slow connection can
+  delay the final transcript. Cancelling discards the local queue.
 - **Playback** uses `qwen-audio-3.1-tts-flash` for the current stored question
   or follow-up. Automatic reading is on by default in voice mode. Each manual
   replay starts a new task. Starting the microphone stops playback.
-- **Automatic reading** can overlap a WebSocket handshake with grading. This
-  requires the account allowlist, the streaming playback preference and an
+- **Automatic reading** can overlap a WebSocket handshake with grading. With
+  automatic submission and both streaming options enabled, the browser can
+  request the handshake as dictation finishes. It is single-use and bound to
+  the answer's session, question and follow-up index. Preparation requires
+  the account allowlist, the streaming playback preference and an
   explicit request from the voice UI. The handshake sends no question text
   to the speech provider and starts no synthesis task. Playback rechecks
   access and the question version. Each worker holds up to eight connections, one
-  per account, for up to six seconds after connection. A different worker
-  can serve playback through its normal connection.
+  per account, for up to six seconds after connection. With both speech
+  options enabled, reading a question can also prepare a separate dictation
+  connection for up to 15 seconds (eight per worker, one per account).
+  The dictation handshake does not access the microphone or start recognition.
+  Both pools check the session, question and follow-up before use. A worker
+  without a matching connection can establish its own.
+- **Continuous voice sessions** reuse speech settings while the room stays
+  in voice mode. A matching answer result and final acknowledgement advance
+  the question without two extra requests. Ambiguous progress triggers a
+  read-only refresh. Starting a recording or submitting stops playback.
+  Use manual replay to read the same question again.
+- **Latency diagnostics** are available in the browser network panel.
+  The answer response reports `Server-Timing: turn` for grading and persistence.
+  Playback reports `audio_first` through the first PCM block, including
+  `preconnect_wait` for an in-progress handshake. These durations start in
+  the route handler and exclude browser buffering, device output and network
+  transfer to the browser. An interrupted task gets 100 ms for a graceful
+  upstream close before the server aborts the transport.
 - **Voice grading** uses non-thinking mode and a worker-local connection pool
   for the built-in `deepseek-flash` model on the official DeepSeek endpoint.
   Text mode, custom profiles and paired retry grading retain their model

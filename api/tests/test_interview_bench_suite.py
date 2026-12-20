@@ -30,6 +30,16 @@ def test_fieldwork_compares_direct_answers_with_repairs_on_unseen_jobs():
         assert all(c.equivalent_to == direct.id for c in (repair, correction, second))
 
 
+def test_confirmation_keeps_refusals_distinct_from_completed_repairs():
+    groups = load_suite(("confirmation",))
+    assert len(groups) == 2
+    assert not {g.role for g in groups}.intersection(g.role for g in load_suite(("fieldwork",)))
+    for group in groups:
+        assert sorted(c.expected_turns for c in group.cases) == [0, 1, 1, 1, 2]
+        assert len([c for c in group.cases if c.equivalent_to]) == 3
+        assert sum(c.max_score < 80 for c in group.cases) == 1
+
+
 @pytest.mark.parametrize("names", [(), ("backend", "backend"), ("../private",)])
 def test_refuse_empty_duplicate_or_unknown_suite(names):
     with pytest.raises(ValueError):

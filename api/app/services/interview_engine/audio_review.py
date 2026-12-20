@@ -207,17 +207,11 @@ async def _transcribe(
     raw_segments = await speech_provider.transcribe(audio, filename=f"recording{extension}")
     parsed = [TranscriptSegment.model_validate(item) for item in raw_segments]
     segments = sorted(
-        [
-            item
-            for item in parsed
-            if item.text.strip() and item.speaker.strip() and item.end_seconds >= item.start_seconds
-        ],
+        [item for item in parsed if item.text.strip() and item.end_seconds >= item.start_seconds],
         key=lambda item: (item.start_seconds, item.end_seconds),
     )
     if not segments:
         raise ValueError("audio transcription returned no usable transcript")
-    if len(segments) < 2:
-        raise ValueError("audio transcript needs separate question and answer segments")
     return segments
 
 
@@ -484,6 +478,8 @@ async def process_audio_review(
             unavailable_reason=(
                 "演示转写不计算语速"
                 if is_demo
+                else "拆分后的片段没有独立时间戳，无法准确计算语速"
+                if recording.confirmed and any(item.end is not None for item in recording.confirmed)
                 else "无法核实候选人身份或有效语音时长"
                 if words_per_minute is None
                 else None

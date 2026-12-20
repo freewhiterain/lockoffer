@@ -14,13 +14,13 @@ from app.core.jobs import execute_async_job
 from app.core.responses import APIError, success_response
 from app.models import Application, AsyncJob, InterviewSession, JobDescription, Resume
 from app.providers.storage import StorageProvider, create_storage_provider
-from app.schemas.reviews import AudioReviewUploadResponse, ReviewModel, SegmentAssignment
+from app.schemas.reviews import AudioReviewUploadResponse, TranscriptConfirmation
 from app.services.interview_engine.audio_files import (
     MAX_AUDIO_BYTES,
     SUPPORTED_AUDIO_EXTENSIONS,
     valid_audio_signature,
 )
-from app.services.interview_engine.transcript import Recording, assemble
+from app.services.interview_engine.transcript import Recording, assemble_confirmed
 from app.services.interview_engine.turn_progress import get_owned_session
 from app.services.uploads import commit_upload
 
@@ -162,11 +162,6 @@ async def upload_audio_review(
     return success_response(data.model_dump(mode="json"), request_id=request.state.request_id)
 
 
-class TranscriptConfirmation(ReviewModel):
-    job_id: UUID
-    assignments: list[SegmentAssignment]
-
-
 async def _pending_recording(
     db: AsyncSession, user_id: UUID, session_id: UUID, *, confirmation_id: UUID | None = None
 ) -> tuple[InterviewSession, AsyncJob, Recording]:
@@ -237,7 +232,7 @@ async def confirm_review_transcript(
         db, user.id, session_id, confirmation_id=body.job_id
     )
     try:
-        assemble(recording.segments, body.assignments)
+        assemble_confirmed(recording.segments, body.assignments)
     except ValueError as exc:
         raise APIError(422, 42201, str(exc)) from exc
 

@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.core.config import get_settings
 from app.providers.llm import LLMProvider
 from app.providers.speech import TranscriptSegment
-from app.schemas.reviews import AudioReviewSegmentation, SegmentAssignment
+from app.schemas.reviews import AudioReviewSegmentation, ConfirmedSegment, SegmentAssignment
 from app.services.memory_engine.taxonomy import normalize_term
 
 
@@ -34,10 +34,10 @@ class Recording(BaseModel):
     """Server-owned checkpoint, never accepted from the client."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    segments: list[TranscriptSegment] = Field(min_length=2)
+    segments: list[TranscriptSegment] = Field(min_length=1)
     duration: float = Field(gt=0)
     is_demo: bool
-    confirmed: list[SegmentAssignment] | None = None
+    confirmed: list[ConfirmedSegment] | None = None
 
 
 class NeedsConfirmation(ValueError):
@@ -48,8 +48,12 @@ class NeedsConfirmation(ValueError):
 
 async def resolve_transcript(recording: Recording, provider: LLMProvider) -> VerifiedTranscript:
     if recording.confirmed is not None:
-        return assemble(recording.segments, recording.confirmed)
-    if len({s.speaker for s in recording.segments}) != 2:
+        return assemble_confirmed(recording.segments, recording.confirmed)
+    if len(recording.segments) == 1 and _explicit_role(recording.segments[0].speaker):
+        raise ValueError("only a single explicitly labelled utterance was recorded")
+    if len({s.speaker for s in recording.segments}) != 2 or any(
+        not s.speaker.strip() for s in recording.segments
+    ):
         raise NeedsConfirmation("speaker_labels")
     try:
         return await segment_transcript(recording.segments, provider=provider)
@@ -145,6 +149,38 @@ def assemble(
     if not turns or expecting_answer:
         raise ValueError("每个问题都需要回答，请至少保留一轮完整问答")
     return VerifiedTranscript(turns, candidate_segments)
+
+
+def assemble_confirmed(
+    segments: Sequence[TranscriptSegment], assignments: Sequence[ConfirmedSegment]
+) -> VerifiedTranscript:
+    """Expand server-owned text at user-selected offsets, never at inferred timestamps."""
+    parts: list[TranscriptSegment] = []
+    roles: list[SegmentAssignment] = []
+    source = start = 0
+    for item in assignments:
+        if source >= len(segments) or item.id != source + 1:
+            raise ValueError("请按顺序核对所有片段，不能遗漏、重复或跨段拆分")
+        segment = segments[source]
+        if item.end is not None and not start < item.end < len(segment.text):
+            raise ValueError("拆分位置应在当前片段内，且不能重复或倒退")
+        text = segment.text[start : item.end]
+        if not text.strip():
+            raise ValueError("拆分后不能有空白片段")
+        parts.append(segment.model_copy(update={"text": text}))
+        roles.append(SegmentAssignment(id=len(parts), role=item.role))
+        if item.end is None:
+            source += 1
+            start = 0
+        else:
+            start = item.end
+    if source != len(segments):
+        raise ValueError("请核对全部片段，包括最后一段的剩余内容")
+    result = assemble(parts, roles)
+    if len(parts) != len(segments):
+        # A whole-segment clock cannot measure a split speaker's contribution.
+        return VerifiedTranscript(result.turns, [])
+    return result
 
 
 def _verified(

@@ -2,8 +2,12 @@ import pytest
 from pydantic import ValidationError
 
 from app.providers.speech import TranscriptSegment
-from app.schemas.reviews import AudioReviewSegmentation, SegmentAssignment
-from app.services.interview_engine.transcript import assemble, segment_transcript
+from app.schemas.reviews import AudioReviewSegmentation, ConfirmedSegment, SegmentAssignment
+from app.services.interview_engine.transcript import (
+    assemble,
+    assemble_confirmed,
+    segment_transcript,
+)
 
 
 def segments():
@@ -117,3 +121,44 @@ def test_input_does_not_accept_transcript_edits_or_coerced_ids():
         SegmentAssignment.model_validate(dict(id=1, role="candidate", text="伪造答复"))
     with pytest.raises(ValidationError):
         SegmentAssignment.model_validate(dict(id=True, role="interviewer"))
+
+
+def test_manual_offsets_accept_supplementary_characters_and_keep_every_word():
+    original = TranscriptSegment(
+        text="问🚆？回答。再问？补答。", speaker="speaker_0", start_seconds=0, end_seconds=15
+    )
+    assignments = [
+        ConfirmedSegment(id=1, role="interviewer", end=3),
+        ConfirmedSegment(id=1, role="candidate", end=6),
+        ConfirmedSegment(id=1, role="followup", end=9),
+        ConfirmedSegment(id=1, role="candidate"),
+    ]
+    result = assemble_confirmed([original], assignments)
+    assert not result.candidate_segments
+    assert result.turns == [
+        {"question_text": "问🚆？", "followups": ["再问？"], "replies": ["回答。", "补答。"]}
+    ]
+
+
+@pytest.mark.parametrize(
+    "offsets",
+    [[1, 1, None], [2, 1, None], [4, None], [5, None], [2, 3], [None, None], [1, 2, None]],
+)
+def test_split_requires_complete_and_ordered_nonempty_pieces(offsets):
+    original = TranscriptSegment(
+        text="问 答。", speaker="speaker_0", start_seconds=0, end_seconds=0
+    )
+    assignments = [
+        ConfirmedSegment(id=1, role="interviewer" if i == 0 else "candidate", end=end)
+        for i, end in enumerate(offsets)
+    ]
+    with pytest.raises(ValueError):
+        assemble_confirmed([original], assignments)
+
+
+@pytest.mark.parametrize("end", [False, True, "1", 0, -1, 1.1])
+def test_split_requires_strict_positive_offsets(end):
+    with pytest.raises(ValidationError):
+        ConfirmedSegment(id=1, role="candidate", end=end)
+    with pytest.raises(ValidationError):
+        SegmentAssignment.model_validate({"id": 1, "role": "candidate", "end": 1})

@@ -576,6 +576,58 @@ async def test_audio_review_pipeline_end_to_end_mock(
     assert updated_state.mastery_score != 25
 
 
+async def test_unlabelled_single_block_can_be_split_without_fabricating_timing(
+    client, db_session, monkeypatch
+):
+    from app.api.v1.reviews import get_review_job_executor
+    from app.services.interview_engine import audio_review
+
+    owner = await _register_audio_user(client, "split-review@example.com")
+    user = await db_session.scalar(select(User).where(User.email == "split-review@example.com"))
+    storage = FakeAudioStorage()
+    session, job = await _create_audio_job(db_session, user_id=user.id, storage=storage)
+    factory = _worker_session_factory(db_session)
+    one = TranscriptSegment(
+        start_seconds=0, end_seconds=10, speaker="speaker_0", text=_QUESTION + _ANSWER
+    )
+    llm = FakeReviewLLMProvider()
+    monkeypatch.setattr(audio_review, "create_llm_provider", lambda: llm)
+    monkeypatch.setattr(audio_review, "create_storage_provider", lambda: storage)
+    monkeypatch.setattr(
+        audio_review, "create_speech_provider", lambda: FakeReviewSpeechProvider([one])
+    )
+
+    async def dispatch(job_id):
+        await execute_async_job(job_id, session_factory=factory)
+
+    monkeypatch.setitem(app.dependency_overrides, get_review_job_executor, lambda: dispatch)
+    await dispatch(job.id)
+    await db_session.refresh(job)
+    await db_session.refresh(session)
+    assert session.status == "failed" and session.blueprint_json["needs_confirmation"]
+    storage.objects.clear()
+    path = f"/api/v1/reviews/{session.id}/confirm-transcript"
+    body = {
+        "job_id": str(job.id),
+        "assignments": [
+            {"id": 1, "role": "interviewer", "end": len(one.text)},
+            {"id": 1, "role": "candidate"},
+        ],
+    }
+    assert (await client.post(path, headers=owner, json=body)).status_code == 422
+    body["assignments"][0]["end"] = len(_QUESTION)
+    assert (await client.post(path, headers=owner, json=body)).status_code == 202
+    await db_session.refresh(session)
+    assert session.status == "completed"
+    assert llm.models == ["AudioReviewAssessment"]
+    report = session.report_json
+    assert report["speech_stats"]["words_per_min"] is None
+    assert "时间戳" in report["speech_stats"]["unavailable_reason"]
+    [turn] = report["turns"]
+    assert turn["question_text"] == _QUESTION and turn["answer_text"] == _ANSWER
+    assert turn["quote"] == _ANSWER and turn["quote_verified"]
+
+
 async def test_candidate_can_speak_first_with_anonymous_labels() -> None:
     from app.services.interview_engine.audio_review import _speaking_rate
 

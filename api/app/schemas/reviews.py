@@ -24,6 +24,17 @@ class SegmentAssignment(ReviewModel):
     role: Literal["interviewer", "candidate", "followup", "ignore"]
 
 
+class ConfirmedSegment(SegmentAssignment):
+    """An optional exclusive Unicode offset within the original ASR segment."""
+
+    end: int | None = Field(default=None, ge=1, strict=True)
+
+
+class TranscriptConfirmation(ReviewModel):
+    job_id: UUID
+    assignments: list[ConfirmedSegment]
+
+
 class AudioReviewSegmentation(ReviewModel):
     interviewer_speaker: str = Field(min_length=1, max_length=80)
     candidate_speaker: str = Field(min_length=1, max_length=80)

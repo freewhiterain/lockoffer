@@ -117,6 +117,7 @@ function Form() {
     return run(async () => {
       const result = await post<{ session: { id: string } }>("/interviews/sessions", {
         mode,
+        ...(mode === "voice" && { prepare_read_aloud: true }),
         total_questions: count,
         interview_type: round,
         role_category: round === "hr" ? "behavior" : role || null,

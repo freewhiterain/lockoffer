@@ -16,7 +16,7 @@ from app.core.security import create_token
 from app.main import app
 from app.models import User
 from app.providers.llm import OpenAICompatibleProvider
-from app.providers.qwen_stream import ASR_MODEL, SpeechStreamError, TranscriptUpdate
+from app.providers.qwen_stream import ASR_MODEL, TTS_MODEL, SpeechStreamError, TranscriptUpdate
 from app.services.interview_engine import sessions
 from app.services.interview_engine.prepared_audio import (
     PreparedStreams,
@@ -224,6 +224,66 @@ async def test_failed_handshake_falls_back_without_sending_text():
     slot.target = uuid4(), uuid4(), 0
     assert await pool.take(uid, slot.target) is None
     await pool.close()
+
+
+async def test_session_creation_does_not_wait_for_first_prompt_handshake(
+    client, practice, monkeypatch
+):
+    provider = practice.provider
+    connect = provider.preconnect
+    release = asyncio.Event()
+
+    async def slow_handshake(model):
+        await connect(model)
+        await release.wait()
+
+    monkeypatch.setattr(provider, "preconnect", slow_handshake)
+    body = {"mode": "voice", "prepare_read_aloud": True, "total_questions": 2}
+    try:
+        async with asyncio.timeout(3):
+            response = await client.post("/api/v1/interviews/sessions", json=body)
+            assert response.status_code == 201
+            await provider.connected.wait()
+        assert provider.prepared_model == TTS_MODEL
+        assert not provider.prompts and not provider.audio
+        snapshot = response.json()["data"]
+        sid = snapshot["session"]["id"]
+        first, second = snapshot["turns"]
+        assert first["id"] == snapshot["current_turn_id"]
+        release.set()
+        assert await prepared_readers.take(practice.uid, (UUID(sid), UUID(second["id"]), 0)) is None
+        monkeypatch.setattr(routes, "_provider", lambda: pytest.fail("missed first prompt socket"))
+        path = f"/api/v1/interviews/sessions/{sid}/turns/{first['id']}/read-aloud"
+        prefs = "/api/v1/settings/speech"
+        await client.put(prefs, json={"qwen_read_aloud": False})
+        assert (await client.post(path, json=STEP)).status_code == 403
+        assert not provider.prompts
+        await client.put(prefs, json={"qwen_read_aloud": True})
+        assert (await client.post(path, json=STEP)).content == b"aabb"
+        assert provider.prompts == [first["question_text"]] and provider.closed
+    finally:
+        await prepared_readers.close()
+
+
+async def test_first_prompt_requires_voice_opt_in_and_authorized_reader(
+    client, practice, monkeypatch
+):
+    def unexpected(*args, **kwargs):
+        pytest.fail("unexpected preconnection")
+
+    monkeypatch.setattr(prepared_readers, "start", unexpected)
+    path = "/api/v1/interviews/sessions"
+    voice = {"mode": "voice", "total_questions": 1}
+    request = {**voice, "prepare_read_aloud": True}
+    invalid = {**voice, "prepare_read_aloud": "true"}
+    assert (await client.post(path, json=invalid)).status_code == 400
+    assert (await client.post(path, json=voice)).status_code == 201
+    assert (await client.post(path, json={**request, "mode": "text"})).status_code == 201
+    await client.put("/api/v1/settings/speech", json={"qwen_read_aloud": False})
+    assert (await client.post(path, json=request)).status_code == 201
+    await client.put("/api/v1/settings/speech", json={"qwen_read_aloud": True})
+    monkeypatch.setattr(get_settings(), "qwen_realtime_user_ids", frozenset())
+    assert (await client.post(path, json=request)).status_code == 201
 
 
 @pytest.mark.parametrize("consent,requested", [(False, True), (True, False), (True, True)])

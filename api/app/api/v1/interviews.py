@@ -242,6 +242,12 @@ async def start_interview_session(
 ) -> dict[str, Any]:
     session, turns = await create_interview_session(db, user=user, body=body)
     await db.commit()
+    # Overlap navigation with a credential-only handshake. Playback independently
+    # checks the current prompt and permission before starting a synthesis task.
+    if body.mode == "voice" and body.prepare_read_aloud and turns:
+        prepare = playback_preparation(user)
+        if prepare and (slot := prepare()):
+            slot.target = session.id, turns[0].id, 0
     return _success(request, serialize_session(session, turns))
 
 

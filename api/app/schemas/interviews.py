@@ -15,6 +15,8 @@ class InterviewSessionCreateBody(StrictInterviewModel):
     resume_id: UUID | None = None
     interview_type: Literal["tech_1", "tech_2", "comprehensive", "hr"] = "tech_1"
     mode: Literal["text", "voice"] = "text"
+    # A one-time playback hint must not be copied into reusable practice actions.
+    prepare_read_aloud: bool = Field(default=False, strict=True, exclude=True)
     role_category: (
         Literal["frontend", "backend", "algorithm", "data", "pm", "ops", "design", "behavior"]
         | None

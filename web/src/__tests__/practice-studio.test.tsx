@@ -160,7 +160,7 @@ describe("模拟面试", () => {
       "/interviews/mine/report",
     );
   });
-  it("从考点进入，关联投递并提交单题语音练习", async () => {
+  it.each(["voice", "text"])("从考点进入，关联投递并提交单题练习，仅语音请求首题预连接 %s", async (mode) => {
     const user = userEvent.setup();
     nav.params.set("focus", "beh.conflict");
     nav.params.set("application_id", "application");
@@ -182,19 +182,20 @@ describe("模拟面试", () => {
     });
     render(<Interviews />);
     await screen.findByRole("option", { name: /测试公司/ });
-    await user.click(screen.getByRole("button", { name: "语音面试" }));
+    if (mode === "voice") await user.click(screen.getByRole("button", { name: "语音面试" }));
     await user.click(screen.getByRole("button", { name: "开始模拟面试" }));
     await waitFor(() => expect(nav.push).toHaveBeenCalledWith("/interviews/new"));
-    expect(create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        focus_topic_keys: ["beh.conflict"],
-        interview_type: "hr",
-        total_questions: 1,
-        application_id: "application",
-        mode: "voice",
-        days_until_interview: null,
-      }),
-    );
+    expect(create).toHaveBeenCalledOnce();
+    expect(create).toHaveBeenCalledWith({
+      focus_topic_keys: ["beh.conflict"],
+      interview_type: "hr",
+      role_category: "behavior",
+      total_questions: 1,
+      application_id: "application",
+      mode,
+      ...(mode === "voice" && { prepare_read_aloud: true }),
+      days_until_interview: null,
+    });
   });
   it.each([true, false])("语音面试仅在自动读题开启时允许预连接 %s", async (autoRead) => {
     const user = userEvent.setup();

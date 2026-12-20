@@ -97,3 +97,10 @@ def test_bullet_path_normalization_rejects_arbitrary_json_paths() -> None:
     )
     with pytest.raises(ValueError):
         normalize_bullet_path("basics/name")
+
+
+def test_review_prompt_keeps_editor_notes_out_of_the_replacement_text():
+    system, _ = build_resume_review_messages("编写恢复测试", "")
+    assert "suggested_text" in system["content"]
+    assert "reason" in system["content"]
+    assert "[请核实补充" not in system["content"]

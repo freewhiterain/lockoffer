@@ -32,6 +32,7 @@ from app.providers.llm import LLMProvider, MockLLMProvider, ProfiledLLMProvider,
 from app.schemas.resume import ResumeContent, ResumeStyleConfig
 from app.schemas.resume_ai import (
     CreateTailoredCopyBody,
+    JdClarificationItem,
     JdMatchBody,
     JdPrepareBody,
     ResumeAiDecisionBody,
@@ -45,7 +46,7 @@ from app.services.resume_ai.guards import (
     normalize_bullet_path,
     replace_bullet_text,
 )
-from app.services.resume_ai.jd_match import TOPIC_ALIASES, analyze_jd_match
+from app.services.resume_ai.jd_match import analyze_jd_match, topic_key_for_requirement
 from app.services.resume_ai.parser import (
     MAX_RESUME_FILE_BYTES,
     ResumeDocumentError,
@@ -331,10 +332,14 @@ async def _persist_clarification_suggestions(
     *,
     resume: Resume,
     job_id: UUID | None,
-    items: list[tuple[Any, str, str]],
+    items: list[JdClarificationItem],
 ) -> list[dict[str, Any]]:
     response_items: list[dict[str, Any]] = []
-    for item, path, quote_text in items:
+    for item in items:
+        if item.suggested_rewrite is None:
+            response_items.append({**item.model_dump(mode="json"), "suggestion_id": None})
+            continue
+        path, quote_text = item.section_path, item.evidence_quote
         suggestion = ResumeAiSuggestion(
             resume_id=resume.id,
             job_id=job_id,
@@ -376,13 +381,13 @@ async def match_resume_to_jd(
         db,
         resume=resume,
         job_id=job.id if job else None,
-        items=result.clarification_items,
+        items=result.needs_clarification,
     )
     await db.commit()
     return _success(
         request,
         {
-            **result.output.model_dump(mode="json", exclude={"needs_clarification"}),
+            **result.model_dump(mode="json", exclude={"needs_clarification"}),
             "needs_clarification": clarifications,
         },
     )
@@ -398,7 +403,7 @@ async def add_jd_gap_to_preparation(
     background_tasks: BackgroundTasks,
 ) -> dict[str, Any]:
     resume = await _owned_resume(db, resume_id, user.id)
-    if body.topic_key not in TOPIC_ALIASES:
+    if body.topic_key != topic_key_for_requirement(body.jd_requirement):
         raise APIError(400, 40001, "岗位要求不在受控知识点范围内")
     job: JobDescription | None = None
     if body.job_id:
@@ -470,7 +475,7 @@ async def create_tailored_resume_copy(
         db,
         resume=duplicate,
         job_id=job.id,
-        items=result.clarification_items,
+        items=result.needs_clarification,
     )
     await db.commit()
     await db.refresh(duplicate)
@@ -479,7 +484,7 @@ async def create_tailored_resume_copy(
         {
             "resume": _resume_data(duplicate, target_job=job),
             "jd_match": {
-                **result.output.model_dump(mode="json", exclude={"needs_clarification"}),
+                **result.model_dump(mode="json", exclude={"needs_clarification"}),
                 "needs_clarification": clarifications,
             },
         },

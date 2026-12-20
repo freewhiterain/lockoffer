@@ -552,30 +552,26 @@ async def test_jd_match_separates_real_gap_from_clarification(client, db_session
     raw_jd = "\n".join([matched_requirement, clarification_requirement, gap_requirement])
     provider = _FixedReviewProvider(
         {
-            "summary_note": "逐项对照 JD。",
-            "matched": [
+            "decisions": [
                 {
-                    "jd_requirement": matched_requirement,
-                    "resume_evidence": "Redis 持久化",
-                    "section_path": "projects[0].bullets[0]",
-                }
-            ],
-            "needs_clarification": [
+                    "requirement_id": 1,
+                    "status": "matched",
+                    "evidence_id": 1,
+                    "quote": "Redis 持久化",
+                },
                 {
-                    "jd_requirement": clarification_requirement,
-                    "current_resume_text": original,
-                    "section_path": "projects[0].bullets[0]",
+                    "requirement_id": 2,
+                    "status": "needs_clarification",
+                    "evidence_id": 1,
+                    "quote": original,
                     "suggested_rewrite": f"{original} [请核实补充：AOF 重写期间的保护动作]",
                     "reason": "原文提到持久化，但未写出 AOF 重写期间的处理方式。",
-                    "evidence_quote": original,
-                }
-            ],
-            "real_gaps": [
+                },
                 {
-                    "jd_requirement": gap_requirement,
-                    "topic_key": "devops.k8s",
-                    "advice": "没有集群排障经历时不要写进简历，可加入面试准备。",
-                }
+                    "requirement_id": 3,
+                    "status": "real_gap",
+                    "reason": "没有集群排障经历时不要写进简历，可加入面试准备。",
+                },
             ],
         }
     )
@@ -593,6 +589,8 @@ async def test_jd_match_separates_real_gap_from_clarification(client, db_session
     data = response.json()["data"]
     assert len(data["matched"]) == 1
     assert len(data["needs_clarification"]) == 1
+    assert data["needs_clarification"][0]["suggestion_id"] is None
+    assert data["needs_clarification"][0]["suggested_rewrite"] is None
     assert len(data["real_gaps"]) == 1
     assert "不代表或预测真实筛选/录用概率" in data["summary_note"]
 

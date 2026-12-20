@@ -51,28 +51,49 @@ class JdMatchBody(StrictAiModel):
         return self
 
 
+class JdDecision(StrictAiModel):
+    requirement_id: int = Field(strict=True, ge=1)
+    status: Literal["matched", "needs_clarification", "real_gap", "uncertain"]
+    evidence_id: int | None = Field(default=None, strict=True, ge=1)
+    quote: str = Field(default="", max_length=1600)
+    reason: str = Field(default="", max_length=1200)
+    suggested_rewrite: str = Field(default="", max_length=2000)
+
+
+class JdDecisions(StrictAiModel):
+    decisions: list[JdDecision] = Field(max_length=80)
+
+
+class JdUnresolvedItem(StrictAiModel):
+    jd_requirement: str = Field(min_length=1, max_length=600)
+    reason: str = Field(min_length=1, max_length=300)
+
+
 class JdMatchedItem(StrictAiModel):
+    section_label: str = Field(min_length=1, max_length=320)
     jd_requirement: str = Field(min_length=1, max_length=600)
     resume_evidence: str = Field(min_length=1, max_length=1600)
     section_path: str = Field(min_length=1, max_length=120)
 
 
 class JdClarificationItem(StrictAiModel):
+    section_label: str = Field(min_length=1, max_length=320)
     jd_requirement: str = Field(min_length=1, max_length=600)
     current_resume_text: str = Field(min_length=1, max_length=1600)
     section_path: str = Field(min_length=1, max_length=120)
-    suggested_rewrite: str = Field(min_length=1, max_length=2000)
+    suggested_rewrite: str | None = Field(default=None, min_length=1, max_length=1600)
     reason: str = Field(min_length=1, max_length=1200)
     evidence_quote: str = Field(min_length=1, max_length=1600)
 
 
 class JdRealGapItem(StrictAiModel):
     jd_requirement: str = Field(min_length=1, max_length=600)
-    topic_key: str = Field(min_length=3, max_length=80)
+    topic_key: str | None = Field(default=None, min_length=3, max_length=80)
     advice: str = Field(min_length=1, max_length=1200)
 
 
 class JdMatchOutput(StrictAiModel):
+    unresolved: list[JdUnresolvedItem] = Field(default_factory=list, max_length=40)
     summary_note: str = Field(default="", max_length=1200)
     matched: list[JdMatchedItem] = Field(default_factory=list, max_length=40)
     needs_clarification: list[JdClarificationItem] = Field(default_factory=list, max_length=40)

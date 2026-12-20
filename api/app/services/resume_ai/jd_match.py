@@ -1,6 +1,10 @@
+"""Match model decisions to server-owned JD requirements and exact resume evidence."""
+
 from __future__ import annotations
 
 import re
+from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from app.core.config import get_settings
@@ -8,225 +12,210 @@ from app.providers.llm import LLMProvider, MockLLMProvider, create_llm_provider
 from app.schemas.resume import ResumeContent
 from app.schemas.resume_ai import (
     JdClarificationItem,
+    JdDecision,
+    JdDecisions,
     JdMatchedItem,
     JdMatchOutput,
     JdRealGapItem,
+    JdUnresolvedItem,
 )
-from app.services.resume_ai.guards import (
-    build_jd_match_messages,
-    detect_fabricated_metrics,
-    normalize_bullet_path,
-    sanitize_fabricated_metrics,
-)
-from app.services.resume_ai.review import collect_resume_evidence
+from app.services.memory_engine.taxonomy import normalize_topic
+from app.services.resume_ai.guards import build_jd_match_messages, detect_fabricated_metrics
+from app.services.resume_export import has_edit_marker
 
-TOPIC_ALIASES: dict[str, tuple[str, ...]] = {
-    "mysql.index": ("mysql", "索引", "回表", "B+树", "覆盖索引"),
-    "mysql.transaction": ("事务", "mvcc", "隔离级别", "幻读", "间隙锁"),
-    "mysql.optimization": ("慢查询", "分库分表", "explain", "sql调优"),
-    "redis.persistence": ("持久化", "rdb", "aof"),
-    "redis.consistency": ("缓存一致", "缓存穿透", "缓存击穿", "缓存雪崩"),
-    "redis.distributed_lock": ("分布式锁", "redisson", "redlock", "setnx"),
-    "redis.cluster": ("redis集群", "哨兵", "sentinel", "cluster", "槽位"),
-    "kafka.idempotency": ("幂等", "重复消费", "顺序消费"),
-    "kafka.reliability": ("消息可靠", "消息丢失", "削峰", "积压"),
-    "network.tcp": ("tcp", "握手", "拥塞控制", "time_wait"),
-    "network.http": ("http", "https", "tls", "http2", "http3"),
-    "os.process_thread": ("进程", "线程", "协程", "线程池"),
-    "os.io_multiplexing": ("epoll", "io多路复用", "零拷贝", "reactor"),
-    "lang.concurrency": ("并发", "cas", "aqs", "jmm", "channel"),
-    "lang.gc": ("垃圾回收", "jvm gc", "三色标记", "oom"),
-    "arch.rate_limit": ("限流", "熔断", "降级", "令牌桶"),
-    "arch.distributed_tx": ("分布式事务", "tcc", "saga", "2pc"),
-    "arch.system_design": ("高并发", "系统设计", "秒杀", "feed流"),
-    "js.event_loop": ("event loop", "事件循环", "宏任务", "微任务"),
-    "js.closure_proto": ("闭包", "作用域", "原型链", "this指向"),
-    "ts.type_system": ("typescript", "泛型", "协变", "逆变", "条件类型"),
-    "react.fiber_hooks": ("react", "fiber", "hooks", "useeffect"),
-    "react.state_perf": ("zustand", "redux", "渲染优化", "重渲染"),
-    "vue.reactivity": ("vue", "响应式", "proxy", "pinia"),
-    "browser.rendering": ("浏览器渲染", "重排", "重绘", "合成层"),
-    "browser.performance": ("lcp", "cls", "inp", "首屏", "core web vitals"),
-    "browser.security": ("xss", "csrf", "cors", "csp", "同源策略"),
-    "fe.engineering": ("vite", "webpack", "tree shaking", "monorepo"),
-    "llm.transformer": ("transformer", "attention", "注意力机制", "kv cache"),
-    "llm.post_training": ("sft", "rlhf", "dpo", "微调", "对齐训练"),
-    "rag.retrieval": ("rag", "embedding", "bm25", "rrf", "混合召回"),
-    "rag.evaluation": ("幻觉", "ragas", "忠实度", "召回率"),
-    "agent.architecture": ("agent", "工具调用", "mcp", "react规划"),
-    "agent.memory": ("长期记忆", "知识图谱", "上下文工程"),
-    "llm.inference": ("vllm", "pagedattention", "量化", "推理加速"),
-    "ml.metrics": ("auc", "precision", "recall", "过拟合", "数据泄露"),
-    "pm.requirement": ("需求分析", "用户调研", "痛点", "优先级"),
-    "pm.metrics_tree": ("北极星指标", "转化漏斗", "留存", "数据下钻"),
-    "pm.ab_test": ("a/b实验", "灰度发布", "实验分组", "显著性"),
-    "pm.monetization": ("roi", "ltv", "cac", "商业化", "定价"),
-    "pm.ai_product": ("ai产品", "幻觉兜底", "badcase", "评测设计"),
-    "pm.collaboration": ("跨部门", "协作推进", "向上管理", "需求变更"),
-    "ops.acquisition": ("获客", "渠道", "拉新", "投放roi"),
-    "ops.retention": ("留存", "召回", "rfm", "促活"),
-    "ops.campaign": ("活动策划", "大促", "618", "双11"),
-    "ops.content": ("内容运营", "创作者", "内容生态", "冷启动"),
-    "beh.project_ownership": ("个人贡献", "核心职责", "项目经历", "个人产出"),
-    "beh.tradeoff": ("方案取舍", "技术选型", "方案对比", "权衡"),
-    "beh.troubleshoot": ("故障排查", "根因定位", "复盘改进", "线上故障"),
-    "beh.conflict": ("团队分歧", "说服", "跨团队", "冲突协调"),
-    "beh.motivation": ("职业规划", "岗位动机", "为什么投", "未来规划"),
-    # Explicitly referenced by module 06's JD comparison example.
-    "devops.k8s": ("kubernetes", "k8s", "容器集群", "集群排障"),
-}
+_MAX_REQUIREMENTS = 40
+_HEADING = re.compile(
+    r"^(?:#{1,6}\s*)?(?:岗位职责|工作职责|职位描述|任职要求|岗位要求|职位要求|任职资格|加分项)\s*[:：]?\s*"
+)
+_METADATA = re.compile(
+    r"^(?:(?:公司|公司名称|职位|岗位|岗位名称|职位名称|用工类型|薪资|薪资范围)\s*[:：]|工作地点|办公地点|工作地址)"
+)
+_IDENTIFIERS = re.compile(r"[a-z][a-z0-9]*(?:[.#-][a-z0-9]+)*[+#]*")
 
 
 @dataclass(frozen=True)
-class ValidatedJdMatch:
-    output: JdMatchOutput
-    clarification_items: list[tuple[JdClarificationItem, str, str]]
+class Evidence:
+    path: str
+    label: str
+    text: str
+    editable: bool = False
+
+
+def _sources(content: ResumeContent) -> Iterator[Evidence]:
+    for section, entries in (("projects", content.projects), ("internships", content.internships)):
+        for i, entry in enumerate(entries):
+            name = getattr(entry, "name", None) or getattr(entry, "company", None)
+            label = name or f"{'项目' if section == 'projects' else '实习'} {i + 1}"
+            for j, bullet in enumerate(entry.bullets):
+                yield Evidence(
+                    f"/{section}/{i}/bullets/{j}/text",
+                    f"{label} · 第 {j + 1} 条",
+                    bullet.text,
+                    True,
+                )
+    for i, skill in enumerate(content.skills):
+        yield Evidence(f"/skills/{i}/items", skill.category or f"技能 {i + 1}", skill.items)
+    for i, edu in enumerate(content.education):
+        label = edu.school or f"教育经历 {i + 1}"
+        yield Evidence(f"/education/{i}/degree", label, edu.degree)
+        for j, text in enumerate(edu.highlights):
+            yield Evidence(f"/education/{i}/highlights/{j}", f"{label} · 第 {j + 1} 条", text)
+    for i, award in enumerate(content.awards):
+        for field in ("title", "detail"):
+            yield Evidence(f"/awards/{i}/{field}", f"奖项 {i + 1}", getattr(award, field))
 
 
 def topic_key_for_requirement(requirement: str) -> str | None:
-    normalized = requirement.casefold()
-    for topic_key, aliases in TOPIC_ALIASES.items():
-        if any(alias.casefold() in normalized for alias in aliases):
-            return topic_key
+    topic = normalize_topic(requirement)
+    return topic.topic_key if topic else None
+
+
+def _split_requirements(raw: str) -> list[str]:
+    requirements: list[str] = []
+    for line in re.split(r"[\n；;。]", raw):
+        text = _HEADING.sub("", line.strip())
+        text = re.sub(r"^(?:[-*•]|\d+[.)、）])\s*", "", text).strip()
+        if not text or text.startswith("#") or _METADATA.match(text):
+            continue
+        requirements.extend(text[i : i + 600] for i in range(0, len(text), 600))
+    return list(dict.fromkeys(requirements))
+
+
+def _demo(requirements: list[str], evidence: list[Evidence]) -> list[JdDecision]:
+    decisions = []
+    for i, requirement in enumerate(requirements, 1):
+        topic = normalize_topic(requirement)
+        if not topic:
+            continue
+        for j, source in enumerate(evidence, 1):
+            if normalize_topic(source.text) == topic:
+                decisions.append(
+                    JdDecision(requirement_id=i, status="matched", evidence_id=j, quote=source.text)
+                )
+                break
+        else:
+            decisions.append(
+                JdDecision(
+                    requirement_id=i,
+                    status="real_gap",
+                    reason=f"请结合真实经历准备「{topic.topic_label}」的具体案例。",
+                )
+            )
+    return decisions
+
+
+def _rewrite(source: Evidence, decision: JdDecision) -> str | None:
+    text = decision.suggested_rewrite
+    if not source.editable or not text or text == source.text or len(text) > 1600:
+        return None
+    if has_edit_marker(text) or detect_fabricated_metrics(source.text, text):
+        return None
+    known = set(_IDENTIFIERS.findall(source.text.casefold()))
+    if known.issuperset(_IDENTIFIERS.findall(text.casefold())):
+        return text
     return None
 
 
-def _split_requirements(raw_text: str) -> list[str]:
-    values: list[str] = []
-    for line in raw_text.splitlines():
-        clean = re.sub(r"^\s*(?:[-*•]|\d+[.)、])\s*", "", line).strip()
-        clean = re.sub(r"^(?:#{1,6}\s*)?(?:岗位职责|职位描述|任职要求)\s*[:：]?\s*", "", clean)
-        if not clean or clean.startswith("#"):
-            continue
-        for part in re.split(r"[；;。]", clean):
-            part = part.strip()
-            if part:
-                values.extend(part[start : start + 600] for start in range(0, len(part), 600))
-    return list(dict.fromkeys(values))[:40]
+def _classify(requirement: str, rows: list[JdDecision], evidence: list[Evidence]):
+    def unresolved(reason: str) -> JdUnresolvedItem:
+        return JdUnresolvedItem(jd_requirement=requirement, reason=reason)
+
+    if len(rows) != 1:
+        return unresolved("模型返回了重复判断，需核对。" if rows else "模型没有返回这一项的判断。")
+    row = rows[0]
+    if row.status == "uncertain":
+        return unresolved(row.reason[:300] or "这项要求暂时无法判断。")
+    if row.status == "real_gap":
+        if not row.reason or row.quote or row.evidence_id is not None:
+            return unresolved("缺口判断缺少说明或与引用的经历冲突。")
+        return JdRealGapItem(
+            jd_requirement=requirement,
+            topic_key=topic_key_for_requirement(requirement),
+            advice=row.reason,
+        )
+    if not row.evidence_id or row.evidence_id > len(evidence):
+        return unresolved("没有找到引用的简历条目。")
+    source = evidence[row.evidence_id - 1]
+    if not row.quote or row.quote not in source.text:
+        return unresolved("引文与指定条目的原文不一致。")
+    if row.status == "matched":
+        return JdMatchedItem(
+            jd_requirement=requirement,
+            section_path=source.path,
+            section_label=source.label,
+            resume_evidence=row.quote,
+        )
+    if not row.reason:
+        return unresolved("没有说明原文还缺少哪些信息。")
+    return JdClarificationItem(
+        jd_requirement=requirement,
+        section_path=source.path,
+        section_label=source.label,
+        current_resume_text=source.text,
+        evidence_quote=row.quote,
+        suggested_rewrite=_rewrite(source, row),
+        reason=row.reason,
+    )
 
 
-def _mock_match(content: ResumeContent, raw_jd_text: str) -> JdMatchOutput:
-    resume_sources = collect_resume_evidence(content)
-    matched: list[JdMatchedItem] = []
-    clarification: list[JdClarificationItem] = []
-    gaps: list[JdRealGapItem] = []
-    for requirement in _split_requirements(raw_jd_text):
-        topic_key = topic_key_for_requirement(requirement)
-        if topic_key is None:
-            continue
-        aliases = TOPIC_ALIASES[topic_key]
-        relevant = [
-            (path, text)
-            for path, text in resume_sources.items()
-            if any(alias.casefold() in text.casefold() for alias in aliases)
-        ]
-        if relevant:
-            path, evidence = relevant[0]
-            matched.append(
-                JdMatchedItem(
-                    jd_requirement=requirement,
-                    resume_evidence=evidence,
-                    section_path=path,
-                )
-            )
+def _assemble(
+    requirements: list[str], evidence: list[Evidence], decisions: list[JdDecision], *, demo: bool
+) -> JdMatchOutput:
+    grouped: dict[int, list[JdDecision]] = defaultdict(list)
+    for row in decisions:
+        grouped[row.requirement_id].append(row)
+    output = JdMatchOutput()
+    for i, requirement in enumerate(requirements[:_MAX_REQUIREMENTS], 1):
+        item = _classify(requirement, grouped[i], evidence)
+        if isinstance(item, JdMatchedItem):
+            output.matched.append(item)
+        elif isinstance(item, JdClarificationItem):
+            output.needs_clarification.append(item)
+        elif isinstance(item, JdRealGapItem):
+            output.real_gaps.append(item)
         else:
-            gaps.append(
-                JdRealGapItem(
-                    jd_requirement=requirement,
-                    topic_key=topic_key,
-                    advice="简历中没有找到这项能力的经历证据，请如实说明并加入后续准备。",
-                )
-            )
-    return JdMatchOutput(
-        summary_note="演示模式仅对照能识别的岗位关键词，未识别的要求请手动核对。",
-        matched=matched,
-        needs_clarification=clarification,
-        real_gaps=gaps,
+            output.unresolved.append(item)
+    note = "演示模式，仅按关键词对照。" if demo else ""
+    if not requirements:
+        note += "未识别出岗位要求，请补充职责或任职条件。"
+    if len(requirements) > _MAX_REQUIREMENTS:
+        note += f"共 {len(requirements)} 项，仅对照前 {_MAX_REQUIREMENTS} 项。"
+    output.summary_note = (
+        f"{note}已有证据 {len(output.matched)} 项，需说明 {len(output.needs_clarification)} 项，"
+        f"简历缺少证据 {len(output.real_gaps)} 项，待核对 {len(output.unresolved)} 项。"
+        "仅依据当前简历与岗位描述，不代表或预测真实筛选/录用概率。"
     )
-
-
-def _verified_bullet(
-    item: JdMatchedItem | JdClarificationItem,
-    folded_jd: str,
-    resume_sources: dict[str, str],
-) -> tuple[str, str] | None:
-    if item.jd_requirement.casefold() not in folded_jd:
-        return None
-    try:
-        path = normalize_bullet_path(item.section_path)
-    except ValueError:
-        return None
-    text = resume_sources.get(path)
-    if text is None:
-        return None
-    if isinstance(item, JdClarificationItem):
-        if item.current_resume_text != text or item.evidence_quote not in text:
-            return None
-    elif item.resume_evidence not in text:
-        return None
-    return path, text
-
-
-def _validate_match(
-    output: JdMatchOutput, content: ResumeContent, raw_jd_text: str
-) -> ValidatedJdMatch:
-    resume_sources = collect_resume_evidence(content)
-    folded_jd = raw_jd_text.casefold()
-    validated_matched: list[JdMatchedItem] = []
-    for match in output.matched:
-        bullet = _verified_bullet(match, folded_jd, resume_sources)
-        if bullet is not None:
-            path, _ = bullet
-            validated_matched.append(match.model_copy(update={"section_path": path}))
-
-    clarification_rows: list[tuple[JdClarificationItem, str, str]] = []
-    for item in output.needs_clarification:
-        bullet = _verified_bullet(item, folded_jd, resume_sources)
-        if bullet is None:
-            continue
-        path, current_text = bullet
-        suggested = item.suggested_rewrite
-        if detect_fabricated_metrics(current_text, suggested):
-            suggested = sanitize_fabricated_metrics(current_text, suggested)
-        validated = item.model_copy(update={"section_path": path, "suggested_rewrite": suggested})
-        clarification_rows.append((validated, path, item.evidence_quote))
-
-    validated_gaps = [
-        item
-        for item in output.real_gaps
-        if item.jd_requirement.casefold() in folded_jd and item.topic_key in TOPIC_ALIASES
-    ]
-    boundary = (
-        "本分析基于你的简历文本与 JD 要求对照，仅用于发现表达遗漏与能力缺口，"
-        "不代表或预测真实筛选/录用概率。"
-    )
-    safe_output = JdMatchOutput(
-        summary_note=f"{output.summary_note} {boundary}".strip(),
-        matched=validated_matched,
-        needs_clarification=[item for item, _, _ in clarification_rows],
-        real_gaps=validated_gaps,
-    )
-    return ValidatedJdMatch(output=safe_output, clarification_items=clarification_rows)
+    return output
 
 
 async def analyze_jd_match(
-    content: ResumeContent,
-    raw_jd_text: str,
-    *,
-    provider: LLMProvider | None = None,
-) -> ValidatedJdMatch:
+    content: ResumeContent, raw_jd_text: str, *, provider: LLMProvider | None = None
+) -> JdMatchOutput:
     settings = get_settings()
     model_provider = provider or create_llm_provider(settings)
-    if settings.llm_provider == "mock" and isinstance(model_provider, MockLLMProvider):
-        output = _mock_match(content, raw_jd_text)
+    demo = settings.llm_provider == "mock" and isinstance(model_provider, MockLLMProvider)
+    evidence = [s for s in _sources(content) if s.text.strip() and not has_edit_marker(s.text)]
+    requirements = _split_requirements(raw_jd_text)
+    batch = requirements[:_MAX_REQUIREMENTS]
+    if demo or not batch:
+        decisions = _demo(batch, evidence)
     else:
-        resume_text = "\n".join(collect_resume_evidence(content).values())
-        messages = build_jd_match_messages(resume_text, raw_jd_text)
-        output = await model_provider.complete_structured(
-            messages,
-            response_model=JdMatchOutput,
-            model=settings.llm_model_fast,
-            temperature=0.1,
+        messages = build_jd_match_messages(
+            [
+                {"evidence_id": i, "label": s.label, "text": s.text}
+                for i, s in enumerate(evidence, 1)
+            ],
+            [
+                {"requirement_id": i, "text": r, "topic_key": topic_key_for_requirement(r)}
+                for i, r in enumerate(batch, 1)
+            ],
         )
-
-    return _validate_match(output, content, raw_jd_text)
+        result = await model_provider.complete_structured(
+            messages,
+            response_model=JdDecisions,
+            model=settings.llm_model_fast,
+            temperature=0,
+            max_retries=1,
+        )
+        decisions = result.decisions
+    return _assemble(requirements, evidence, decisions, demo=demo)

@@ -185,6 +185,9 @@ def test_local_hints_obey_the_same_boundaries_as_live_questions(text, hint, expe
     [
         "下一题。",
         "请跳过这道题吧。",
+        "请跳过本题。",
+        "跳过本次追问吧。",
+        "我不想回答本题了。",
         "我不想继续答这题了，换下一题吧。",
         "剩下这项我不补充了，请直接下一题。",
         "余下那一栏我就不答了，咱们换下一题吧。",
@@ -198,7 +201,21 @@ def test_explicit_end_overrides_a_proposed_followup(reply):
 
 @pytest.mark.parametrize(
     "reply",
-    ["我不会跳过校验。", "跳过空行，进入下一题。", "暂时不清楚，但能先看日志。", "不要换下一题。"],
+    [
+        "请跳过本题中的空行。",
+        "我不会跳过校验。",
+        "跳过空行，进入下一题。",
+        "暂时不清楚，但能先看日志。",
+        "不要换下一题。",
+    ],
 )
 def test_discussing_a_skip_is_not_a_request_to_end(reply):
     assert checked_followup("如何验证？", ["你会怎么解决？"], reply) == "如何验证？"
+
+
+@pytest.mark.parametrize("prelude", ["请问，", "再请问，", "我想问一下，", "那请问", "请问一下"])
+def test_politeness_is_not_a_new_question(prelude):
+    question = "如何验证写入成功？"
+    assert checked_followup(prelude + question, [question], "我看过日志。") is None
+    new = prelude + "如何验证写入失败？"
+    assert checked_followup(new, [question], "我看过日志。") == new

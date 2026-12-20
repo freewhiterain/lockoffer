@@ -137,10 +137,16 @@ def checked_followup(proposed: str, asked: list[str], latest_answer: str) -> str
     if len(asked) >= 3 or _declines_followup(latest_answer):
         return None
     question = re.split(r"(?<=[?？])", proposed.strip(), maxsplit=1)[0]
-    key = _compact(question)
-    if not key or contains_followup_hint(question) or any(key == _compact(q) for q in asked):
+    key = _question_key(question)
+    if not key or contains_followup_hint(question) or any(key == _question_key(q) for q in asked):
         return None
     return question
+
+
+def _question_key(question: str) -> str:
+    # A change of salutation doesn't make a previously asked question new.
+    text = _compact(question)
+    return re.sub(r"^(?:请问(?:一下)?|再请问|我想问一下|那请问)", "", text)
 
 
 def _resolve_score(
@@ -168,11 +174,11 @@ def _compact(text: str) -> str:
 
 _MOVE_ON = r"(?:咱们|我们)?请?(?:直接)?(?:换到?|进入|问|跳到)?下一题吧?"
 _DECLINE = re.compile(
-    rf"{_MOVE_ON}|请?(?:直接)?跳过(?:这道?题)?吧?"
+    rf"{_MOVE_ON}|请?(?:直接)?跳过(?:这道?题|本题|本次追问|这个问题)?吧?"
     r"|(?:这道?题|(?:剩下|余下)(?:的|这|那)?(?:一?[项栏位点]|部分)?)?"
     r"我?(?:真的|确实|完全|暂时|也|就)?"
     r"(?:不会|不知道|不清楚|不太清楚|没学过|想不起来|答不上来|跳过|不做判断"
-    r"|不(?:想)?(?:继续)?(?:回?答|补充)(?:这道?题)?)"
+    r"|不(?:想)?(?:继续)?(?:回?答|补充)(?:这道?题|本题)?)"
     rf"了?吧?(?:{_MOVE_ON}|请?跳过)?"
 )
 
@@ -264,6 +270,7 @@ async def evaluate_answer_with_llm(
                 "结算时严格按以下字段给反馈：\n"
                 "evidence：只选最有价值的一条。quote 必须是候选人作答中的一段连续原话"
                 "（4至32字，保留标点空格），comment 只肯定这段话直接证明的一件事。"
+                "补答纠正或补齐了原答时，优先从最新有效补答选引文。禁止跨轮拼接。"
                 "不可引用题干或参考资料。无正确要点或核心概念说反时写 []。\n"
                 "improvements：低于75分必须写一条针对缺口的具体改法，包括零分和放弃。"
                 "已答全写 []。不要重复已做到的事。涉及计算请说明核算方法，勿代算数值。"

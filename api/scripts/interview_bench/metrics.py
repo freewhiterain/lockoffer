@@ -50,8 +50,15 @@ def check_repeatability(rows: list[Row]) -> int:
     return unstable
 
 
+def latency_percentiles(values: list[int]) -> tuple[int | None, int | None]:
+    if not values:
+        return None, None
+    latency = sorted(values)
+    return round(statistics.median(latency)), latency[math.ceil(len(latency) * 0.95) - 1]
+
+
 def summarize(rows: list[Row], ordered: int, pairs: int, unstable: int) -> dict[str, int]:
-    latency = sorted(ms for row in rows for ms in row["latencies_ms"])
+    p50, p95 = latency_percentiles([ms for row in rows for ms in row["latencies_ms"]])
     calls = [call for row in rows for call in row["calls"]]
     valid = [row for row in rows if not row["error"]]
     return dict(
@@ -66,8 +73,8 @@ def summarize(rows: list[Row], ordered: int, pairs: int, unstable: int) -> dict[
         calls=len(calls),
         tokens=sum(c.get("total_tokens", 0) for c in calls),
         missing_usage=sum("total_tokens" not in c for c in calls),
-        p50_ms=round(statistics.median(latency)) if latency else 0,
-        p95_ms=latency[math.ceil(len(latency) * 0.95) - 1] if latency else 0,
+        p50_ms=p50 or 0,
+        p95_ms=p95 or 0,
     )
 
 

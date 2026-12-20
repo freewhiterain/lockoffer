@@ -3,6 +3,9 @@
 from collections import Counter, defaultdict
 from html import escape
 from itertools import zip_longest
+from statistics import mean
+
+from scripts.interview_bench.metrics import latency_percentiles
 
 _LABELS = {
     "giveup": "明确放弃",
@@ -63,6 +66,48 @@ def _usage(stats: dict) -> str:
     return (
         f"调用 {int(stats['calls'])} 次 · {int(stats['tokens']):,} tokens{note} · "
         f"单次 P50 {_duration(stats['p50_ms'])} · P95 {_duration(stats['p95_ms'])}"
+    )
+
+
+def _timing_row(label: str, samples: list[tuple[int, dict]]) -> str:
+    p50, p95 = latency_percentiles([ms for ms, _ in samples])
+    outputs = [
+        n for _, call in samples if type(n := call.get("completion_tokens")) is int and n >= 0
+    ]
+    average = f"{mean(outputs):,.1f} ({len(outputs)})" if outputs else "—"
+    return (
+        f'<tr><th scope="row">{label}</th><td>{len(samples)}</td>'
+        f"<td>{_duration(p50)}</td><td>{_duration(p95)}</td><td>{average}</td></tr>"
+    )
+
+
+def _timings(title: str, rows: list[dict]) -> str:
+    groups = {"追问": [], "终评": [], "失败": []}
+    skipped = 0
+    for row in rows:
+        if row["error"] == "NotRun":
+            continue
+        # Each accepted follow-up precedes one terminal attempt, even on failure.
+        count = len(row["followups"])
+        times, calls = row["latencies_ms"], row["calls"]
+        if (
+            len(row["replies"]) != count
+            or not len(times) == len(calls) == count + 1
+            or (row["score"] is None) != bool(row["error"])
+        ):
+            skipped += 1
+            continue
+        steps = list(zip(times, calls, strict=True))
+        groups["追问"].extend(steps[:-1])
+        groups["失败" if row["error"] else "终评"].append(steps[-1])
+
+    note = f"<small> · {skipped} 份样本记录不完整，未计入分组</small>" if skipped else ""
+    return (
+        f"<table><caption>{title}{note}</caption>"
+        "<thead><tr><th>结果</th><th>次数</th><th>P50</th><th>P95</th><th>平均输出</th></tr></thead>"
+        "<tbody>"
+        + "".join(_timing_row(key, items) for key, items in groups.items())
+        + "</tbody></table>"
     )
 
 
@@ -222,6 +267,12 @@ def render(report: dict, baseline: dict | None = None) -> str:
   </div>
 </header>
 <main class="wrap">
+  <h2>单次调用耗时</h2>
+  <p>按每次调用的实际结果分组。平均输出以 tokens 计，括号内为提供输出用量的调用次数。</p>
+  <div class="timings">
+    {_timings("本次", report["rows"])}
+    {_timings("基线", baseline["rows"]) if baseline else ""}
+  </div>
   <h2>逐题对照</h2>
   <p>{legend}。展开查看回答和反馈。</p>
   {_results(report["rows"], baseline)}
@@ -258,6 +309,15 @@ header p,.metrics,time{color:#c7e5df;font-size:14px}
   margin:20px 0;padding:20px 0}
 .metrics strong{display:block;font-size:34px;color:white;line-height:1.4}
 .metrics>div:first-child strong{color:#8ee8d1}
+.timings{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,390px),1fr));
+  gap:16px;margin:14px 0 24px}
+table{width:100%;border-spacing:0;text-align:right;background:white;border:1px solid var(--line);
+  border-radius:12px;font-size:14px}
+caption,th:first-child{text-align:left}
+caption{padding-bottom:6px;font-weight:700}
+caption small,thead{font-weight:400;color:var(--muted)}
+th,td{padding:7px 10px}
+tbody th,td{border-top:1px solid var(--line)}
 input{position:absolute;opacity:0;pointer-events:none}
 label{display:inline-block;cursor:pointer;padding:7px 13px;margin:16px 5px 0 0;font-size:14px;
   border:1px solid #cbd9d5;border-radius:28px}
@@ -303,6 +363,8 @@ footer{margin:24px 0}
   h1{margin-top:14px}
   .metrics{grid-template-columns:1fr 1fr;gap:14px;padding:16px 0;margin:16px 0}
   .metrics strong{font-size:27px}
+  table{font-size:12px}
+  th,td{padding:6px 5px}
   label{padding:6px 8px;font-size:13px;margin:10px 3px 0 0}
   section{padding:16px 12px 3px}
   .head,summary{grid-template-columns:1.1fr .6fr 1fr 1fr 1fr 9px;gap:4px;font-size:12px}

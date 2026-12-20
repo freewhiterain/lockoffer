@@ -9,6 +9,13 @@ import { Appearance, EditorFields } from "@/components/resumes/EditorFields";
 import { Coach, type Selection } from "@/components/resumes/Coach";
 import Preview from "@/components/resumes/Preview";
 import { ImportButton, importFile, message, post } from "@/components/resumes/ResumeTools";
+import {
+  exportIssues,
+  fieldPath,
+  hasEditingPrompt,
+  readField,
+  type ExportIssue,
+} from "@/components/resumes/resumeValidation";
 import { useDocument } from "@/components/resumes/useDocument";
 import { type DocumentRecord, type Revision } from "@/components/resumes/templates";
 import css from "@/components/resumes/editor.module.css";
@@ -39,6 +46,7 @@ function Editor({ id, review }: { id: string; review: boolean }) {
     saving,
     problem,
     conflict,
+    markConflict,
     edit,
     save,
     saved,
@@ -48,6 +56,8 @@ function Editor({ id, review }: { id: string; review: boolean }) {
   const [tab, setTab] = useState<(typeof tabs)[number]>(review ? "诊断" : "内容");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [issues, setIssues] = useState<ExportIssue[]>([]);
+  const [target, setTarget] = useState<{ path: string }>();
   const [preview, setPreview] = useState(false);
   const [history, setHistory] = useState<Revision[]>();
   const [selection, select] = useState<Selection>();
@@ -72,7 +82,13 @@ function Editor({ id, review }: { id: string; review: boolean }) {
     pane.current?.focus({ preventScroll: true });
     pane.current?.scrollIntoView?.({ block: "nearest" });
   }
+  function locate(path: string) {
+    setTab("内容");
+    setTarget({ path: fieldPath(path) });
+  }
   function clearSession() {
+    setIssues([]);
+    setTarget(undefined);
     select(undefined);
     reset((n) => n + 1);
     setTab("内容");
@@ -93,13 +109,39 @@ function Editor({ id, review }: { id: string; review: boolean }) {
     }
   }
   async function exportPdf(current: DocumentRecord) {
-    const data = await apiBlobRequest(path + "/export-pdf", { method: "POST" });
+    setIssues([]);
+    let data: Blob;
+    try {
+      data = await apiBlobRequest(path + "/export-pdf", {
+        method: "POST",
+        body: JSON.stringify({ expected_version: current.version }),
+      });
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) {
+        markConflict(e);
+        header.current?.scrollIntoView?.();
+        return;
+      }
+      if (e instanceof ApiError && e.status === 422) {
+        const fields = exportIssues(e.data, current.content_json);
+        if (fields.length > 0) {
+          setIssues(fields);
+          header.current?.scrollIntoView?.();
+          return;
+        }
+      }
+      throw e;
+    }
     const link = document.createElement("a");
     link.href = URL.createObjectURL(data);
     link.download = current.title + ".pdf";
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }
+  const unresolved = issues.filter(({ path, original }) => {
+    const text = readField(draft.content_json, path);
+    return text !== undefined && (text === original || hasEditingPrompt(text));
+  });
   const blocked = !!busy || conflict;
   const paper = {
     content: draft.content_json,
@@ -187,6 +229,27 @@ function Editor({ id, review }: { id: string; review: boolean }) {
           </div>
         )}
         {error && !history && <Notice>{error}</Notice>}
+        {unresolved.length > 0 && (
+          <section role="alert" className="panel stack">
+            <strong>导出前，请核实以下 {unresolved.length} 处内容</strong>
+            {unresolved.map(({ path, label, message }) => (
+              <div key={path} className="between">
+                <div>
+                  <strong>{label}</strong>
+                  <p className="muted">{message}</p>
+                </div>
+                <button
+                  className="button secondary"
+                  aria-label={"定位修改 " + label}
+                  disabled={blocked}
+                  onClick={() => locate(path)}
+                >
+                  定位修改
+                </button>
+              </div>
+            ))}
+          </section>
+        )}
       </header>
       <div className={css.studio}>
         <div className={"panel stack " + css.pane} tabIndex={-1} ref={pane}>
@@ -220,6 +283,7 @@ function Editor({ id, review }: { id: string; review: boolean }) {
             <div hidden={tab !== "内容"}>
               <EditorFields
                 draft={draft}
+                target={target}
                 edit={(changes) => {
                   if (changes.content_json) select(undefined);
                   edit(changes);
@@ -233,6 +297,7 @@ function Editor({ id, review }: { id: string; review: boolean }) {
               draft={draft}
               path={path}
               selection={selection}
+              locate={locate}
               clear={() => select(undefined)}
               showReview={() => {
                 setTab("诊断");

@@ -297,3 +297,179 @@ it("切换字号后预览同步更新，并在导出前完成保存", async () =
   await waitFor(() => expect(clickLink).toHaveBeenCalledOnce());
   expect(writes.map((w) => w.path)).toEqual(["/resumes/r", "/resumes/r/export-pdf"]);
 });
+
+
+describe("简历内容核实", () => {
+  it.each(["[请核实补充：具体指标]", "【待核实】", "（请补充实测耗时变化，如从 Xms 降至 Yms）"])(
+    "含 %s 的建议无法一键采纳，可改成有依据的文字后提交",
+    async (marker) => {
+      const suggestion = {
+        id: "metric",
+        section_path: "/projects/0/bullets/0/text",
+        original_text: SAMPLE_RESUME_CONTENT.projects[0].bullets[0].text,
+        suggested_text: "实现故障恢复" + marker,
+        reason: "说明恢复时间",
+        suggestion_type: "rewrite",
+      };
+      mockApi((path) => {
+        if (path === "/resumes/r") return reply({ ...record, pending_suggestions: [suggestion] });
+        if (path.endsWith("/decide")) return reply({ resume: { ...record, version: 6 } });
+      });
+      await openEditor();
+      click(/^诊断/);
+      expect(screen.getByRole("button", { name: "采纳" })).toBeDisabled();
+      expect(screen.getByText(/请先移除编辑提示/)).toBeVisible();
+      change("建议改写", "实现故障恢复（待补充）");
+      expect(screen.getByRole("button", { name: "采纳修改稿" })).toBeDisabled();
+      change("建议改写", "实现故障接管，并验证恢复流程。");
+      click("采纳修改稿");
+      await screen.findByText(/已保存 · v6/);
+      expect(writes).toEqual([{
+        path: "/resumes/r/suggestions/metric/decide",
+        body: { action: "accept", edited_text: "实现故障接管，并验证恢复流程。" },
+      }]);
+    },
+  );
+
+  it("未核实的指标可定位原文，保持当前简历不变", async () => {
+    const suggestion = {
+      id: "metric",
+      section_path: "/projects/1/bullets/0/text",
+      original_text: record.content_json.projects[1].bullets[0].text,
+      suggested_text: "覆盖 70 个院系",
+      reason: "补充覆盖范围",
+      suggestion_type: "metric_missing",
+    };
+    mockApi((path) => path === "/resumes/r" ? reply({ ...record, pending_suggestions: [suggestion] }) : undefined);
+    await openEditor();
+    click(/^诊断/);
+    expect(screen.getByRole("button", { name: "采纳" })).toBeDisabled();
+    click("去正文修改");
+    await waitFor(() => expect(screen.getByDisplayValue(suggestion.original_text)).toHaveFocus());
+    expect(writes).toHaveLength(0);
+  });
+
+  it("服务端退回没有依据的数字时保留编辑稿，核实后可以重新采纳", async () => {
+    const suggestion = {
+      id: "check",
+      section_path: "/projects/0/bullets/0/text",
+      original_text: record.content_json.projects[0].bullets[0].text,
+      suggested_text: "实现故障接管",
+      reason: "说明恢复效果",
+      suggestion_type: "rewrite",
+    };
+    const message = "改写中有原句和引用未支持的数字。";
+    mockApi((path) => {
+      if (path === "/resumes/r") return reply({ ...record, pending_suggestions: [suggestion] });
+      if (path.endsWith("/decide")) {
+        if (writes.length === 1) {
+          return new Response(JSON.stringify({ code: 42201, message }), { status: 422 });
+        }
+        return reply({ resume: { ...record, version: 6 } });
+      }
+    });
+    await openEditor();
+    click(/^诊断/);
+    change("建议改写", "将恢复时间缩短至 18 秒");
+    click("采纳修改稿");
+    await screen.findByText(message);
+    expect(screen.getByLabelText("建议改写")).toHaveValue("将恢复时间缩短至 18 秒");
+    expect(screen.getByRole("button", { name: "采纳修改稿" })).toBeDisabled();
+    click("去正文修改");
+    await waitFor(() => expect(screen.getByDisplayValue(suggestion.original_text)).toHaveFocus());
+    click(/^诊断/);
+    change("建议改写", "实现故障接管并验证恢复流程");
+    click("采纳修改稿");
+    await screen.findByText(/已保存 · v6/);
+    expect(writes[1].body).toEqual({ action: "accept", edited_text: "实现故障接管并验证恢复流程" });
+  });
+
+  it("旧版字符串成果和折叠的基本信息都能定位到正文", async () => {
+    const content = structuredClone(SAMPLE_RESUME_CONTENT);
+    content.basics.headline = "[待核实]";
+    const text = "原有项目 [待补充]";
+    Reflect.set(content.projects[0].bullets, 0, text);
+    const issues = [
+      { path: "basics.headline", label: "求职意向", message: "核实意向" },
+      { path: "projects.0.bullets.0", label: "旧版成果", message: "核实成果" },
+    ];
+    mockApi((path, body) => {
+      if (path === "/resumes/r" && !body) return reply({ ...record, content_json: content });
+      if (path.endsWith("/export-pdf")) {
+        return new Response(JSON.stringify({ data: { issues } }), { status: 422 });
+      }
+    });
+    await openEditor();
+    fireEvent.click(screen.getByText("基本信息"));
+    click("导出 PDF");
+    await screen.findByText("核实意向");
+    click("定位修改 求职意向");
+    expect(screen.getByLabelText("求职方向")).toHaveFocus();
+    expect(screen.getByLabelText("求职方向")).toBeVisible();
+    click("定位修改 旧版成果");
+    const field = await screen.findByDisplayValue(text);
+    expect(field).toHaveFocus();
+    fireEvent.change(field, { target: { value: "已补充项目内容" } });
+    expect(screen.queryByText("核实成果")).toBeNull();
+    expect(writes).toHaveLength(1);
+  });
+
+  it("导出受阻时可逐项定位，在内容中修改后导出新版本", async () => {
+    const content = structuredClone(SAMPLE_RESUME_CONTENT);
+    content.projects[1].bullets[0].text = "维护服务[请核实补充：具体指标]";
+    content.education[0].highlights = ["已保留的内容", "[待补充]"];
+    const link = vi.spyOn(HTMLAnchorElement.prototype, "click").mockClear().mockImplementation(() => {});
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL() { return "blob:checked"; }
+      static revokeObjectURL() {}
+    });
+    const issues = [
+      { path: "projects.1.bullets.0.text", label: "项目经历 · 第 2 项 · 第 1 条描述", message: "请核实具体指标" },
+      { path: "education.0.highlights.1", label: "教育背景 · 第 1 项 · 亮点 2", message: "请补充亮点" },
+    ];
+    mockApi((path, body) => {
+      if (path === "/resumes/r" && !body) return reply({ ...record, content_json: content });
+      if (path.endsWith("/export-pdf")) {
+        if (writes.length === 1)
+          return new Response(JSON.stringify({ message: "有待核实的编辑提示", data: { issues } }), { status: 422 });
+        return new Response("%PDF-");
+      }
+    });
+    await openEditor();
+    click("排版");
+    click("导出 PDF");
+    await screen.findByText("请核实具体指标");
+    expect(link).not.toHaveBeenCalled();
+    click(/项目经历 · 第 2 项/);
+    const bullet = await screen.findByDisplayValue(content.projects[1].bullets[0].text);
+    expect(bullet).toHaveFocus();
+    fireEvent.change(bullet, { target: { value: "维护服务 [Go]（待核实）" } });
+    expect(screen.getByText("请核实具体指标")).toBeVisible();
+    fireEvent.change(bullet, { target: { value: "维护服务 [Go]" } });
+    expect(screen.queryByText("请核实具体指标")).toBeNull();
+    click(/教育背景 · 第 1 项/);
+    const highlights = await screen.findByLabelText(/教育亮点/);
+    expect(highlights).toHaveFocus();
+    expect(highlights).toHaveProperty("selectionStart", "已保留的内容\n".length);
+    expect(highlights).toHaveProperty("selectionEnd", "已保留的内容\n[待补充]".length);
+    fireEvent.change(highlights, { target: { value: "已保留的内容" } });
+    click("导出 PDF");
+    await waitFor(() => expect(link).toHaveBeenCalledOnce());
+    expect(writes.map((w) => w.path)).toEqual(["/resumes/r/export-pdf", "/resumes/r", "/resumes/r/export-pdf"]);
+    expect(writes[0].body).toEqual({ expected_version: 5 });
+    expect(writes[2].body).toEqual({ expected_version: 6 });
+    expect(screen.queryByText("有待核实的编辑提示")).toBeNull();
+    link.mockRestore();
+  });
+
+  it("导出时检测到版本冲突，提示加载新版本并保留页面内容", async () => {
+    mockApi((path) => path.endsWith("/export-pdf")
+      ? new Response(JSON.stringify({ code: 40902, message: "简历版本已更新" }), { status: 409 })
+      : undefined);
+    await openEditor();
+    click("导出 PDF");
+    await screen.findByText("简历版本已更新");
+    expect(screen.getByRole("button", { name: "重新加载最新版本" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "导出 PDF" })).toBeDisabled();
+  });
+});

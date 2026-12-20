@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, apiRequest } from "@/lib/api";
 import { message } from "./ResumeTools";
+import { editableContent } from "./resumeValidation";
 import type { DocumentRecord, Draft } from "./templates";
 
 export function changeSet(saved: DocumentRecord, draft: Draft) {
@@ -26,8 +27,9 @@ export function useDocument(id: string) {
   const request = useRef<Promise<boolean> | null>(null);
 
   const replace = useCallback((data: DocumentRecord) => {
-    saved.current = draft.current = data;
-    setDocument(data);
+    const next = { ...data, content_json: editableContent(data.content_json) };
+    saved.current = draft.current = next;
+    setDocument(next);
     setDirty(false);
     setProblem("");
     setConflict(false);
@@ -129,5 +131,10 @@ export function useDocument(id: string) {
     };
   }, [dirty]);
 
-  return { document, edit, dirty, problem, conflict, saving, save, reload, replace, saved, path };
+  function markConflict(error: ApiError) {
+    setProblem(message(error));
+    setConflict(true);
+  }
+
+  return { document, edit, dirty, problem, conflict, markConflict, saving, save, reload, replace, saved, path };
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useId, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import {
   DndContext,
   KeyboardSensor,
@@ -32,6 +32,36 @@ import css from "./editor.module.css";
 type Edit = (changes: Partial<Draft>) => void;
 type Mutate = (operation: (content: DocumentContent) => void) => void;
 type Entry = Entries[Section];
+type FieldTarget = { path: string };
+
+function useFieldFocus(target?: FieldTarget, open = true) {
+  const container = useRef<HTMLDivElement>(null);
+  const last = useRef<FieldTarget | undefined>(undefined);
+  useEffect(() => {
+    if (!target || !open || !container.current || last.current === target) return;
+    const line = target.path.match(/^(.+\.(?:tech_stack|highlights))\.(\d+)$/);
+    const name = line?.[1] ?? target.path;
+    const fields = container.current.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+      "input[name], textarea[name]",
+    );
+    const field = Array.from(fields).find((item) => item.name === name);
+    if (!field) return;
+    last.current = target;
+    const details = field.closest("details");
+    if (details) details.open = true;
+    field.focus({ preventScroll: true });
+    if (line) {
+      const lines = field.value.split("\n");
+      const index = Number(line[2]);
+      if (index < lines.length) {
+        const start = lines.slice(0, index).reduce((offset, text) => offset + text.length + 1, 0);
+        field.setSelectionRange(start, start + lines[index].length);
+      }
+    }
+    field.scrollIntoView?.({ block: "center" });
+  }, [target, open]);
+  return container;
+}
 
 function entry(section: Section): Entry {
   const id = crypto.randomUUID();
@@ -146,6 +176,7 @@ function EntryForm({
           <label className="field" key={key}>
             {labels[key]}
             <input
+              name={`${section}.${index}.${key}`}
               maxLength={limit(key)}
               value={Reflect.get(value, key) ?? ""}
               onChange={(e) => change((item) => Reflect.set(item, key, e.target.value))}
@@ -157,6 +188,7 @@ function EntryForm({
         <label className="field">
           {listLabel}（每行一项）
           <textarea
+            name={`${section}.${index}.${listKey}`}
             rows={2}
             value={list.join("\n")}
             onChange={(e) => {
@@ -178,6 +210,7 @@ function EntryForm({
               <label className="field">
                 成果 {i + 1}
                 <textarea
+                  name={`${section}.${index}.bullets.${i}.text`}
                   rows={3}
                   value={point.text}
                   maxLength={1600}
@@ -222,14 +255,20 @@ function SortableSection({
   content,
   mutate,
   move,
+  target,
 }: {
   section: Section;
   content: DocumentContent;
   mutate: Mutate;
   move: (from: number, to: number) => void;
+  target?: FieldTarget;
 }) {
   const { setNodeRef, attributes, listeners, transform, transition } = useSortable({ id: section });
   const [open, setOpen] = useState(false);
+  const fields = useFieldFocus(target, open);
+  useEffect(() => {
+    if (target) setOpen(true);
+  }, [target]);
   const position = content.section_order.indexOf(section);
   const name = sections[section];
   const items = content[section];
@@ -274,7 +313,7 @@ function SortableSection({
         </button>
       </div>
       {open && (
-        <div className="stack">
+        <div className="stack" ref={fields}>
           {items.map((value, i) => (
             <EntryForm key={value.id} value={value} index={i} section={section} mutate={mutate} />
           ))}
@@ -297,8 +336,17 @@ function SortableSection({
   );
 }
 
-export function EditorFields({ draft, edit }: { draft: Draft; edit: Edit }) {
+export function EditorFields({
+  draft,
+  edit,
+  target,
+}: {
+  draft: Draft;
+  edit: Edit;
+  target?: FieldTarget;
+}) {
   const dndId = useId();
+  const basicFields = useFieldFocus(target?.path.startsWith("basics.") ? target : undefined);
   const content = draft.content_json;
   const mutate: Mutate = (operation) => {
     const updated = structuredClone(content);
@@ -315,7 +363,7 @@ export function EditorFields({ draft, edit }: { draft: Draft; edit: Edit }) {
   );
   const basics = content.basics;
   return (
-    <div className="stack">
+    <div className="stack" ref={basicFields}>
       <JobPicker
         value={draft.target_job_id ?? ""}
         onChange={(id) => edit({ target_job_id: id || null })}
@@ -335,6 +383,7 @@ export function EditorFields({ draft, edit }: { draft: Draft; edit: Edit }) {
             <label className="field" key={key}>
               {label}
               <input
+                name={"basics." + key}
                 maxLength={max}
                 value={basics[key]}
                 onChange={(e) =>
@@ -352,6 +401,7 @@ export function EditorFields({ draft, edit }: { draft: Draft; edit: Edit }) {
               <label className="field">
                 链接名称
                 <input
+                  name={`basics.links.${i}.label`}
                   maxLength={240}
                   value={link.label}
                   onChange={(e) =>
@@ -364,6 +414,7 @@ export function EditorFields({ draft, edit }: { draft: Draft; edit: Edit }) {
               <label className="field">
                 网址
                 <input
+                  name={`basics.links.${i}.url`}
                   type="url"
                   placeholder="https://"
                   maxLength={2048}
@@ -412,6 +463,7 @@ export function EditorFields({ draft, edit }: { draft: Draft; edit: Edit }) {
             <SortableSection
               key={section}
               section={section}
+              target={target?.path.startsWith(section + ".") ? target : undefined}
               content={content}
               mutate={mutate}
               move={move}

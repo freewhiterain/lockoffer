@@ -2,10 +2,11 @@
 
 import React, { useState } from "react";
 import { useRouter } from "next/navigation";
-import { apiRequest } from "@/lib/api";
+import { ApiError, apiRequest } from "@/lib/api";
 import { topicLabel } from "@/lib/format";
 import { Notice } from "@/components/kit";
 import { JobPicker, message, post, tailored } from "./ResumeTools";
+import { fieldPath, hasEditingPrompt, readField } from "./resumeValidation";
 import type { DocumentRecord, Suggestion } from "./templates";
 import css from "./editor.module.css";
 
@@ -16,6 +17,7 @@ type Props = {
   path: string;
   selection?: Selection;
   clear: () => void;
+  locate: (path: string) => void;
   showReview: () => void;
   run: (label: string, action: (current: DocumentRecord) => Promise<void>) => Promise<void>;
   replace: (current: DocumentRecord) => void;
@@ -82,12 +84,45 @@ function Sources({ value, change }: { value: string[]; change: (ids: string[]) =
 
 function SuggestionRow({
   item,
-  decide,
-}: {
-  item: Suggestion;
-  decide: (action: "accept" | "reject", edited?: string) => void;
-}) {
+  draft,
+  locate,
+  path,
+  run,
+  replace,
+  clear,
+}: Pick<Props, "draft" | "locate" | "path" | "run" | "replace" | "clear"> & { item: Suggestion }) {
   const [text, setText] = useState(item.suggested_text ?? "");
+  const [rejection, setRejection] = useState("");
+  const stale = item.section_path &&
+    readField(draft.content_json, fieldPath(item.section_path)) !== item.original_text;
+  const edited = text !== item.suggested_text;
+  const missingMetric = item.suggestion_type === "metric_missing" &&
+    text.trim() === (item.suggested_text ?? "").trim();
+  let warning = rejection;
+  if (stale) warning = "原文已修改或删除，请重新诊断。";
+  else if (hasEditingPrompt(text)) warning = "请先移除编辑提示，补充有依据的内容后再采纳。";
+  else if (missingMetric) warning = "这项指标缺少依据，请先修改建议，或在正文中填写实测结果。";
+  function decide(action: "accept" | "reject") {
+    void run("正在处理建议", async (current) => {
+      try {
+        const result = await post<{ resume: DocumentRecord | null }>(
+          path + "/suggestions/" + item.id + "/decide",
+          { action, edited_text: action === "accept" && edited ? text : undefined },
+        );
+        replace({
+          ...(result.resume ?? current),
+          pending_suggestions: current.pending_suggestions?.filter((s) => s.id !== item.id),
+        });
+        if (result.resume) clear();
+      } catch (error) {
+        if (action === "accept" && error instanceof ApiError && error.status === 422) {
+          setRejection(message(error));
+          return;
+        }
+        throw error;
+      }
+    });
+  }
   return (
     <article className={"stack " + css.result}>
       <h3>{item.reason}</h3>
@@ -107,18 +142,27 @@ function SuggestionRow({
           rows={4}
           value={text}
           maxLength={1600}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            setText(e.target.value);
+            setRejection("");
+          }}
         />
       </label>
       {text.length > 1600 && <p className="error">请精简到 1600 字以内。</p>}
+      {warning && <p role="alert" className="error">{warning}</p>}
       <div className="row">
         <button
           className="button"
-          disabled={!text.trim() || text.length > 1600}
-          onClick={() => decide("accept", text === item.suggested_text ? undefined : text)}
+          disabled={!text.trim() || text.length > 1600 || !!warning}
+          onClick={() => decide("accept")}
         >
-          {text === item.suggested_text ? "采纳" : "采纳修改稿"}
+          {edited ? "采纳修改稿" : "采纳"}
         </button>
+        {warning && !stale && item.section_path && (
+          <button className="button secondary" onClick={() => locate(item.section_path)}>
+            去正文修改
+          </button>
+        )}
         <button className="button secondary" onClick={() => decide("reject")}>
           忽略
         </button>
@@ -133,6 +177,7 @@ export function Coach({
   path,
   selection,
   clear,
+  locate,
   showReview,
   run,
   replace,
@@ -218,21 +263,12 @@ export function Coach({
             <SuggestionRow
               key={item.id}
               item={item}
-              decide={(action, edited_text) =>
-                void run("正在处理建议", async (current) => {
-                  const result = await post<{ resume: DocumentRecord | null }>(
-                    path + "/suggestions/" + item.id + "/decide",
-                    { action, edited_text },
-                  );
-                  replace({
-                    ...(result.resume ?? current),
-                    pending_suggestions: current.pending_suggestions?.filter(
-                      (s) => s.id !== item.id,
-                    ),
-                  });
-                  if (result.resume) clear();
-                })
-              }
+              draft={draft}
+              locate={locate}
+              path={path}
+              run={run}
+              replace={replace}
+              clear={clear}
             />
           ))}
         </div>

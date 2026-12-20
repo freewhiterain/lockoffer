@@ -1,10 +1,11 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Scissors, Undo2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, Headphones, Pause, Scissors, Undo2 } from "lucide-react";
 import { Loading, Notice } from "@/components/kit";
 import { ApiError } from "@/lib/api";
 import { formatClock } from "@/lib/format";
 import { post, useData, useTask } from "./shared";
 import SegmentSplitter from "./SegmentSplitter";
+import { segmentTimes, useRecordingPlayback, type Playback } from "./useRecordingPlayback";
 import s from "./practice.module.css";
 import t from "./transcript.module.css";
 
@@ -72,6 +73,8 @@ function checkOrder(entries: Entry[]) {
 const SegmentRow = memo(function SegmentRow({
   segment,
   parts,
+  playback,
+  listen,
   splitting,
   disabled,
   edit,
@@ -79,12 +82,18 @@ const SegmentRow = memo(function SegmentRow({
 }: {
   segment: Segment;
   parts: Part[];
+  playback?: Playback;
+  listen: (segment: Segment) => void;
   splitting: boolean;
   disabled: boolean;
   edit: (id: number, parts: Part[]) => void;
   split: (id?: number) => void;
 }) {
   const { id, start_seconds, end_seconds, speaker, text } = segment;
+  const timed = segmentTimes(segment);
+  const playing = playback?.phase === "playing";
+  const loading = playback?.phase === "loading";
+  const action = loading ? "加载中" : playing ? "暂停" : playback?.phase === "paused" ? "继续" : timed ? "回听" : "试听";
   const trigger = useRef<HTMLButtonElement>(null);
   const chars = useMemo(() => Array.from(text), [text]);
   function close() {
@@ -99,8 +108,17 @@ const SegmentRow = memo(function SegmentRow({
     <li className={t.segment} id={"segment-" + id}>
       <div className={t.meta}>
         <strong>第 {id} 段</strong>
-        <span>{formatClock(Math.floor(start_seconds))} – {formatClock(Math.floor(end_seconds))}</span>
+        {timed && <span>{formatClock(Math.floor(start_seconds))} – {formatClock(Math.floor(end_seconds))}</span>}
         {speaker && <span>{speaker}</span>}
+        <button
+          className={s.link}
+          aria-label={action + (timed ? "第 " + id + " 段" : "完整录音")}
+          disabled={disabled || loading}
+          onClick={() => listen(segment)}
+        >
+          {playing ? <Pause size={14} /> : <Headphones size={14} />}
+          {action}{!timed && action === "试听" && "完整录音"}
+        </button>
         {chars.length > 1 && (
           <button
             ref={trigger}
@@ -114,6 +132,7 @@ const SegmentRow = memo(function SegmentRow({
           </button>
         )}
       </div>
+      {playback?.error && <p role="status" className={s.warn}>{playback.error}</p>}
       {splitting ? (
         <SegmentSplitter id={id} text={text} cuts={parts.map((p) => p.start)} onCut={cut} onClose={close} />
       ) : parts.map(({ start, role }, index) => {
@@ -170,6 +189,7 @@ export default function TranscriptReview({
   onBack: () => void;
 }) {
   const path = "/reviews/" + encodeURIComponent(sessionId);
+  const { audio, status, toggle, stop } = useRecordingPlayback(path);
   const { data, error, reload } = useData<Transcript>(path + "/transcript");
   const [edits, setEdits] = useState<Edits>({});
   const [splitting, setSplitting] = useState<number>();
@@ -221,6 +241,7 @@ export default function TranscriptReview({
   }
   function confirm() {
     if (!data || !segments.length || target || locked || splitting) return;
+    stop();
     void task.run(async () => {
       try {
         const job = await post<ReviewJob>(path + "/confirm-transcript", {
@@ -240,6 +261,7 @@ export default function TranscriptReview({
   }
   return (
     <div className={"page " + s.workspace}>
+      <audio ref={audio} preload="none" hidden />
       <header className="heading">
         <h1 ref={title} tabIndex={-1} className={t.title}>核对转写</h1>
         <button className="button secondary" onClick={onBack} disabled={task.busy}>
@@ -296,6 +318,8 @@ export default function TranscriptReview({
               <SegmentRow
                 key={segment.id}
                 segment={segment}
+                playback={status?.id === segment.id ? status : undefined}
+                listen={toggle}
                 parts={edits[segment.id] ?? unsplit}
                 splitting={splitting === segment.id}
                 disabled={locked}

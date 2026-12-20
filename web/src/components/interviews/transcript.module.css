@@ -30,7 +30,7 @@
   font-size: 12px;
   margin-bottom: 4px;
 }
-.meta button {
+.meta button:first-of-type {
   margin-left: auto;
 }
 .meta button,
@@ -126,6 +126,15 @@
   }
 }
 @media (max-width: 480px) {
+  .meta {
+    gap: 2px 8px;
+  }
+  .meta span:nth-of-type(2) {
+    max-width: 60px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .splitter {
     padding: 12px;
   }

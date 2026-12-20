@@ -8,6 +8,7 @@ import UploadPage from "@/app/(workspace)/reviews/upload/page";
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -43,12 +44,14 @@ function mockReview({
       { session_kind: "mock_interview", id: "mock", status: "failed" },
     ],
   }),
+  recording,
   upload = original,
   get = () => ok(transcript),
   confirm = () => ok(scoring),
   poll = () => ok({ status: "completed", progress: 100, result: scoring }),
 }: {
   history?: () => Response;
+  recording?: (init?: RequestInit) => Response | Promise<Response>;
   upload?: typeof original;
   get?: () => Response;
   confirm?: () => Response | Promise<Response>;
@@ -65,6 +68,7 @@ function mockReview({
         progress: 45,
         result: { session_id: "review", needs_confirmation: true, reason: "speaker_labels" },
       });
+    if (url.endsWith("/reviews/review/recording") && recording) return recording(init);
     if (url.endsWith("/reviews/review/transcript")) return get();
     if (url.endsWith("/reviews/review/confirm-transcript")) return confirm();
     if (url.endsWith("/jobs/score")) return poll();
@@ -377,5 +381,88 @@ describe("录音复盘转写核对", () => {
     expect(screen.getByRole("button", { name: "核对转写" })).toBeEnabled();
     await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
     expect(refreshes).toBe(3);
+  });
+});
+
+
+describe("录音核对回听", () => {
+  function setupAudio() {
+    const create = vi.fn(() => "blob:test");
+    const revoke = vi.fn();
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL = create;
+      static revokeObjectURL = revoke;
+    });
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+    const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+    return { create, revoke, play, pause };
+  }
+  it("只按需读取一次，能暂停、继续、跳到指定片段并在结束时停止", async () => {
+    const user = userEvent.setup();
+    const { create, revoke, play, pause } = setupAudio();
+    const recording = vi.fn(() => new Response("audio"));
+    mockReview({ recording });
+    const view = await openHistory(user);
+    const audio = view.container.querySelector("audio")!;
+    const click = async (name: string) => user.click(await screen.findByRole("button", { name }));
+    expect(recording).not.toHaveBeenCalled();
+    await click("回听第 1 段");
+    audio.currentTime = 0.6;
+    await click("暂停第 1 段");
+    expect(pause).toHaveBeenCalled();
+    await click("继续第 1 段");
+    expect(audio.currentTime).toBe(0.6);
+    await click("回听第 2 段");
+    expect(audio.currentTime).toBe(1.5);
+    expect(recording).toHaveBeenCalledTimes(1);
+    expect(play).toHaveBeenCalledTimes(3);
+    expect(create).toHaveBeenCalledTimes(1);
+    audio.currentTime = 2.76;
+    fireEvent.timeUpdate(audio);
+    expect(screen.getByRole("button", { name: "回听第 2 段" })).toBeEnabled();
+    view.unmount();
+    expect(revoke).toHaveBeenCalledWith("blob:test");
+  });
+
+  it("加载时切换只播放最后选择的片段，离开页面取消请求", async () => {
+    const user = userEvent.setup();
+    const { play } = setupAudio();
+    let finish!: (response: Response) => void;
+    let signal: AbortSignal | null | undefined;
+    const recording = vi.fn((init?: RequestInit) => {
+      signal = init?.signal;
+      return new Promise<Response>((resolve) => { finish = resolve; });
+    });
+    mockReview({ recording });
+    const view = await openHistory(user);
+    await user.click(await screen.findByRole("button", { name: "回听第 1 段" }));
+    await user.click(screen.getByRole("button", { name: "回听第 2 段" }));
+    expect(recording).toHaveBeenCalledTimes(1);
+    await act(async () => finish(new Response("audio")));
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(view.container.querySelector("audio")!.currentTime).toBe(1.5);
+    view.unmount();
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it("没有时长时可试听整段，下载失败仍可标记并重试", async () => {
+    const user = userEvent.setup();
+    setupAudio();
+    const recording = vi.fn().mockResolvedValueOnce(fail("不可用", 503))
+      .mockResolvedValueOnce(new Response("audio"));
+    mockReview({ recording, get: () => ok({ ...transcript, segments: [
+      { ...transcript.segments[0], start_seconds: 0, end_seconds: 0 },
+      transcript.segments[1],
+    ] }) });
+    await openHistory(user);
+    const button = await screen.findByRole("button", { name: "试听完整录音" });
+    await user.click(button);
+    expect(await screen.findByText(/原录音无法播放/)).toBeVisible();
+    await user.click(choice(1, "提问"));
+    await user.click(button);
+    expect(await screen.findByRole("button", { name: "暂停完整录音" })).toBeEnabled();
+    expect(choice(1, "提问")).toBeChecked();
+    expect(recording).toHaveBeenCalledTimes(2);
   });
 });

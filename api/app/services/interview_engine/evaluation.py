@@ -166,13 +166,20 @@ def _compact(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
 
 
+_MOVE_ON = r"(?:咱们|我们)?请?(?:直接)?(?:换到?|进入|问|跳到)?下一题吧?"
+_DECLINE = re.compile(
+    rf"{_MOVE_ON}|请?(?:直接)?跳过(?:这道?题)?吧?"
+    r"|(?:这道?题|(?:剩下|余下)(?:的|这|那)?(?:一?[项栏位点]|部分)?)?"
+    r"我?(?:真的|确实|完全|暂时|也|就)?"
+    r"(?:不会|不知道|不清楚|不太清楚|没学过|想不起来|答不上来|跳过|不做判断"
+    r"|不(?:想)?(?:继续)?(?:回?答|补充)(?:这道?题)?)"
+    rf"了?吧?(?:{_MOVE_ON}|请?跳过)?"
+)
+
+
 def _declines_followup(answer: str) -> bool:
-    return bool(
-        re.fullmatch(
-            r"(?:这(?:道)?题)?(?:我)?(?:真的|确实|完全|暂时|也)?(?:不会|不知道|不清楚|不太清楚|没学过|想不起来|答不上来|跳过)(?:了|吧)?(?:请)?(?:下一题|跳过)?",
-            _compact(answer),
-        )
-    )
+    # Match the entire utterance. A candidate may discuss skipping a step in an algorithm.
+    return _DECLINE.fullmatch(_compact(answer)) is not None
 
 
 @dataclass(frozen=True)

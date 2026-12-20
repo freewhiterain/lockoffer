@@ -11,6 +11,7 @@ from app.providers.llm import OpenAICompatibleProvider, live_grading_client
 from app.services.interview_engine.evaluation import (
     TurnEvalLLMResult,
     TurnGuidance,
+    checked_followup,
     evaluate_answer_with_llm,
 )
 from app.services.interview_engine.sessions import _next_followup
@@ -96,6 +97,7 @@ async def test_only_official_flash_live_structured_call_can_skip_thinking(url, m
         ({}, True, False),
         ({"followups": [{"question": "验证什么？", "answer": "看延迟。"}]}, False, True),
         ({"followups": [{"question": "验证什么？", "answer": "我不知道。"}]}, False, False),
+        ({"followups": [{"question": "验证什么？", "answer": "请直接换下一题。"}]}, False, False),
         (
             {
                 "followups": [
@@ -176,3 +178,27 @@ def test_local_hints_obey_the_same_boundaries_as_live_questions(text, hint, expe
     turn = InterviewTurn(question_text="你是如何定位慢查询的？", followups_json=[])
     guidance = TurnGuidance([], [hint], None)
     assert _next_followup(turn, text, 0, None, guidance) == expected
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "下一题。",
+        "请跳过这道题吧。",
+        "我不想继续答这题了，换下一题吧。",
+        "剩下这项我不补充了，请直接下一题。",
+        "余下那一栏我就不答了，咱们换下一题吧。",
+        "剩下这位我不做判断了，请问下一题。",
+        "这道题我确实不会，请跳过。",
+    ],
+)
+def test_explicit_end_overrides_a_proposed_followup(reply):
+    assert checked_followup("如何验证？", ["你会怎么解决？"], reply) is None
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["我不会跳过校验。", "跳过空行，进入下一题。", "暂时不清楚，但能先看日志。", "不要换下一题。"],
+)
+def test_discussing_a_skip_is_not_a_request_to_end(reply):
+    assert checked_followup("如何验证？", ["你会怎么解决？"], reply) == "如何验证？"

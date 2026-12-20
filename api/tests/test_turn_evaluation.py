@@ -3,15 +3,28 @@
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from uuid import uuid4
 
 import httpx
 import pytest
 from fastapi import BackgroundTasks
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.core.database import get_db_session
+from app.core.jobs import execute_async_job
 from app.core.responses import APIError
-from app.models import InterviewSession, InterviewTurn, User
+from app.core.security import create_token
+from app.main import app
+from app.models import (
+    AsyncJob,
+    InterviewSession,
+    InterviewTurn,
+    MemoryObservation,
+    MemorySource,
+    User,
+)
 from app.providers.llm import MockLLMProvider
 from app.services.interview_engine import sessions
 from app.services.interview_engine.mistakes import list_mistakes
@@ -121,6 +134,83 @@ async def test_pending_evaluation_does_not_block_other_connections_or_charge_twi
         row = await reader.get(InterviewTurn, target["turn_id"])
         assert row.answer_text == "原回答"
         assert row.evaluation_id is None and row.evaluation_expires_at is None
+
+
+async def test_duplicate_followup_and_concurrent_finish_write_one_observation(
+    practice, monkeypatch
+):
+    factory, target = practice
+    original, question = "我先检查执行计划。", "怎么验证优化效果？"
+    reply = "用同一批查询对比优化前后的 P99 延迟。"
+    async with factory.begin() as db:
+        row = await db.get(InterviewTurn, target["turn_id"])
+        row.topic_key = "mysql.optimization"
+        row.answer_text = original
+        row.followups_json = [{"question": question, "answer": ""}]
+
+    # Each HTTP request and the real memory worker must commit independently.
+    finish_barrier = None
+
+    async def request_session():
+        async with factory() as db:
+            if finish_barrier is not None:
+                await db.connection()
+                await finish_barrier.wait()
+            yield db
+
+    model = PausedModel()
+    monkeypatch.setattr(sessions, "_evaluation_provider", lambda _: model)
+    monkeypatch.setitem(app.dependency_overrides, get_db_session, request_session)
+    monkeypatch.setattr(
+        "app.services.memory_recalculation.execute_async_job",
+        partial(execute_async_job, session_factory=factory),
+    )
+    token = create_token(str(target["user_id"]), token_type="access")
+    path = f"/api/v1/interviews/sessions/{target['session_id']}"
+    answer = f"{path}/turns/{target['turn_id']}/answer"
+    payload = {"answer_text": reply, "expected_followup_index": 1}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {token}"},
+    ) as client:
+        async with asyncio.timeout(8), asyncio.TaskGroup() as tasks:
+            winner = tasks.create_task(client.post(answer, json=payload))
+            await model.started.wait()
+            duplicate = await client.post(answer, json=payload)
+            premature = await client.post(f"{path}/finish")
+            for rejected in (duplicate, premature):
+                assert rejected.status_code == 409 and rejected.json()["code"] == 40901
+                assert "评分" in rejected.json()["message"]
+            assert not winner.done() and model.calls == 1
+            async with factory() as db:
+                assert await db.scalar(select(MemorySource.id)) is None
+                assert await db.scalar(select(AsyncJob.id)) is None
+            model.resume.set()
+        response = winner.result()
+        assert response.status_code == 200 and "event: turn_complete" in response.text
+        assert model.calls == 1
+
+        # Both finish requests have their own connection before either can settle.
+        finish_barrier = asyncio.Barrier(2)
+        async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+            finishes = [tasks.create_task(client.post(f"{path}/finish")) for _ in range(2)]
+        assert all(task.result().status_code == 200 for task in finishes)
+        first, second = [task.result().json()["data"] for task in finishes]
+        assert first["report"] == second["report"]
+        (job_id,) = [r["memory_job_id"] for r in (first, second) if r["memory_job_id"]]
+
+    async with factory() as db:
+        row = await db.get(InterviewTurn, target["turn_id"])
+        assert row.answer_text == f"{original}\n{reply}" and row.score == 90
+        assert row.followups_json == [{"question": question, "answer": reply}]
+        assert row.evaluation_id is None and row.evaluation_expires_at is None
+        job = (await db.scalars(select(AsyncJob))).one()
+        assert str(job.id) == job_id and job.status == "completed"
+        source = (await db.scalars(select(MemorySource))).one()
+        assert source.ref_id == target["session_id"] and source.version == 1
+        evidence = (await db.scalars(select(MemoryObservation))).one()
+        assert evidence.source_id == source.id and evidence.quote == reply
 
 
 async def test_cancel_releases_lease_without_saving_partial_answer(evaluating):

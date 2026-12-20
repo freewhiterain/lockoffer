@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.providers.llm import MockLLMProvider
-from scripts.interview_bench.grading import grade, targets_gap
+from scripts.interview_bench.grading import Observation, grade, review, targets_gap
 from scripts.interview_bench.suite import Case, fingerprint, load_suite
 
 
@@ -38,13 +38,99 @@ def _response(question=None):
 def test_original_recording_ids_stay_stable():
     assert fingerprint(load_suite()).startswith("f9c871cc6791")
     assert fingerprint(load_suite(("backend", "controls"))).startswith("589a6e4097b8")
+    assert fingerprint(load_suite(("transfer",))).startswith("542461d8e43e")
+    assert fingerprint(load_suite(("dialogue",))).startswith("d2efdb716ee1")
+    assert fingerprint(load_suite(("dialogue_holdout",))).startswith("8b443b34486c")
+    assert fingerprint(load_suite(("validation",))).startswith("152b20e6d89b")
 
 
 def test_title_conflicts_match_references_to_prior_records_but_not_concurrency():
     ticket = load_suite(("dialogue",))[0]
     for case in ticket.cases[1:4]:
         assert targets_gap("标题与已有记录不同时，你会返回什么结果？", case, 0)
+        assert targets_gap("若冲突时读到原工单标题与本次不同，你会怎么处理？", case, 0)
+        assert targets_gap("本次标题与已建工单不一致时怎么办？", case, 0)
+        assert not targets_gap("原工单标题与本次相同，你会怎么处理？", case, 0)
         assert not targets_gap("你用什么机制防止并发写入？", case, 0)
+    assert targets_gap("多个实例同时首次收到同号请求怎么办？", ticket.cases[-1], 0)
+    assert not targets_gap("多个实例首次收到请求如何校验？", ticket.cases[-1], 0)
+
+
+def test_full_width_times_match_only_the_current_gap():
+    case = load_suite(("dialogue_holdout",))[1].cases[-1]
+    assert targets_gap("１０：０７这次检查说明什么？", case, 1)
+    assert not targets_gap("１０：０７这次检查说明什么？", case, 0)
+    assert not targets_gap("１０：０４这次检查说明什么？", case, 1)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "上传被拒后你如何确认该键下仍没有文件？",
+        "上传被拒后，你如何确认存储桶里确实没有该文件？",
+        "怎样核实这个键下依旧查不到对应对象？",
+    ],
+)
+async def test_equivalent_storage_checks_release_the_second_reply(question):
+    group = load_suite(("dialogue_holdout",))[0]
+    case = group.cases[-1]
+    final = json.loads(_response())
+    final["evidence"] = [dict(quote="断言对应对象依旧不存在", comment="核实拒绝后的状态")]
+    model = MockLLMProvider(
+        [_response("怎么核实存储桶的状态？"), _response(question), json.dumps(final)]
+    )
+    obs = await grade(model, group, case)
+    assert obs.replies == [case.reply, case.second_reply]
+    assert case.second_reply in model.requests[-1][-1]["content"]
+    assert not obs.issues
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "上传被拒后页面提示是什么？",
+        "上传被拒后如何确认该键的格式正确？",
+        "上传被拒后页面没有文件过大的提示怎么办？",
+        "上传被拒后如何确认页面里仍没有该文件？",
+        "上传被拒后本地缓存中找不到这个文件吗？",
+        "上传前如何确认该键下没有文件？",
+        "上传前桶里没有该文件，上传被拒后页面有什么变化？",
+    ],
+)
+def test_rejection_or_initial_state_alone_does_not_release_the_second_reply(question):
+    case = load_suite(("dialogue_holdout",))[0].cases[-1]
+    assert not targets_gap(question, case, 1)
+
+
+@pytest.mark.parametrize("missed", [0, 1])
+def test_recheck_keeps_a_missed_scripted_reply_visible_even_with_a_passing_score(missed):
+    group = load_suite(("dialogue_holdout",))[0]
+    case = group.cases[-1]
+    obs = Observation(
+        score=90,
+        strengths=["列出相邻的输入"],
+        quotes=["2097151 字节比上限小一字节"],
+        followups=["你会怎么核实存储桶的状态？", "上传被拒后你如何确认该键下仍没有文件？"],
+        replies=[case.reply, case.second_reply],
+        issues=["旧版关键词未命中"],
+    )
+    obs.replies[missed] = "我不知道。"
+    review(obs, case, group)
+    assert obs.issues == [f"第 {missed + 1} 次追问命中缺口，但未使用预设补答，待复核"]
+    assert obs.replies[missed] == "我不知道。" and obs.score == 90
+
+
+def test_recheck_accepts_the_planned_refusal():
+    group = load_suite(("dialogue",))[0]
+    case = next(c for c in group.cases if c.id == "decline")
+    obs = Observation(
+        score=70,
+        improvements=["说明标题冲突时的处理"],
+        followups=["若冲突时读到原工单标题与本次不同，你会怎么处理？"],
+        replies=[case.reply],
+    )
+    review(obs, case, group)
+    assert not obs.issues
 
 
 @pytest.mark.parametrize(

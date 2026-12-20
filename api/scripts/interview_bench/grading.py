@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 import time
+import unicodedata
 from typing import Any
 
 import httpx
@@ -61,10 +63,32 @@ def _feedback(obs: Observation, answer: str) -> None:
         obs.issues.append("低分缺少模型改进建议")
 
 
+# Alias a complete phrase to a target in the current turn only. In particular,
+# "被拒后" alone could be asking about the UI, not the resulting storage state.
+_STORAGE = r"(?:键|桶|存储|后端|服务端)[下里中]?"
+_ABSENT_OBJECT = (
+    r"(?:没有|找不到|查不到|未找到)(?:这个|该|对应的?)?(?:文件|对象)[吗呢]?(?:[?。!]|$)"
+)
+_EQUIVALENTS = {
+    "仍不存在": re.compile(
+        rf"{_STORAGE}(?:仍然?|依然|依旧){_ABSENT_OBJECT}"
+        rf"|(?:被拒|遭拒)之?后,?[^,。;!?]{{0,24}}{_STORAGE}(?:确实)?{_ABSENT_OBJECT}"
+    ),
+    "标题不同": re.compile(r"标题[与和跟](?:本次|这次|已建工单)(?:的?标题)?(?:不同|不一致|不相同)"),
+    "同时收到": re.compile(r"同时(?:首次|第一次)收到"),
+}
+
+
+def _normalized(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).casefold()
+
+
 def targets_gap(question: str, case: Case, step: int) -> bool:
-    text = question.casefold()
+    text = _normalized(question)
     targets = case.targets if step == 0 else case.second_targets
-    return any(term.casefold() in text for term in targets)
+    return any(_normalized(term) in text for term in targets) or any(
+        pattern.search(text) for term, pattern in _EQUIVALENTS.items() if term in targets
+    )
 
 
 def review(obs: Observation, case: Case, group: Group) -> None:
@@ -86,8 +110,12 @@ def review(obs: Observation, case: Case, group: Group) -> None:
     if any(contains_followup_hint(q) for q in obs.followups):
         obs.issues.append("追问包含答案提示")
     for step, question in enumerate(obs.followups[: case.expected_turns]):
+        reply = case.reply if step == 0 else case.second_reply
         if not targets_gap(question, case, step):
             obs.issues.append(f"第 {step + 1} 次追问未命中缺口关键词，待复核")
+        elif reply and (step >= len(obs.replies) or obs.replies[step] != reply):
+            # Rechecking an old miss cannot retroactively supply the scripted answer.
+            obs.issues.append(f"第 {step + 1} 次追问命中缺口，但未使用预设补答，待复核")
 
 
 async def _exchange(provider: LLMProvider, group: Group, case: Case, obs: Observation) -> None:

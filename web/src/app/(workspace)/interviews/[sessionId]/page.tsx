@@ -9,6 +9,7 @@ import { post, useData, useTask } from "@/components/interviews/shared";
 import s from "@/components/interviews/practice.module.css";
 import VoiceAnswer, { type VoicePreferences } from "@/components/interviews/VoiceAnswer";
 import { apiStreamSse, ApiError, type SseEvent } from "@/lib/api";
+import { loadAuthSession } from "@/lib/auth";
 import { confirmedProgress } from "@/lib/interviewProgress";
 import { formatClock, INTERVIEW_TYPE_LABELS, topicLabel } from "@/lib/format";
 import type { InterviewSessionPayload, SpeechSettings } from "@/lib/types";
@@ -28,10 +29,15 @@ function Elapsed() {
 
 export default function InterviewSessionPage() {
   const { sessionId } = useParams<{ sessionId: string }>();
+  const userId = loadAuthSession()?.user.id;
+  return <InterviewSession key={JSON.stringify([userId, sessionId])} sessionId={sessionId} />;
+}
+
+function InterviewSession({ sessionId }: { sessionId: string }) {
   const path = "/interviews/sessions/" + sessionId;
   const router = useRouter();
   const { data, error, reload, replace } = useData<InterviewSessionPayload>(path);
-  const [draft, setDraft] = useState({ key: "", text: "" });
+  const [drafts, setDrafts] = useState<Record<string, { prompt: string; text: string }>>({});
   const [voice, setVoice] = useState<boolean>();
   const lastRead = useRef<string | null>(null);
   const [active, setActive] = useState(false);
@@ -50,10 +56,18 @@ export default function InterviewSessionPage() {
   const { session, turns, current_turn_id } = data;
   const current = turns.find((t) => t.id === current_turn_id);
   const step = current?.followups.length ?? 0;
-  const key = sessionId + "." + current?.id + "." + step;
+  const key = current?.id + "." + step;
   const prompt = current?.followups.at(-1)?.question || current?.question_text || "";
-  const answer = draft.key === key ? draft.text : "";
-  const setAnswer = (text: string) => setDraft({ key, text });
+  const answer = drafts[key]?.text ?? "";
+  const previousDrafts = Object.entries(drafts).filter(([id]) => id !== key);
+  function setAnswer(text: string) {
+    setDrafts((previous) => {
+      const next = { ...previous };
+      if (text) next[key] = { prompt, text };
+      else delete next[key];
+      return next;
+    });
+  }
   const done = turns.filter((t) => t.status === "completed").length;
   const reportPath = "/interviews/" + sessionId + "/report";
   const disabled = task.busy || active;
@@ -159,10 +173,15 @@ export default function InterviewSessionPage() {
           {task.error}
         </Notice>
       )}
-      {task.error && draft.text && draft.key.startsWith(sessionId + ".") && draft.key !== key && (
+      {previousDrafts.length > 0 && (
         <details className="panel stack">
-          <summary>查看上一轮草稿</summary>
-          <p className={s.answer}>{draft.text}</p>
+          <summary>{previousDrafts.length === 1 ? "查看上一轮草稿" : "查看之前的草稿"}</summary>
+          {previousDrafts.map(([id, draft]) => (
+            <div key={id}>
+              <p className="muted">{draft.prompt}</p>
+              <p className={s.answer}>{draft.text}</p>
+            </div>
+          ))}
         </details>
       )}
       <div className="split">

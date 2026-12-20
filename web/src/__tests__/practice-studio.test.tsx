@@ -4,6 +4,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { clearAuthSession, saveAuthSession } from "@/lib/auth";
 import QuestionBankPage from "@/app/(workspace)/question-bank/page";
 
 import Interviews from "@/app/(workspace)/interviews/page";
@@ -12,11 +13,13 @@ import InterviewReport from "@/app/(workspace)/interviews/[sessionId]/report/pag
 import ReviewsPage from "@/app/(workspace)/reviews/page";
 import UploadPage from "@/app/(workspace)/reviews/upload/page";
 
-const nav = vi.hoisted(() => ({ params: new URLSearchParams(), push: vi.fn(), replace: vi.fn() }));
+const nav = vi.hoisted(() => ({
+  params: new URLSearchParams(), push: vi.fn(), replace: vi.fn(), sessionId: "abc",
+}));
 vi.mock("next/navigation", () => ({
   useSearchParams: () => nav.params,
   useRouter: () => nav,
-  useParams: () => ({ sessionId: "abc" }),
+  useParams: () => ({ sessionId: nav.sessionId }),
 }));
 vi.mock("next/link", () => ({
   default: ({ children, href }: { children: React.ReactNode; href: string }) => (
@@ -32,6 +35,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   nav.params = new URLSearchParams();
+  nav.sessionId = "abc";
+  clearAuthSession();
 });
 
 describe("面试题库", () => {
@@ -268,6 +273,7 @@ describe("模拟面试", () => {
     await answer("订单服务");
     await screen.findByText("结果怎样？");
     expect(screen.getByText("订单服务")).toBeInTheDocument();
+    expect(screen.queryByText("查看上一轮草稿")).toBeNull();
     await answer("减少重复下单");
     await screen.findByText(next);
     expect(screen.getByRole("progressbar")).toHaveAttribute("value", "1");
@@ -433,6 +439,66 @@ describe("模拟面试", () => {
       expect(screen.getByText("分析执行计划")).toBeVisible();
     }
   });
+  it.each(["账号", "面试场次"])(
+    "409 后仍在原题，重试读取追问时保留旧稿，切换%s后清空",
+    async (scope) => {
+      const user = userEvent.setup();
+      function signIn(id: string) {
+        saveAuthSession({
+          access_token: "access", refresh_token: "refresh",
+          user: { id, name: id, email: id + "@example.com" },
+        });
+      }
+      signIn("one");
+      const methods: string[] = [];
+      const conflict = "本题正在评分，请稍后刷新进度";
+      let reads = 0;
+      vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+        methods.push(init?.method ?? "GET");
+        if (url.endsWith("/answer")) {
+          return Response.json({ code: 40901, message: conflict }, { status: 409 });
+        }
+        reads += 1;
+        const advanced = reads >= 3;
+        return ok({
+          session: { id: nav.sessionId, status: "active", interview_type: "tech_1" },
+          current_turn_id: "first",
+          turns: [{
+            id: "first", turn_index: 1, status: "active", topic_key: "beh.conflict",
+            question_text: "你怎么找到瓶颈？",
+            followups: advanced ? [{ question: "你怎样验证改进？" }] : [],
+            answer_text: advanced ? "检查慢查询" : null,
+          }],
+        });
+      });
+      const { rerender } = render(<Session />);
+      const answer = () => screen.getByRole("textbox", { name: "你的回答" });
+      await screen.findByText("你怎么找到瓶颈？");
+      await user.type(answer(), "分析执行计划");
+      await user.click(screen.getByRole("button", { name: "提交回答" }));
+      expect(await screen.findByText(conflict)).toBeVisible();
+      expect(answer()).toHaveValue("分析执行计划");
+      expect(screen.queryByText("查看上一轮草稿")).toBeNull();
+
+      await user.click(screen.getByRole("button", { name: "重试" }));
+      expect(await screen.findByText("你怎样验证改进？")).toBeVisible();
+      expect(screen.queryByText(conflict)).toBeNull();
+      expect(answer()).toHaveValue("");
+      expect(screen.getByText("查看上一轮草稿")).toBeVisible();
+      await user.type(answer(), "比较耗时");
+      await user.click(screen.getByText("查看上一轮草稿"));
+      expect(screen.getByText("分析执行计划")).toBeVisible();
+      expect(answer()).toHaveValue("比较耗时");
+      expect(methods).toEqual(["GET", "POST", "GET", "GET"]);
+
+      if (scope === "账号") signIn("two");
+      else nav.sessionId = "other";
+      rerender(<Session />);
+      expect(await screen.findByRole("textbox", { name: "你的回答" })).toHaveValue("");
+      expect(screen.queryByText("查看上一轮草稿")).toBeNull();
+      expect(screen.queryByText("分析执行计划")).toBeNull();
+    },
+  );
   it("跳题携带当前追问序号，版本冲突后显示新追问", async () => {
     const user = userEvent.setup();
     const skips: unknown[] = [];

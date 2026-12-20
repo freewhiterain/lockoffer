@@ -83,9 +83,28 @@ def _normalized(text: str) -> str:
     return unicodedata.normalize("NFKC", text).casefold()
 
 
+def _storage_result_prompt(text: str) -> bool:
+    # The first reply already checked the initial state. A timing word alone
+    # doesn't distinguish a question about a UI error from a storage assertion.
+    phases = re.split(
+        r"(?:被拒绝?|拒绝|遭拒|上传(?:结束|完成)?|请求(?:完成|结束)?|失败)(?:之?后|时)", text
+    )
+    target = phases[-1]
+    if re.search(r"(?:上传|请求|提交)之?前", target):
+        return False
+    return bool(
+        re.search(
+            r"存储|桶|对象|残留|落盘|写入|留存|仍然?不存在|键下|生成文件|留下|再查.{0,8}键",
+            target,
+        )
+    )
+
+
 def targets_gap(question: str, case: Case, step: int) -> bool:
     text = _normalized(question)
     targets = case.targets if step == 0 else case.second_targets
+    if step == 1 and "仍不存在" in targets and not _storage_result_prompt(text):
+        return False
     return any(_normalized(term) in text for term in targets) or any(
         pattern.search(text) for term, pattern in _EQUIVALENTS.items() if term in targets
     )

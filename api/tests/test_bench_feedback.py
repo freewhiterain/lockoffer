@@ -116,7 +116,8 @@ def test_replay_rechecks_old_rows_and_preserves_escaped_hints(tmp_path):
         created_at="now",
         model="mock",
         repeat=1,
-        summary=summarize(rows, 10, 10, 0),
+        # At the minimum scores, refusal and wrong tie at zero in both groups.
+        summary=summarize(rows, 8, 10, 0),
         rows=rows,
     )
     path = tmp_path / "recording.json"

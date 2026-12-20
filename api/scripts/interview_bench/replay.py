@@ -22,11 +22,9 @@ class Recording(StrictModel):
     rows: list[dict] = Field(min_length=1)
 
 
-def _check_summary(saved: Recording) -> None:
+def _check_summary(saved: Recording, ordered: int, pairs: int, unstable: int) -> None:
     # Old issue labels may be stale, but the original counters must agree with the rows.
-    stats = saved.summary
-    expected = summarize(saved.rows, stats["ordered"], stats["pairs"], stats["unstable"])
-    if stats != expected or stats["ordered"] > stats["pairs"]:
+    if saved.summary != summarize(saved.rows, ordered, pairs, unstable):
         raise ValueError("inconsistent recording summary")
 
 
@@ -68,6 +66,7 @@ def read_report(path: Path) -> dict:
             rows.extend(batch)
     if index:
         raise ValueError("unexpected cases")
-    _check_summary(saved)
-    stats = summarize(rows, ordered, pairs, check_repeatability(rows))
+    unstable = check_repeatability(rows)
+    _check_summary(saved, ordered, pairs, unstable)
+    stats = summarize(rows, ordered, pairs, unstable)
     return saved.model_dump(exclude={"summary", "rows"}) | {"rows": rows, "summary": stats}

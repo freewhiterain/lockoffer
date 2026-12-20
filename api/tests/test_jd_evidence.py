@@ -166,3 +166,34 @@ async def test_non_editable_evidence_is_citable_without_offering_a_bullet_rewrit
     result = await analyze_jd_match(data, "使用 MySQL 进行数据库调优", provider=Provider(row))
     [item] = result.needs_clarification
     assert item.section_path == "/skills/0/items" and item.suggested_rewrite is None
+
+
+@pytest.mark.parametrize(
+    ("requirement", "source", "complete"),
+    [
+        ("负责预约服务开发与故障恢复", REDIS, False),
+        ("负责预约服务开发与故障恢复", "参与预约服务开发，处理多次故障恢复。", True),
+        ("负责渠道拓展和合同谈判", "独立负责渠道拓展。", False),
+        ("负责渠道拓展及合同谈判", "负责渠道拓展，并直接负责合同谈判。", True),
+        ("负责数据清洗和特征工程", "仅完成特征工程。", False),
+        ("负责 API 设计与联调", "完成 API 设计，参与前后端联调。", True),
+    ],
+)
+async def test_compound_responsibilities_need_evidence_for_each_part(requirement, source, complete):
+    value = resume()
+    value.projects[0].bullets[0].text = source
+    result = await analyze_jd_match(value, requirement, provider=Provider(hit(1, 1, source)))
+    assert bool(result.matched) == complete
+    if not complete:
+        [item] = result.needs_clarification
+        assert item.evidence_quote == source and item.suggested_rewrite is None
+
+
+async def test_a_skill_list_cannot_verify_practical_experience():
+    data = ResumeContent.model_validate(
+        {"skills": [{"id": "db", "category": "数据库", "items": "MySQL、Redis"}]}
+    )
+    result = await analyze_jd_match(
+        data, "具备 MySQL 生产环境调优经验", provider=Provider(hit(1, 1, "MySQL"))
+    )
+    assert not result.matched and result.needs_clarification[0].section_path == "/skills/0/items"

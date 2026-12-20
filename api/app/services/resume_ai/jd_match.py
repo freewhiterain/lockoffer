@@ -145,6 +145,46 @@ def _gap(
     )
 
 
+def _missing_context(requirement: str, source: Evidence, quote: str) -> str | None:
+    """Keep the cited source visible when the quote only proves part of the job."""
+    if source.path.startswith("/skills/") and re.search(
+        r"经验|实战|生产环境|负责|主导|参与", requirement
+    ):
+        return "技能清单可以说明技术方向，具体实践还需要项目或实习经历佐证。"
+    # Require all explicitly coordinated responsibilities in the cited excerpt.
+    # Equivalent wording can still be confirmed by the user.
+    duties = re.match(r"^(?:独立)?(?:负责|承担|主导|参与)(.+)", requirement)
+    if duties:
+        parts = re.split(r"以及|并且|与|和|及|、", duties[1])
+        if len(parts) > 1 and any(
+            part.strip().casefold() not in quote.casefold() for part in parts
+        ):
+            return "这项职责包含多项工作，当前引文未能逐项对应。请核对你实际参与的部分。"
+    return None
+
+
+def _cited_item(
+    requirement: str, source: Evidence, row: JdDecision
+) -> JdMatchedItem | JdClarificationItem:
+    context = _missing_context(requirement, source, row.quote) if row.status == "matched" else None
+    if row.status == "matched" and not context:
+        return JdMatchedItem(
+            jd_requirement=requirement,
+            section_path=source.path,
+            section_label=source.label,
+            resume_evidence=row.quote,
+        )
+    return JdClarificationItem(
+        jd_requirement=requirement,
+        section_path=source.path,
+        section_label=source.label,
+        current_resume_text=source.text,
+        evidence_quote=row.quote,
+        suggested_rewrite=None if context else _rewrite(source, row),
+        reason=context or row.reason,
+    )
+
+
 def _classify(
     requirement: str, rows: list[JdDecision], evidence: list[Evidence]
 ) -> JdMatchedItem | JdClarificationItem | JdRealGapItem | JdUnresolvedItem:
@@ -170,24 +210,9 @@ def _classify(
     source = evidence[row.evidence_id - 1]
     if _QUALIFIED.search(source.text):
         return unresolved("引用的原文含否定或计划表述，请核对实际参与过的工作。")
-    if row.status == "matched":
-        return JdMatchedItem(
-            jd_requirement=requirement,
-            section_path=source.path,
-            section_label=source.label,
-            resume_evidence=row.quote,
-        )
-    if not row.reason:
+    if row.status == "needs_clarification" and not row.reason:
         return unresolved("没有说明原文还缺少哪些信息。")
-    return JdClarificationItem(
-        jd_requirement=requirement,
-        section_path=source.path,
-        section_label=source.label,
-        current_resume_text=source.text,
-        evidence_quote=row.quote,
-        suggested_rewrite=_rewrite(source, row),
-        reason=row.reason,
-    )
+    return _cited_item(requirement, source, row)
 
 
 def _assemble(

@@ -42,7 +42,9 @@ uv run --locked python -m scripts.interview_bench --live --mode voice --repeat 2
 uv run --locked python -m scripts.interview_bench --live --mode voice --suite dialogue --out ../../output/dialogue
 uv run --locked python -m scripts.interview_bench --live --mode text --suite holdout --out ../../output/holdout
 uv run --locked python -m scripts.interview_bench --live --mode text --suite validation --out ../../output/validation
+uv run --locked python -m scripts.interview_bench --live --mode voice --suite reserve --repeat 2 --out ../../output/reserve
 uv run --locked python -m scripts.interview_bench --replay ../../output/voice/report.json --strict --out ../../output/review
+uv run --locked python -m scripts.interview_bench.regression ../../output/reserve --strict
 ```
 
 Choose a new output directory each time. Open `report.html` to inspect
@@ -60,12 +62,25 @@ If a live run is interrupted, `partial.jsonl` retains the header and completed
 cases. It cannot serve as a full baseline. Starting a fresh run incurs new
 charges. Usage from interrupted cases may be missing.
 
+To check a directory offline, run the last command with a path to saved
+benchmark results. It recursively reads `report.json` and tagged recordings
+such as `old-fieldwork.json` containing a suite fingerprint. It skips nested
+links, junctions and unrelated logs. It rechecks the original counters,
+including score ordering and repeat stability, without changing the files
+or calling a model. It prints paths and case IDs for review. Report totals
+may include multiple revisions of the same case. Each file is assessed
+independently. Exit 2 signals invalid recordings, an unreadable directory
+or no reports. Recorded model failures return 1, as do review flags in
+strict mode. Otherwise the command returns 0.
+
 - **Data**. The original [fixtures](api/benchmarks/interview) contain 18
   calibration cases and 12 transfer cases across four roles. For comparison
   with earlier recordings, the default `all` still runs these 30 cases.
   Run `dialogue` (10), `holdout` (8) and `validation` (8) separately for
-  corrections, refusals and repairs after one or two follow-ups. All three
-  panels have now informed development. Use fresh cases to test transfer. Expected
+  corrections, refusals and repairs after one or two follow-ups. Additional
+  panels `fieldwork` (12), `confirmation` (10) and `reserve` (10) cover
+  seven more occupations. These panels have already been evaluated.
+  Use fresh cases to test transfer. Expected
   scores, reasons and targets stay local. Only the question, answer, optional
   rubric and prior exchanges go to the application grading function.
 - **Scoring**. The grader selects a band on open questions. With a rubric it
@@ -80,7 +95,9 @@ charges. Usage from interrupted cases may be missing.
   A case makes at most three calls including follow-ups. The scripted candidate
   gives a scripted reply only when the current question matches that
   step's target terms. Otherwise it declines, so a missed synonym can
-  change the conversation and score. A rejected
+  change the conversation and score. A replay can recognize a previously
+  missed phrase but keeps the actual reply and flags the missing exchange.
+  A rejected
   follow-up, malformed output or timeout cannot count as a final grade.
 - **Interpretation**. The six answer levels and score intervals are provisional
   labels. Review ties, inversions, missing advice and unsupported quotes.
@@ -148,6 +165,10 @@ on session creation or dictation finish frames.
   options enabled, reading a question can also prepare a separate dictation
   connection for up to 15 seconds (eight per worker, one per account).
   The dictation handshake does not access the microphone or start recognition.
+  For a typed reply, an authorized playback request may claim that unused
+  connection, even while the handshake is in progress. It must match the
+  user, session, turn and follow-up. A microphone that already claimed the
+  connection keeps it. Started speech tasks are never transferred.
   Both pools check the session, question and follow-up before use. A worker
   without a matching connection can establish its own. Once requested,
   a pending handshake gets up to three more seconds before cancellation

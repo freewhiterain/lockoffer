@@ -12,7 +12,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.core.config import get_settings
-from app.providers.llm import LLMProvider, create_llm_provider
+from app.providers.llm import LLMProvider, OpenAICompatibleProvider, create_llm_provider
 from app.services.interview_engine.assessment import (
     GRADING_SCALE,
     Band,
@@ -258,6 +258,15 @@ async def evaluate_answer_with_llm(
             ),
         },
     ]
+    if isinstance(llm_provider, OpenAICompatibleProvider) and llm_provider.uses_live_flash(
+        settings.llm_model_fast
+    ):
+        messages[0]["content"] += (
+            "\n实时面试，请用单行紧凑JSON，不加缩进或字段间空格。"
+            "assessed_requirement 按原题必答项各写一组极短事实或缺、错，每组约8字。"
+            "missing_point 仅写最短缺口词组或null。附加项只影响采分，不写入缺口或追问。"
+            "保留引文内原有的空格和标点。"
+        )
     decision = await asyncio.wait_for(
         llm_provider.complete_structured(
             messages,

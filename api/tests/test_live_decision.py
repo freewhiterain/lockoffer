@@ -5,10 +5,14 @@ import json
 import httpx
 import pytest
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.models import InterviewTurn
 from app.providers.llm import OpenAICompatibleProvider, live_grading_client
-from app.services.interview_engine.evaluation import TurnEvalLLMResult, TurnGuidance
+from app.services.interview_engine.evaluation import (
+    TurnEvalLLMResult,
+    TurnGuidance,
+    evaluate_answer_with_llm,
+)
 from app.services.interview_engine.sessions import _next_followup
 
 
@@ -69,6 +73,8 @@ async def test_only_official_flash_live_structured_call_can_skip_thinking(url, m
             reasoning_effort=effort,
         )
         live = original.for_live_turn()
+        assert live.uses_live_flash(model) is fast
+        assert not original.uses_live_flash(model)
         for provider in [live, original]:
             await provider.complete_structured([], response_model=TurnEvalLLMResult)
         await live.complete([])
@@ -82,6 +88,43 @@ async def test_only_official_flash_live_structured_call_can_skip_thinking(url, m
         assert first == ordinary
         if effort:
             assert first["reasoning_effort"] == effort
+
+
+async def test_compact_voice_instruction_preserves_schema_and_verbatim_evidence(monkeypatch):
+    requests = []
+    quote = "对比 SQL 耗时。"
+    monkeypatch.setattr(get_settings(), "llm_model_fast", "deepseek-flash")
+
+    async def capture(request):
+        requests.append(json.loads(request.content)["messages"])
+        result = dict(
+            needs_followup=False,
+            followup_question=None,
+            score="完整",
+            evidence=[dict(quote=quote, comment="核对耗时")],
+            improvements=[],
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(result)}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(capture)) as http:
+        client = OpenAICompatibleProvider(
+            api_key="test",
+            default_model="deepseek-flash",
+            base_url="https://api.deepseek.com",
+            http_client=http,
+        )
+        for provider in (client.for_live_turn(), client):
+            result = await evaluate_answer_with_llm(
+                llm_provider=provider, question_text="如何验证？", answer_text=quote
+            )
+            assert result.score == 90 and result.strength_quotes == [quote]
+    live, normal = requests
+    assert "单行紧凑JSON" in live[0]["content"] and "单行紧凑JSON" not in normal[0]["content"]
+    assert (
+        live[0]["content"].split("JSON schema:")[-1]
+        == normal[0]["content"].split("JSON schema:")[-1]
+    )
+    assert live[1] == normal[1] and quote in live[1]["content"]
 
 
 @pytest.mark.parametrize(

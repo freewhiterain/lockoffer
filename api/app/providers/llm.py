@@ -274,6 +274,15 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
             return {}
         return {"Authorization": f"Bearer {self._api_key}"}
 
+    def uses_live_flash(self, model: str) -> bool:
+        """Only the built-in voice grader opts into the low-latency profile."""
+        return (
+            self._interactive
+            and self._reasoning_effort is None
+            and model == "deepseek-flash"
+            and self._base_url in _DEEPSEEK_ENDPOINTS
+        )
+
     def _payload(
         self,
         messages: Sequence[Mapping[str, str]],
@@ -294,13 +303,7 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
         if structured:
             payload["response_format"] = {"type": "json_object"}
         effort = self._reasoning_effort
-        if (
-            self._interactive
-            and structured
-            and effort is None
-            and selected_model == "deepseek-flash"
-            and self._base_url in _DEEPSEEK_ENDPOINTS
-        ):
+        if structured and self.uses_live_flash(selected_model):
             payload["thinking"] = {"type": "disabled"}
             return payload
         if effort is None and "deepseek-flash" in selected_model.lower():

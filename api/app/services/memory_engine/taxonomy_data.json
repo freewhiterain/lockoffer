@@ -6,7 +6,7 @@
       "topics": [
         ["mysql.index", "MySQL 索引与回表", "数据库", "mysql", ["B+树", "覆盖索引", "最左前缀", "聚簇索引"]],
         ["mysql.transaction", "事务隔离与 MVCC", "数据库", "mysql", ["隔离级别", "幻读", "Undo Log", "间隙锁", "死锁"]],
-        ["mysql.optimization", "慢查询与分库分表", "数据库", "mysql", ["Explain", "SQL调优", "读写分离", "分表"]],
+        ["mysql.optimization", "慢查询与分库分表", "数据库", "mysql", ["Explain", "SQL调优", "读写分离", "分表", "MySQL 慢查询", "MySQL 慢 SQL"]],
         ["redis.persistence", "Redis 持久化", "缓存与中间件", "redis", ["RDB", "AOF", "混合持久化"]],
         ["redis.consistency", "缓存一致性与三大问题", "缓存与中间件", "redis", ["缓存穿透", "缓存击穿", "缓存雪崩", "双写一致", "延迟双删"]],
         ["redis.distributed_lock", "Redis 分布式锁", "缓存与中间件", "redis", ["Redisson", "RedLock", "SETNX", "看门狗"]],

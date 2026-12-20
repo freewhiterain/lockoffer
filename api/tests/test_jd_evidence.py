@@ -197,3 +197,16 @@ async def test_a_skill_list_cannot_verify_practical_experience():
         data, "具备 MySQL 生产环境调优经验", provider=Provider(hit(1, 1, "MySQL"))
     )
     assert not result.matched and result.needs_clarification[0].section_path == "/skills/0/items"
+
+
+@pytest.mark.parametrize(
+    ("requirement", "expected"),
+    [
+        ("熟悉 MySQL 慢查询优化", "mysql.optimization"),
+        ("掌握 MySQL 慢 SQL 定位", "mysql.optimization"),
+        ("有 MongoDB 慢查询优化经验", None),
+    ],
+)
+async def test_slow_query_gap_must_belong_to_the_right_database(requirement, expected):
+    result = await analyze_jd_match(resume(), requirement, provider=Provider(gap(1)))
+    assert result.real_gaps[0].topic_key == expected

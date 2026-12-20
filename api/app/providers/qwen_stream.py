@@ -285,11 +285,10 @@ def _split_pcm(audio: bytes, *, first: bool) -> tuple[bytes, bytes]:
     return audio[:size], audio[size:]
 
 
-async def _close_socket(socket: ClientConnection, *, interrupted: bool = False) -> None:
-    # A cancelled task still owns its slot. Bound the whole closing handshake,
-    # including a blocked write, before the next prompt can claim that slot.
+async def _close_socket(socket: ClientConnection, *, quick: bool = False) -> None:
+    # Bound the whole closing handshake, including a blocked write.
     try:
-        async with asyncio.timeout(0.1 if interrupted else 1.2):
+        async with asyncio.timeout(0.1 if quick else 1.2):
             await socket.close()
     except asyncio.CancelledError:
         socket.transport.abort()
@@ -373,7 +372,10 @@ class QwenStream:
         finally:
             metrics.report()
             if socket is not None:
-                await _close_socket(socket, interrupted=metrics.status == "cancelled")
+                # A confirmed, validated synthesis has no remaining PCM to read.
+                # Avoid holding HTTP EOF and the playback slot for an idle peer.
+                played = model == TTS_MODEL and metrics.status == "completed"
+                await _close_socket(socket, quick=played or metrics.status == "cancelled")
 
     @asynccontextmanager
     async def dictation(self) -> AsyncIterator[Dictation]:

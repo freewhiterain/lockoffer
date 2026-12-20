@@ -381,6 +381,29 @@ async def test_interrupting_playback_does_not_wait_for_task_finished(socket, cap
     assert caplog.records[-1].speech["usage"] is None
 
 
+async def test_complete_audio_releases_stalled_peer_only_after_confirmation(socket, monkeypatch):
+    socket.transport = Mock()
+    socket.queue(event("task-started"), b"aa", b"b", b"c")
+    closing = asyncio.Event()
+
+    async def slow_close():
+        closing.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(socket, "close", slow_close)
+    audio = qwen.QwenStream("test-only").read_aloud("测试")
+    assert await anext(audio) == b"aa"
+    assert await anext(audio) == b"bc"
+    tail = asyncio.create_task(anext(audio, None))
+    await asyncio.sleep(0)
+    assert not tail.done() and not closing.is_set()
+    socket.queue(event("task-finished"))
+    assert await asyncio.wait_for(tail, timeout=0.6) is None
+    assert closing.is_set()
+    socket.transport.abort.assert_called_once()
+    assert socket.opens == 1
+
+
 async def test_interrupted_reader_releases_slot_despite_stalled_close(socket, monkeypatch):
     uid = uuid4()
     started = asyncio.Event()

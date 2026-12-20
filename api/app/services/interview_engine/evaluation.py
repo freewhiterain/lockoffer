@@ -24,6 +24,14 @@ from app.services.interview_engine.assessment import (
 )
 from app.services.interview_engine.blueprint import contains_answer_hint
 from app.services.interview_engine.rubric import usable_rubric
+from app.services.interview_engine.turn_policy import (
+    Finding,
+    check_skipped_calculation,
+    clarification,
+    needs_verification,
+    only_bonus_missing,
+    resolve_band,
+)
 
 
 def supported_strengths(
@@ -88,6 +96,7 @@ class _TurnFeedback(BaseModel):
 
 
 class _OpenTurn(_TurnFeedback):
+    finding: Finding | None = None
     score: Band
 
 
@@ -150,10 +159,56 @@ def _question_key(question: str) -> str:
 
 
 def _resolve_score(
-    decision: _OpenTurn | _WeightedTurn, rubric: list[dict[str, Any]]
+    decision: _OpenTurn | _WeightedTurn,
+    rubric: list[dict[str, Any]],
+    *,
+    remaining: int,
+    repeated: bool,
+    previous: str,
 ) -> TurnEvalLLMResult:
-    score = resolve_score(decision.score, rubric)
-    return TurnEvalLLMResult(**decision.model_dump(exclude={"score"}), score=score)
+    feedback = decision.model_dump(exclude={"score", "finding"})
+    if isinstance(decision, _WeightedTurn):
+        score = resolve_score(decision.score, rubric)
+        if decision.needs_followup and only_bonus_missing(decision.score, rubric):
+            feedback.update(
+                needs_followup=False, followup_question=None, missing_point=None, improvements=[]
+            )
+        elif decision.needs_followup and all(mark == "无" for mark in decision.score):
+            feedback.update(needs_followup=False, followup_question=None, evidence=[])
+            if not decision.improvements:
+                feedback["improvements"] = ["请先说明原题涉及的基本概念，再结合题目给出具体做法。"]
+        return TurnEvalLLMResult(**feedback, score=score)
+    missing = (decision.missing_point or "").strip().casefold() not in {
+        "",
+        "无",
+        "null",
+        "无缺口",
+        "无缺失",
+        "无缺项",
+        "无遗漏",
+        "不适用",
+    }
+    band = resolve_band(decision.score, decision.finding, missing)
+    if not decision.needs_followup:
+        question = clarification(
+            band=band,
+            finding=decision.finding,
+            missing=missing,
+            remaining=remaining,
+            repeated=repeated,
+            previous=previous,
+        )
+        if question:
+            feedback.update(
+                needs_followup=True,
+                followup_question=question,
+                evidence=[],
+                improvements=[],
+                review_hint=None,
+            )
+        elif band != decision.score and not decision.improvements:
+            feedback.update(improvements=["请逐项对照题目条件，补充遗漏的步骤并复核最后的结论。"])
+    return TurnEvalLLMResult(**feedback, score=resolve_score(band, []))
 
 
 def _after_first_reply(remaining: int) -> str:
@@ -223,12 +278,23 @@ async def evaluate_answer_with_llm(
 
     exchanges = followups or []
     remaining = max(0, 2 - len(exchanges))
-    if _declines_followup(exchanges[-1]["answer"] if exchanges else answer_text):
+    latest = exchanges[-1]["answer"] if exchanges else answer_text
+    declined = _declines_followup(latest)
+    if declined:
         remaining = 0
     criteria = usable_rubric(rubric)
     instructions = score_instruction(len(criteria))
     if criteria:
         instructions += "若所有项均为无，仍要逐项填无，直接结算，不追问。"
+    else:
+        instructions += (
+            "\n有唯一结果的任务，先按题干独立核算，逐项比较最终值、次序和约束。不要照抄答卷代替核对。"
+            "assessed_requirement 只记候选人实际所答。finding 选一致、缺项、矛盾、仅现状或不适用。"
+            "有局部矛盾且仍可追问时，聚焦这项核对，不透露答案。只描述现状，没有给出原题要求的决策或对策时，"
+            "finding=仅现状，score=仅分析。即使分析全对也不能评为可行但漏项。"
+            "最后一次答复仅拒答时，仍按之前内容判断有没有明确给出决策。"
+            "score 只允许原有中文档名，追问时也必须填。"
+        )
     untrusted_payload = (
         json.dumps(
             {
@@ -314,6 +380,12 @@ async def evaluate_answer_with_llm(
                 "若涉及顺序，先按约束列出应有的完整顺序再逐位比较，不能只比较选中的对象。"
                 "局部结论违反任一条件都算未解决，必须请对方核对这处矛盾，不提前给建议或终分。"
             )
+        if (
+            not criteria
+            and not declined
+            and needs_verification(question_text, followup=bool(exchanges))
+        ):
+            llm_provider = llm_provider.for_verification()
     decision = await asyncio.wait_for(
         llm_provider.complete_structured(
             messages,
@@ -326,4 +398,18 @@ async def evaluate_answer_with_llm(
         ),
         timeout=12.0,
     )
-    return _resolve_score(decision, criteria)
+    repeated = bool(exchanges) and _compact(exchanges[-1]["answer"]) in {
+        _compact(answer_text),
+        *(_compact(f["answer"]) for f in exchanges[:-1]),
+    }
+    if declined and not criteria:
+        decision.improvements, decision.review_hint = check_skipped_calculation(
+            question_text, decision.improvements, decision.review_hint
+        )
+    return _resolve_score(
+        decision,
+        criteria,
+        remaining=remaining,
+        repeated=repeated,
+        previous=exchanges[-1]["question"] if exchanges else "",
+    )

@@ -261,6 +261,12 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
             client._http_client = pool
         return client
 
+    def for_verification(self) -> OpenAICompatibleProvider:
+        """Use the configured reasoning level on this call, keeping the pooled client."""
+        client = copy(self)
+        client._interactive = False
+        return client
+
     @asynccontextmanager
     async def _client(self) -> AsyncIterator[httpx.AsyncClient]:
         if self._http_client is not None:

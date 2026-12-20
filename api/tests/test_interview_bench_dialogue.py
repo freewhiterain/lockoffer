@@ -42,6 +42,47 @@ def test_original_recording_ids_stay_stable():
     assert fingerprint(load_suite(("dialogue",))).startswith("d2efdb716ee1")
     assert fingerprint(load_suite(("dialogue_holdout",))).startswith("8b443b34486c")
     assert fingerprint(load_suite(("validation",))).startswith("152b20e6d89b")
+    assert fingerprint(load_suite(("fieldwork",))).startswith("81185b31d675")
+    assert fingerprint(load_suite(("confirmation",))).startswith("f194e2915181")
+
+
+def test_submission_method_can_be_identified_by_quoting_the_original_clause():
+    group = load_suite(("confirmation",))[0]
+    case = next(c for c in group.cases if c.id == "two_turns")
+    prompt = "校样上“纸稿可送到编辑部”这一项，按定稿应改成什么？"
+    assert targets_gap(prompt, case, 0)
+    assert targets_gap("“纸质稿件送到编辑部”这句话怎么修改？", case, 0)
+    assert not targets_gap("纸稿上的字数改成多少字？", case, 0)
+    assert not targets_gap("纸稿可送到编辑部吗？标题应改成什么？", case, 0)
+    assert not targets_gap("纸稿可送到编辑部，截稿日期应改成什么？", case, 0)
+    assert not targets_gap(prompt, next(c for c in group.cases if c.id == "decline"), 0)
+    obs = Observation(
+        score=70, improvements=["核对接收渠道"], followups=[prompt], replies=["我不知道。"]
+    )
+    review(obs, case, group)
+    assert "第 1 次追问命中缺口，但未使用预设补答，待复核" in obs.issues
+    assert obs.replies == ["我不知道。"] and obs.score == 70
+
+
+@pytest.mark.parametrize(
+    "group_id,prompt",
+    [
+        ("window_display", "同事面对背面，从他左手边起前两件分别是什么？"),
+        ("board_walk", "冬冬从18号格掷出5点，最后停在哪一格？"),
+    ],
+)
+def test_high_score_and_valid_quote_cannot_hide_skipped_corrections(group_id, prompt):
+    group = next(g for g in load_suite(("fieldwork", "confirmation")) if g.id == group_id)
+    case = next(c for c in group.cases if c.id == "two_turns")
+    obs = Observation(
+        score=90,
+        strengths=["给出了第一步"],
+        quotes=[case.answer[:12]],
+        followups=[prompt],
+        replies=[case.reply],
+    )
+    review(obs, case, group)
+    assert obs.issues == ["追问次数不符"]
 
 
 def test_title_conflicts_match_references_to_prior_records_but_not_concurrency():
@@ -139,7 +180,14 @@ def test_recheck_accepts_the_planned_refusal():
 
 
 @pytest.mark.parametrize(
-    ("name", "count"), [("dialogue", 10), ("dialogue_holdout", 8), ("validation", 8)]
+    ("name", "count"),
+    [
+        ("dialogue", 10),
+        ("dialogue_holdout", 8),
+        ("validation", 8),
+        ("fieldwork", 12),
+        ("confirmation", 10),
+    ],
 )
 def test_dialogue_suites_include_both_direct_and_multi_turn_examples(name, count):
     cases = [c for g in load_suite((name,)) for c in g.cases]

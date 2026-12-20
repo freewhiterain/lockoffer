@@ -17,6 +17,19 @@ def test_offline_cases_cover_all_levels_and_edge_cases():
     assert fingerprint(groups) != fingerprint(load_suite())
 
 
+def test_fieldwork_compares_direct_answers_with_repairs_on_unseen_jobs():
+    known = load_suite(
+        ("backend", "controls", "transfer", "dialogue", "dialogue_holdout", "validation")
+    )
+    groups = load_suite(("fieldwork",))
+    assert len({g.role for g in groups}) == 3
+    assert not {g.role for g in groups}.intersection(g.role for g in known)
+    for group in groups:
+        direct, repair, correction, second = group.cases
+        assert [c.expected_turns for c in group.cases] == [0, 1, 1, 2]
+        assert all(c.equivalent_to == direct.id for c in (repair, correction, second))
+
+
 @pytest.mark.parametrize("names", [(), ("backend", "backend"), ("../private",)])
 def test_refuse_empty_duplicate_or_unknown_suite(names):
     with pytest.raises(ValueError):

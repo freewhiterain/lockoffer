@@ -50,7 +50,7 @@ function HistoryList({
     if (!active) return;
     const timer = window.setTimeout(reload, 8000);
     return () => window.clearTimeout(timer);
-  }, [active, reload]);
+  }, [active, data, reload]);
   return (
     <aside className="panel stack">
       <div className="between">

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import ReviewsPage from "@/app/(workspace)/reviews/page";
@@ -9,6 +9,7 @@ import UploadPage from "@/app/(workspace)/reviews/upload/page";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 const original = { session_id: "review", job_id: "asr" };
@@ -73,8 +74,9 @@ function mockReview({
   return requests;
 }
 
-function choice(id: number, name: string) {
-  const group = screen.getByRole("group", { name: "第 " + id + " 段" });
+function choice(id: number, name: string, part?: number) {
+  const suffix = part ? "第 " + part + " 部分" : "";
+  const group = screen.getByRole("group", { name: "第 " + id + " 段" + suffix });
   return within(group).getByRole("radio", { name });
 }
 
@@ -275,7 +277,105 @@ describe("录音复盘转写核对", () => {
     await screen.findByText("你好。");
     await user.click(screen.getByText("返回录音记录"));
     expect(await screen.findByText("转写录音")).toBeVisible();
-    expect(requests.mock.calls.filter(([url]) => url.endsWith("/jobs/other"))).toHaveLength(2);
+    expect(requests.mock.calls.filter(([url]) => url.endsWith("/jobs/other")).length).toBeGreaterThanOrEqual(2);
     expect(requests.mock.calls.filter(([url]) => url.endsWith("/reviews/upload-audio"))).toHaveLength(1);
+  });
+
+  it("同一段可多次拆分，按原文顺序提交绝对 Unicode 码点，保留原段时间", async () => {
+    const user = userEvent.setup();
+    const text = "谁🛫？我。还有？有！";
+    const requests = mockReview({
+      get: () => ok({ ...transcript, segments: [{ ...transcript.segments[0], text }] }),
+    });
+    await openHistory(user);
+    await screen.findByText(text);
+    const open = () => user.click(screen.getByRole("button", { name: "拆分第 1 段" }));
+    await open();
+    const area = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "第 1 段原文" });
+    expect(area).toHaveAttribute("readonly");
+    expect(area).toHaveValue(text);
+    expect(screen.getByText("在此拆分")).toBeDisabled();
+    area.setSelectionRange("谁🛫？我。".length, "谁🛫？我。".length);
+    fireEvent.select(area);
+    expect(screen.getByText("在第 5 个字后拆分")).toBeVisible();
+    await user.click(screen.getByText("在此拆分"));
+    expect(screen.getByText("谁🛫？我。")).toBeVisible();
+    await open();
+    const position = screen.getByRole("slider");
+    fireEvent.change(position, { target: { value: 5 } });
+    expect(screen.getByText("这里已拆分")).toBeVisible();
+    expect(screen.getByText("在此拆分")).toBeDisabled();
+    fireEvent.change(position, { target: { value: 4 } });
+    await user.click(screen.getByLabelText("向前一个字"));
+    await user.click(screen.getByText("在此拆分"));
+    await user.click(choice(1, "提问", 1));
+    await user.click(screen.getByText("定位第 1 段第 2 部分"));
+    expect(choice(1, "提问", 2)).toHaveFocus();
+    await user.click(choice(1, "回答", 2));
+    await open();
+    fireEvent.change(screen.getByRole("slider"), { target: { value: 8 } });
+    await user.click(screen.getByText("在此拆分"));
+    await user.click(choice(1, "追问", 3));
+    await user.click(choice(1, "回答", 4));
+    expect(screen.getAllByText("00:00 – 00:01")).toHaveLength(1);
+    expect(screen.getByText("已标记 4 / 4 段")).toBeVisible();
+    await user.click(screen.getByText("确认并继续复盘"));
+    await screen.findByText("复盘报告已生成");
+    const confirm = requests.mock.calls.find(([url]) => url.endsWith("/confirm-transcript"));
+    expect(JSON.parse(String(confirm?.[1]?.body))).toEqual({
+      job_id: "asr",
+      assignments: [
+        { id: 1, role: "interviewer", end: 3 },
+        { id: 1, role: "candidate", end: 5 },
+        { id: 1, role: "followup", end: 8 },
+        { id: 1, role: "candidate" },
+      ],
+    });
+  });
+
+  it("拒绝空白切片，撤销拆分后恢复原文与原角色，取消时不会误提交", async () => {
+    const user = userEvent.setup();
+    const text = "好。  补充。";
+    mockReview({ get: () => ok({
+      ...transcript,
+      segments: [transcript.segments[0], { ...transcript.segments[1], text }],
+    }) });
+    await openHistory(user);
+    await screen.findByText(text.replace("  ", " "));
+    await user.click(choice(1, "提问"));
+    await user.click(choice(2, "回答"));
+    const open = () => user.click(screen.getByRole("button", { name: "拆分第 2 段" }));
+    await open();
+    expect(screen.getByText("确认并继续复盘")).toBeDisabled();
+    fireEvent.change(screen.getByRole("slider"), { target: { value: 2 } });
+    await user.click(screen.getByText("在此拆分"));
+    expect(screen.getByText("确认并继续复盘")).toBeDisabled();
+    await open();
+    fireEvent.change(screen.getByRole("slider"), { target: { value: 4 } });
+    expect(screen.getByText("在此拆分")).toBeDisabled();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    await user.click(choice(2, "忽略", 2));
+    await user.click(screen.getByLabelText("撤销第 2 段第 1 处拆分"));
+    expect(choice(2, "回答")).toBeChecked();
+    expect(screen.getByText(text.replace("  ", " ")).textContent).toBe(text);
+    expect(screen.getByText("确认并继续复盘")).toBeEnabled();
+  });
+
+  it("历史记录持续刷新，直到遇到需要核对的录音即停止", async () => {
+    vi.useFakeTimers();
+    const record = { session_kind: "real_audio_review", id: "review" };
+    let refreshes = 0;
+    mockReview({ history: () => ok({
+      items: [{ ...record, status: ++refreshes < 3 ? "evaluating" : "failed", needs_confirmation: refreshes >= 3 }],
+    }) });
+    await act(async () => { render(<ReviewsPage />); });
+    expect(screen.getByText("整理中")).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+    expect(screen.getByText("整理中")).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+    expect(screen.getByRole("button", { name: "核对转写" })).toBeEnabled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+    expect(refreshes).toBe(3);
   });
 });

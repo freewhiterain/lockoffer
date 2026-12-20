@@ -1,9 +1,10 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight } from "lucide-react";
+import { ArrowLeft, ArrowRight, Scissors, Undo2 } from "lucide-react";
 import { Loading, Notice } from "@/components/kit";
 import { ApiError } from "@/lib/api";
 import { formatClock } from "@/lib/format";
 import { post, useData, useTask } from "./shared";
+import SegmentSplitter from "./SegmentSplitter";
 import s from "./practice.module.css";
 import t from "./transcript.module.css";
 
@@ -26,78 +27,135 @@ const choices = [
   ["ignore", "忽略"],
 ] as const;
 type Role = (typeof choices)[number][0];
-type Roles = Partial<Record<number, Role>>;
+type Part = { start: number; role?: Role };
+type Edits = Partial<Record<number, Part[]>>;
+type Entry = { id: number; part?: number; end?: number; role?: Role };
+const unsplit: Part[] = [{ start: 0 }];
+
+function suffix({ id, part }: Entry) {
+  return part ? id + "-" + part : String(id);
+}
+
+function description({ id, part }: Entry) {
+  return "第 " + id + " 段" + (part ? "第 " + part + " 部分" : "");
+}
 
 // Ignore unrelated speech before merging adjacent fragments of the same role.
-function checkOrder(segments: Segment[], roles: Roles) {
+function checkOrder(entries: Entry[]) {
   let previous: Role | undefined;
   let questions = 0;
   let followups = 0;
-  let lastQuestion = 0;
-  for (const { id } of segments) {
-    const role = roles[id];
+  let lastQuestion = entries[0];
+  for (const entry of entries) {
+    const { role } = entry;
     if (!role || role === "ignore" || role === previous) continue;
     if (role === "candidate") {
-      if (!previous) return { id, message: "请先标出面试官的提问，再标回答。" };
+      if (!previous) return { entry, message: "请先标出面试官的提问，再标回答。" };
     } else {
       if (role === "followup" && previous !== "candidate")
-        return { id, message: "追问只能接在回答之后。" };
+        return { entry, message: "追问只能接在回答之后。" };
       if (role === "interviewer") {
-        if (previous === "followup") return { id: lastQuestion, message: "这条追问缺少回答。" };
-        if (++questions > 40) return { id, message: "每场最多可复盘 40 个主问题。" };
+        if (previous === "followup") return { entry: lastQuestion, message: "这条追问缺少回答。" };
+        if (++questions > 40) return { entry, message: "每场最多可复盘 40 个主问题。" };
         followups = 0;
       } else if (++followups > 12) {
-        return { id, message: "每个主问题最多可有 12 条追问。" };
+        return { entry, message: "每个主问题最多可有 12 条追问。" };
       }
-      lastQuestion = id;
+      lastQuestion = entry;
     }
     previous = role;
   }
-  if (!previous) return { id: segments[0].id, message: "至少需要一组完整的问答。" };
-  if (previous !== "candidate") return { id: lastQuestion, message: "这段提问或追问缺少回答。" };
+  if (!previous) return { entry: entries[0], message: "至少需要一组完整的问答。" };
+  if (previous !== "candidate") return { entry: lastQuestion, message: "这段提问或追问缺少回答。" };
 }
 
 const SegmentRow = memo(function SegmentRow({
   segment,
-  role,
+  parts,
+  splitting,
   disabled,
-  assign,
+  edit,
+  split,
 }: {
   segment: Segment;
-  role?: Role;
+  parts: Part[];
+  splitting: boolean;
   disabled: boolean;
-  assign: (id: number, role: Role) => void;
+  edit: (id: number, parts: Part[]) => void;
+  split: (id?: number) => void;
 }) {
   const { id, start_seconds, end_seconds, speaker, text } = segment;
+  const trigger = useRef<HTMLButtonElement>(null);
+  const chars = useMemo(() => Array.from(text), [text]);
+  function close() {
+    split();
+    trigger.current?.focus();
+  }
+  function cut(start: number) {
+    edit(id, [...parts, { start }].sort((a, b) => a.start - b.start));
+    close();
+  }
   return (
     <li className={t.segment} id={"segment-" + id}>
-      <div>
-        <div className={t.meta}>
-          <strong>第 {id} 段</strong>
-          <span>{formatClock(Math.floor(start_seconds))} – {formatClock(Math.floor(end_seconds))}</span>
-          {speaker && <span>{speaker}</span>}
-        </div>
-        <p id={"line-" + id}>{text}</p>
+      <div className={t.meta}>
+        <strong>第 {id} 段</strong>
+        <span>{formatClock(Math.floor(start_seconds))} – {formatClock(Math.floor(end_seconds))}</span>
+        {speaker && <span>{speaker}</span>}
+        {chars.length > 1 && (
+          <button
+            ref={trigger}
+            className={s.link}
+            aria-label={"拆分第 " + id + " 段"}
+            aria-expanded={splitting}
+            disabled={disabled}
+            onClick={() => split(splitting ? undefined : id)}
+          >
+            <Scissors size={14} />{splitting ? "收起" : "拆分"}
+          </button>
+        )}
       </div>
-      <fieldset
-        className={t.choices}
-        aria-label={"第 " + id + " 段"}
-        aria-describedby={"line-" + id}
-        disabled={disabled}
-      >
-        {choices.map(([value, label]) => (
-          <label key={value}>
-            <input
-              type="radio"
-              name={"role-" + id}
-              value={value}
-              checked={role === value}
-              onChange={() => assign(id, value)}
-            />
-            {label}
-          </label>
-        ))}
-      </fieldset>
+      {splitting ? (
+        <SegmentSplitter id={id} text={text} cuts={parts.map((p) => p.start)} onCut={cut} onClose={close} />
+      ) : parts.map(({ start, role }, index) => {
+        const entry = { id, part: parts.length > 1 ? index + 1 : undefined };
+        const key = suffix(entry);
+        return (
+          <div className={t.part} id={"part-" + key} key={start}>
+            <div>
+              {index > 0 && (
+                <button
+                  className={s.link}
+                  aria-label={"撤销第 " + id + " 段第 " + index + " 处拆分"}
+                  disabled={disabled}
+                  onClick={() => edit(id, parts.filter((part) => part.start !== start))}
+                >
+                  <Undo2 size={14} />撤销拆分
+                </button>
+              )}
+              <p id={"line-" + key}>{chars.slice(start, parts[index + 1]?.start).join("")}</p>
+            </div>
+            <fieldset
+              className={t.choices}
+              aria-label={description(entry)}
+              aria-describedby={"line-" + key}
+              disabled={disabled}
+            >
+              {choices.map(([value, label]) => (
+                <label key={value}>
+                  <input
+                    type="radio"
+                    name={"role-" + key}
+                    value={value}
+                    checked={role === value}
+                    onChange={() => edit(id, parts.map((p) => p.start === start ? { start, role: value } : p))}
+                  />
+                  {label}
+                </label>
+              ))}
+            </fieldset>
+          </div>
+        );
+      })}
     </li>
   );
 });
@@ -113,7 +171,8 @@ export default function TranscriptReview({
 }) {
   const path = "/reviews/" + encodeURIComponent(sessionId);
   const { data, error, reload } = useData<Transcript>(path + "/transcript");
-  const [roles, setRoles] = useState<Roles>({});
+  const [edits, setEdits] = useState<Edits>({});
+  const [splitting, setSplitting] = useState<number>();
   const [stale, setStale] = useState(false);
   const task = useTask();
   const locked = task.busy || stale;
@@ -126,33 +185,47 @@ export default function TranscriptReview({
     }
     return counts.size > 1 ? [...counts].filter(([, count]) => count > 1) : [];
   }, [data]);
-  const assign = useCallback((id: number, role: Role) => {
-    setRoles((current) => ({ ...current, [id]: role }));
+  const edit = useCallback((id: number, parts: Part[]) => {
+    setEdits((current) => ({ ...current, [id]: parts }));
   }, []);
   const segments = data?.segments ?? [];
-  const missing = segments.find(({ id }) => !roles[id]);
-  const issue = !missing && segments.length ? checkOrder(segments, roles) : undefined;
-  const target = missing ?? issue;
+  const entries = segments.flatMap(({ id }) => {
+    const parts = edits[id] ?? unsplit;
+    return parts.map(({ role }, index) => ({
+      id,
+      role,
+      part: parts.length > 1 ? index + 1 : undefined,
+      end: parts[index + 1]?.start,
+    }));
+  });
+  const missing = entries.find((entry) => !entry.role);
+  const issue = !missing && entries.length ? checkOrder(entries) : undefined;
+  const target = missing ?? issue?.entry;
   function locate() {
-    const row = document.getElementById("segment-" + target?.id);
+    if (!target) return;
+    const row = document.getElementById("part-" + suffix(target));
     row?.scrollIntoView?.({ block: "center" });
     const radio = row?.querySelector<HTMLInputElement>("input:checked") ?? row?.querySelector("input");
     radio?.focus({ preventScroll: true });
   }
+  function canMark({ id, speaker }: Segment, selected: string) {
+    const parts = edits[id] ?? unsplit;
+    return speaker === selected && parts.length === 1 && !parts[0].role;
+  }
   function markSpeaker(speaker: string, role: Role) {
-    const next = { ...roles };
+    const next = { ...edits };
     for (const segment of segments) {
-      if (segment.speaker === speaker && !next[segment.id]) next[segment.id] = role;
+      if (canMark(segment, speaker)) next[segment.id] = [{ start: 0, role }];
     }
-    setRoles(next);
+    setEdits(next);
   }
   function confirm() {
-    if (!data || !segments.length || target || locked) return;
+    if (!data || !segments.length || target || locked || splitting) return;
     void task.run(async () => {
       try {
         const job = await post<ReviewJob>(path + "/confirm-transcript", {
           job_id: data.job_id,
-          assignments: segments.map(({ id }) => ({ id, role: roles[id] })),
+          assignments: entries.map(({ id, role, end }) => ({ id, role, end })),
         });
         if (!job.job_id || job.job_id === data.job_id || job.session_id !== sessionId) {
           setStale(true);
@@ -189,7 +262,7 @@ export default function TranscriptReview({
             </strong>
             <p>
               面试官开新题选「提问」，你的发言选「回答」。答完后面试官继续问同一题选「追问」，寒暄或无关内容选「忽略」。
-              跳过忽略项后，连续相同的标记会合并。每次提问和追问都需要回答。
+              一段内有多人说话时，先用「拆分」分开标记。忽略无关内容后，相邻的相同标记会合并。
             </p>
           </div>
           {speakers.length > 0 && (
@@ -205,7 +278,7 @@ export default function TranscriptReview({
                           key={role}
                           className="button secondary"
                           aria-label={speaker + " 未选片段标为" + label}
-                          disabled={locked || !segments.some((item) => item.speaker === speaker && !roles[item.id])}
+                          disabled={locked || !!splitting || !segments.some((item) => canMark(item, speaker))}
                           onClick={() => markSpeaker(speaker, role)}
                         >
                           标为{label}
@@ -215,26 +288,38 @@ export default function TranscriptReview({
                   </div>
                 ))}
               </div>
-              <small className="muted">请再逐段检查，可单独改为追问或忽略。</small>
+              <small className="muted">批量标记跳过已拆分的片段。请再逐段检查，可单独改为追问或忽略。</small>
             </details>
           )}
           <ol className={s.rows}>
             {segments.map((segment) => (
-              <SegmentRow key={segment.id} segment={segment} role={roles[segment.id]} disabled={locked} assign={assign} />
+              <SegmentRow
+                key={segment.id}
+                segment={segment}
+                parts={edits[segment.id] ?? unsplit}
+                splitting={splitting === segment.id}
+                disabled={locked}
+                edit={edit}
+                split={setSplitting}
+              />
             ))}
           </ol>
           <footer className={t.actions}>
             {task.error && <Notice>{task.error}</Notice>}
             <div className="between">
               <div className="row">
-                <strong role="status">已标记 {Object.keys(roles).length} / {segments.length} 段</strong>
-                {issue && <span className={s.warn} role="alert">{issue.message}</span>}
-                {target && <button className={s.link} onClick={locate}>定位第 {target.id} 段</button>}
+                <strong role="status">已标记 {entries.filter(({ role }) => role).length} / {entries.length} 段</strong>
+                {!splitting && issue && <span className={s.warn} role="alert">{issue.message}</span>}
+                {splitting ? (
+                  <button className={s.link} onClick={() => document.getElementById("segment-" + splitting)?.scrollIntoView?.({ block: "center" })}>
+                    正在拆分第 {splitting} 段
+                  </button>
+                ) : target && <button className={s.link} onClick={locate}>定位{description(target)}</button>}
               </div>
               {stale ? (
                 <button className="button" onClick={onBack}>查看最新记录</button>
               ) : (
-                <button className="button" disabled={task.busy || !!target} onClick={confirm}>
+                <button className="button" disabled={task.busy || !!target || !!splitting} onClick={confirm}>
                   {task.busy ? "正在提交…" : "确认并继续复盘"}
                   <ArrowRight size={16} />
                 </button>

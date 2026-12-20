@@ -47,6 +47,11 @@ uv run --locked python -m scripts.interview_bench --replay ../../output/voice/re
 
 Choose a new output directory each time. Open `report.html` to inspect
 flagged cases, actual follow-ups, candidate quotes, timings and usage.
+The timing tables separate calls that generated a follow-up, returned a
+final grade or failed. Each row shows P50, P95 and the mean number of
+completion tokens with its sample count. A failed call can follow successful
+clarifications. Missing usage is excluded from the mean. Incomplete timing
+records are counted separately. These timings exclude capture and playback.
 `report.json` contains the synthetic transcripts, model feedback and counters.
 Store both locally. Replay and baseline loading recheck recorded responses
 with the installed checks. Comparisons require identical fixture fingerprints,
@@ -115,8 +120,8 @@ When running the Next.js standalone output manually, also copy `web/public`
 and `web/.next/static` into the standalone directory at `public` and
 `.next/static`.
 For a rolling update, deploy the API before the web client. Older API workers
-reject the optional `prepare_dictation` and `prepare_read_aloud` fields on
-playback requests and dictation finish frames respectively.
+reject `prepare_dictation` on playback requests and `prepare_read_aloud`
+on session creation or dictation finish frames.
 
 - **Dictation** streams up to three minutes of mono audio to
   `qwen-audio-3.1-asr-flash-streaming`. Interim captions stay separate from
@@ -129,7 +134,9 @@ playback requests and dictation finish frames respectively.
 - **Playback** uses `qwen-audio-3.1-tts-flash` for the current stored question
   or follow-up. Automatic reading is on by default in voice mode. Each manual
   replay starts a new task. Starting the microphone stops playback.
-- **Automatic reading** can overlap a WebSocket handshake with grading. With
+- **Automatic reading** can overlap a WebSocket handshake with navigation
+  or grading. The voice client requests preparation of the first question
+  when creating the interview. The API starts it after the session commits. With
   automatic submission and both streaming options enabled, the browser can
   request the handshake as dictation finishes. It is single-use and bound to
   the answer's session, question and follow-up index. Preparation requires
@@ -142,7 +149,9 @@ playback requests and dictation finish frames respectively.
   connection for up to 15 seconds (eight per worker, one per account).
   The dictation handshake does not access the microphone or start recognition.
   Both pools check the session, question and follow-up before use. A worker
-  without a matching connection can establish its own.
+  without a matching connection can establish its own. Once requested,
+  a pending handshake gets up to three more seconds before cancellation
+  and a fresh connection. This fallback only applies before a speech task starts.
 - **Continuous voice sessions** reuse speech settings while the room stays
   in voice mode. A matching answer result and final acknowledgement advance
   the question without two extra requests. Ambiguous progress triggers a
@@ -153,10 +162,17 @@ playback requests and dictation finish frames respectively.
   Playback reports `audio_first` through the first PCM block, including
   `preconnect_wait` for an in-progress handshake. These durations start in
   the route handler and exclude browser buffering, device output and network
-  transfer to the browser. An interrupted task gets 100 ms for a graceful
-  upstream close before the server aborts the transport.
+  transfer to the browser. After interruption or confirmed synthesis with
+  complete PCM frames, the upstream socket gets 100 ms to close gracefully.
+  The limit applies to cleanup only.
 - **Voice grading** uses non-thinking mode and a worker-local connection pool
   for the built-in `deepseek-flash` model on the official DeepSeek endpoint.
+  This path requests compact JSON and brief per-requirement notes while
+  preserving the score schema and verbatim evidence checks. On the initial
+  answer to an open question, the prompt directs the grader to close the
+  turn if every conclusion is reversed and no step is correct. A rejected
+  follow-up (including an explicit formula correction) leaves a provisional
+  grade. Replaying an older recording flags such hints for review.
   Text mode, custom profiles and paired retry grading retain their model
   settings. Switching input modes takes effect on the next submission.
   Transport failures leave the draft available for manual resubmission.

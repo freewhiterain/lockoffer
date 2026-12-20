@@ -155,6 +155,36 @@ async def _states(db, user_id):
     return {row.topic_key: row for row in rows if row.direct_question_count_180d}
 
 
+async def test_retry_after_deleting_latest_revision_only_records_new_answer(
+    client, db_session, review
+):
+    headers, session, turns = review
+    first, second = turns
+    await _save_mock(db_session, session, turns)
+    old = "删除前的练习，说明写回策略。"
+    await _practice(client, headers, first, old)
+    active = select(MemorySource).where(
+        MemorySource.user_id == session.user_id, MemorySource.is_superseded.is_(False)
+    )
+    previous = (await db_session.scalars(active)).one()
+    assert previous.version == 2 and old in previous.content_text
+    removed = await client.delete(f"/api/v1/memory/sources/{previous.id}", headers=headers)
+    assert removed.status_code == 200
+    assert not await _states(db_session, session.user_id)
+
+    fresh = "这次使用覆盖索引，避免回表。"
+    await _practice(client, headers, second, fresh)
+    replacement = (await db_session.scalars(active)).one()
+    assert replacement.id != previous.id and replacement.occurred_at > previous.occurred_at
+    assert old not in replacement.content_text and "原始录音" not in replacement.content_text
+    (observation,) = await observe_source(db_session, replacement)
+    assert observation.topic_key == second.topic_key and observation.quote == fresh
+    assert observation.score_normalized == pytest.approx(second.retry_score / 100)
+    states = await _states(db_session, session.user_id)
+    assert set(states) == {second.topic_key}
+    assert states[second.topic_key].last_assessed_at == replacement.occurred_at
+
+
 @pytest.mark.parametrize("short_answer", ["不会", "。。。！"])
 async def test_short_retry_does_not_halve_evidence_when_another_turn_is_retried(
     client, db_session, review, short_answer

@@ -65,18 +65,21 @@ def clarification(
 _NUMERALS = re.compile(
     r"\d+(?:[.:]\d+)?|[零一二两三四五六七八九十百千万]+(?=[人步次种天台个张位组本项件])"
 )
+# Treat 计算 as a request to calculate, not as part of a noun like 布局计算 or 计算机.
+_CALCULATE = re.compile(
+    r"(?:^|[，。；：、？！,.:;?!\s]|请|需要|分别|如何|重新|再|先|并)(?:计算(?!机|器)|核算)"
+    r"|算出|怎么算|多少|剩余|合计|百分点"
+)
 _CONSTRAINTS = re.compile(
-    r"计算|算出|怎么算|推算|核算|多少|分别算|最[早晚多少高低快慢]|剩余|合计|依次|顺序|排序|"
-    r"连续|同时满足|各自|每[人次组]|百分点|几[位个次人件张分秒种本份步]"
+    r"推算|分别算|最[早晚多少高低快慢]|依次|顺序|排序|"
+    r"连续|同时满足|各自|每[人次组]|几[位个次人件张分秒种本份步]"
 )
 
 
 def needs_verification(question: str, *, followup: bool) -> bool:
-    if not _CONSTRAINTS.search(question) or len(_NUMERALS.findall(question)) < 2:
+    if len(_NUMERALS.findall(question)) < 2:
         return False
-    # In the first turn, reserve reasoning for tasks with explicit calculations.
-    # Later turns often add a single result that must be checked in context.
-    return followup or bool(re.search(r"计算|算出|怎么算|核算|多少|剩余|合计|百分点", question))
+    return bool(_CALCULATE.search(question) or (followup and _CONSTRAINTS.search(question)))
 
 
 def check_skipped_calculation(

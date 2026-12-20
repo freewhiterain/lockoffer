@@ -198,6 +198,10 @@ async def test_skipping_a_calculation_does_not_suggest_an_unverified_result(decl
         ("依次执行两次写入和一次撤销，请说明变化。", False, True),
         ("谈谈你对 Python 3 的理解。", False, False),
         ("解释 HTTP 403 和 401 的区别。", False, False),
+        ("1000ms 定时器和布局计算为什么越调越多？如何清理这两项资源？", False, False),
+        ("计算机有 8 个核心与 16 GB 内存，请解释调度策略。", False, False),
+        ("单价 50 元，订了 3 件。请计算总价。", True, True),
+        ("核算 2 件商品打 8 折后的成本。", True, True),
     ],
 )
 def test_selective_reasoning(question, first, later):

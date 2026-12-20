@@ -1,6 +1,14 @@
+from contextlib import nullcontext
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
+
+import pymupdf
+import pytest
+
 from app.providers.pdf_renderer import (
     compute_compression_plan,
     generate_print_signature,
+    render_resume_pdf,
     verify_print_signature,
 )
 
@@ -26,3 +34,27 @@ def test_compression_plan_has_readable_floor_and_page_fallback() -> None:
     assert compute_compression_plan(1122).steps == ()
     assert compute_compression_plan(2019).pages == 1
     assert compute_compression_plan(2020).pages == 2
+
+
+@pytest.mark.parametrize("compress", [False, True])
+async def test_render_counts_printed_pages_instead_of_continuous_height(monkeypatch, compress):
+    # The continuous layout fits two sheets, but per-page padding and line
+    # breaks can move the last lines onto a third sheet during printing.
+    with pymupdf.open() as document:
+        for n in range(3):
+            document.new_page().insert_text((60, 60), f"Page {n + 1}")
+        rendered = document.tobytes()
+
+    page = AsyncMock()
+    page.locator = MagicMock(return_value=AsyncMock())
+    page.locator.return_value.evaluate.return_value = 2220
+    page.pdf.return_value = rendered
+    playwright = AsyncMock()
+    browser = playwright.chromium.launch.return_value
+    browser.new_page.return_value = page
+    monkeypatch.setattr("playwright.async_api.async_playwright", lambda: nullcontext(playwright))
+
+    result = await render_resume_pdf(uuid4(), style_config={"smart_one_page": compress})
+
+    assert result == (rendered, 3)
+    browser.close.assert_awaited_once()

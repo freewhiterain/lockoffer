@@ -188,11 +188,14 @@
     margin-bottom: 0.3em;
   }
 }
+.paper[data-template="executive-split"],
+body:has(.print .paper[data-template="executive-split"]) {
+  background: linear-gradient(90deg, #eff4f2 0 34%, white 34%);
+}
 .paper[data-template="executive-split"] {
   display: grid;
   grid-template-columns: minmax(0, 30fr) minmax(0, 70fr);
   gap: calc(var(--resume-margin) * 0.95);
-  background: linear-gradient(90deg, #eff4f2 0 34%, white 34%);
   & .identity {
     text-align: left;
   }
@@ -238,6 +241,19 @@
   background: white;
 }
 @media print {
+  body:has(.print) {
+    background: white;
+    print-color-adjust: exact;
+  }
+  /* Repeat the chosen padding on both sides of every page break. */
+  .print .paper {
+    box-decoration-break: clone;
+  }
+  .print .details li {
+    break-inside: auto;
+    orphans: 3;
+    widows: 3;
+  }
   .paper {
     print-color-adjust: exact;
     -webkit-print-color-adjust: exact;

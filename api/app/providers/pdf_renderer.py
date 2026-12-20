@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
+import pymupdf
+
 from app.core.config import get_settings
 
 A4_TARGET_PX = 1122
@@ -88,13 +90,13 @@ async def render_resume_pdf(
         try:
             page = await browser.new_page(viewport={"width": 794, "height": A4_TARGET_PX})
             await page.goto(url, wait_until="networkidle", timeout=45_000)
-            await page.evaluate("document.fonts.ready")
             await page.wait_for_selector('[data-resume-ready="true"]', timeout=15_000)
-            height = await page.locator("#resume-paper").evaluate("element => element.scrollHeight")
-            pages = max(1, math.ceil(height / A4_TARGET_PX))
+            await page.evaluate("document.fonts.ready")
             if style_config.get("smart_one_page"):
+                paper = page.locator("#resume-paper")
+                height = await paper.evaluate("element => element.scrollHeight")
                 for step in compute_compression_plan(height).steps:
-                    await page.locator("#resume-paper").evaluate(
+                    await paper.evaluate(
                         """(element, values) => {
                           for (const t of [document.documentElement, element]) {
                             t.style.setProperty('--resume-gap', `${values.section_gap_px}px`);
@@ -105,17 +107,16 @@ async def render_resume_pdf(
                         }""",
                         step,
                     )
-                    height = await page.locator("#resume-paper").evaluate(
-                        "element => element.scrollHeight"
-                    )
+                    height = await paper.evaluate("element => element.scrollHeight")
                     if height <= A4_TARGET_PX:
                         break
-                pages = 1 if height <= A4_TARGET_PX else max(2, math.ceil(height / A4_TARGET_PX))
             pdf_bytes = await page.pdf(
                 format="A4",
                 print_background=True,
                 margin={"top": "0", "bottom": "0", "left": "0", "right": "0"},
             )
-            return pdf_bytes, pages
+            # Only the printed document includes repeated margins and page breaks.
+            with pymupdf.open(stream=pdf_bytes, filetype="pdf") as document:
+                return pdf_bytes, document.page_count
         finally:
             await browser.close()

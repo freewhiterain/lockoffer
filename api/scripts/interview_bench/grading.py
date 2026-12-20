@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, NonNegativeInt, ValidationError
 
 from app.providers.llm import LLMProvider, StructuredOutputError
 from app.services.interview_engine.evaluation import (
+    contains_followup_hint,
     evaluate_answer_with_llm,
     grounded_strengths,
 )
@@ -81,6 +82,9 @@ def review(obs: Observation, case: Case, group: Group) -> None:
             obs.issues.append("终分超出预期区间")
     if len(obs.followups) != case.expected_turns:
         obs.issues.append("追问次数不符")
+    # A previous recording may contain questions the current guard would reject.
+    if any(contains_followup_hint(q) for q in obs.followups):
+        obs.issues.append("追问包含答案提示")
     for step, question in enumerate(obs.followups[: case.expected_turns]):
         if not targets_gap(question, case, step):
             obs.issues.append(f"第 {step + 1} 次追问未命中缺口关键词，待复核")

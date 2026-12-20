@@ -112,13 +112,33 @@ class TurnEvalLLMResult(_TurnFeedback):
         return checked_followup(self.followup_question, asked, latest_answer)
 
 
+_FORMULA_CORRECTION = re.compile(
+    r"(?:应(?:该)?[是为]|正确的?公式[是为:])"
+    r".{1,40}(?:除以|乘以|[÷×]).{1,40}$"
+)
+
+
+def contains_followup_hint(question: str) -> bool:
+    """Catch explicit corrections before a question, without banning arithmetic questions."""
+    if contains_answer_hint(question):
+        return True
+    text = "".join(unicodedata.normalize("NFKC", question).split())
+    # Only declarative lead-ins, not the question itself or the candidate's premise.
+    for clause in re.split(r"[,。;!?]", text.partition("?")[0])[:-1]:
+        if "你" in clause or clause.startswith(("如果", "假设", "为什么", "是否")):
+            continue
+        if _FORMULA_CORRECTION.search(clause):
+            return True
+    return False
+
+
 def checked_followup(proposed: str, asked: list[str], latest_answer: str) -> str | None:
     """Apply the same stop and repetition rules to model, bank and offline questions."""
     if len(asked) >= 3 or _declines_followup(latest_answer):
         return None
     question = re.split(r"(?<=[?？])", proposed.strip(), maxsplit=1)[0]
     key = _compact(question)
-    if not key or contains_answer_hint(question) or any(key == _compact(q) for q in asked):
+    if not key or contains_followup_hint(question) or any(key == _compact(q) for q in asked):
         return None
     return question
 

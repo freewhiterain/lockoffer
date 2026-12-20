@@ -5,7 +5,7 @@ import pytest
 
 from app.core.config import get_settings
 from app.providers.llm import MockLLMProvider, create_llm_provider
-from scripts.interview_bench.grading import grade
+from scripts.interview_bench.grading import Observation, grade, review
 from scripts.interview_bench.live import Calls, _run, run_live
 from scripts.interview_bench.metrics import (
     check_repeatability,
@@ -46,6 +46,20 @@ async def test_only_final_score_and_answer_evidence_count_after_followup():
     first = model.requests[0][-1]["content"]
     assert not any(v in first for v in [case.reason, case.reply, "min_score", "equivalent_to"])
     assert case.reply in model.requests[1][-1]["content"]
+
+
+async def test_formula_hint_is_rejected_live_and_flagged_when_replaying_prior_runs():
+    group = load_suite(("backend",))[0]
+    case = group.cases[2]
+    hint = "平均耗时应为总耗时除以请求数，能重新算一次吗？"
+    model = MockLLMProvider([result("零散", hint)])
+    obs = await grade(model, group, case)
+    assert obs.error == "RejectedFollowup"
+    assert obs.score is None and not obs.followups and len(model.requests) == 1
+
+    prior = Observation(score=45, followups=[hint], replies=["我不知道。"])
+    review(prior, case, group)
+    assert "追问包含答案提示" in prior.issues
 
 
 async def test_absent_target_and_invented_quote_are_detected():

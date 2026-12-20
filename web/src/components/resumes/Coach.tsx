@@ -3,8 +3,9 @@
 import React, { useState } from "react";
 import { useRouter } from "next/navigation";
 import { ApiError, apiRequest } from "@/lib/api";
-import { topicLabel } from "@/lib/format";
 import { Notice } from "@/components/kit";
+import { MatchResults } from "./MatchResults";
+import { forContent, mergeSuggestions, type Analysis, type Gap, type Snapshot } from "./resumeMatch";
 import { JobPicker, message, post, tailored } from "./ResumeTools";
 import { fieldPath, hasEditingPrompt, readField } from "./resumeValidation";
 import type { DocumentRecord, Suggestion } from "./templates";
@@ -277,6 +278,7 @@ export function Coach({
         <Match
           key={draft.target_job_id}
           visible={tab === "岗位对照"}
+          locate={locate}
           draft={draft}
           path={path}
           run={run}
@@ -288,21 +290,6 @@ export function Coach({
   );
 }
 
-type Gap = { jd_requirement: string; advice: string; topic_key: string };
-type Analysis = {
-  summary_note: string;
-  matched: { jd_requirement: string; resume_evidence: string }[];
-  needs_clarification: {
-    suggestion_id: string;
-    jd_requirement: string;
-    current_resume_text: string;
-    section_path: string;
-    reason: string;
-    suggested_rewrite: string;
-    evidence_quote: string;
-  }[];
-  real_gaps: Gap[];
-};
 type Pitch = {
   elevator_pitch_30s: string;
   interview_intro_2m: string;
@@ -318,39 +305,47 @@ function Match({
   run,
   showReview,
   replace,
-}: Pick<Props, "path" | "draft" | "run" | "showReview" | "replace"> & { visible: boolean }) {
+  locate,
+}: Pick<Props, "path" | "draft" | "run" | "showReview" | "replace" | "locate"> & {
+  visible: boolean;
+}) {
   const router = useRouter();
   const [job, setJob] = useState(draft.target_job_id ?? "");
   const [raw, setRaw] = useState("");
-  const [analysis, setAnalysis] = useState<Analysis>();
+  const [report, setReport] = useState<Snapshot<Analysis>>();
   const [prepared, setPrepared] = useState<number[]>([]);
-  const [pitch, setPitch] = useState<Pitch>();
+  const [script, setScript] = useState<Snapshot<Pitch>>();
   const [style, setStyle] = useState("technical");
+  const analysis = visible ? forContent(report, draft.content_json) : undefined;
+  const pitch = visible ? forContent(script, draft.content_json) : undefined;
   const source = job ? { job_id: job } : { raw_jd_text: raw.trim() || undefined };
   function reset() {
-    setAnalysis(undefined);
-    setPitch(undefined);
+    setReport(undefined);
+    setScript(undefined);
     setPrepared([]);
   }
   const match = () =>
     run("正在分析岗位", async (current) => {
-      const result = await post<Analysis>(path + "/jd-match", source);
-      setAnalysis(result);
+      setReport(undefined);
       setPrepared([]);
-      const pending = result.needs_clarification.map((item) => ({
-        id: item.suggestion_id,
-        section_path: item.section_path,
-        reason: item.reason,
-        original_text: item.current_resume_text,
-        suggested_text: item.suggested_rewrite,
-        evidence_source: { type: "resume", quote: item.evidence_quote },
-        suggestion_type: "jd_match",
-      }));
+      const result = await post<Analysis>(path + "/jd-match", source);
+      setReport({ content: current.content_json, value: result });
       replace({
         ...current,
-        pending_suggestions: [...pending, ...(current.pending_suggestions ?? [])],
+        pending_suggestions: mergeSuggestions(result, current.pending_suggestions),
       });
     });
+  function prepare(gap: Gap, index: number) {
+    if (!gap.topic_key) return;
+    void run("正在加入准备清单", async () => {
+      await post(path + "/jd-match/prepare", {
+        job_id: job || undefined,
+        jd_requirement: gap.jd_requirement,
+        topic_key: gap.topic_key,
+      });
+      setPrepared((items) => [...items, index]);
+    });
+  }
   return (
     <div className="stack">
       {visible && (
@@ -401,62 +396,30 @@ function Match({
           </button>
         )}
       </div>
+      {visible && report && !analysis && (
+        <p role="status" className="muted">简历内容已更新，请重新分析岗位。</p>
+      )}
       {analysis && (
-        <>
-          <p role="status">{analysis.summary_note}</p>
-          <h3>已有证据 · {analysis.matched.length}</h3>
-          {analysis.matched.map((item, i) => (
-            <div key={i}>
-              <strong>{item.jd_requirement}</strong>
-              <p>{item.resume_evidence}</p>
-            </div>
-          ))}
-          <h3>有待说明 · {analysis.needs_clarification.length}</h3>
-          {analysis.needs_clarification.map((item) => (
-            <div key={item.suggestion_id}>
-              <strong>{item.jd_requirement}</strong>
-              <p>{item.reason}</p>
-            </div>
-          ))}
-          {analysis.needs_clarification.some((item) =>
-            draft.pending_suggestions?.some((s) => s.id === item.suggestion_id),
-          ) && (
-            <button className="button secondary" onClick={showReview}>
-              查看改写建议
-            </button>
-          )}
-          <h3>需要补足 · {analysis.real_gaps.length}</h3>
-          {analysis.real_gaps.map((gap, i) => (
-            <div key={i} className="stack">
-              <strong>
-                {topicLabel(gap.topic_key)} · {gap.jd_requirement}
-              </strong>
-              <p>{gap.advice}</p>
-              <button
-                className="button secondary"
-                disabled={prepared.includes(i)}
-                onClick={() =>
-                  void run("正在加入准备清单", async () => {
-                    await post(path + "/jd-match/prepare", {
-                      job_id: job || undefined,
-                      jd_requirement: gap.jd_requirement,
-                      topic_key: gap.topic_key,
-                    });
-                    setPrepared([...prepared, i]);
-                  })
-                }
-              >
-                {prepared.includes(i) ? "已加入准备清单" : "加入准备清单"}
-              </button>
-            </div>
-          ))}
-        </>
+        <MatchResults
+          analysis={analysis}
+          draft={draft}
+          locate={locate}
+          showReview={showReview}
+          prepared={prepared}
+          prepare={prepare}
+        />
       )}
       <div className={"stack " + css.result}>
         <h3>自我介绍与求职信</h3>
         <label className="field">
           表达风格
-          <select value={style} onChange={(e) => setStyle(e.target.value)}>
+          <select
+            value={style}
+            onChange={(e) => {
+              setStyle(e.target.value);
+              setScript(undefined);
+            }}
+          >
             <option value="technical">技术细节</option>
             <option value="story">故事叙述</option>
             <option value="concise">简洁直接</option>
@@ -466,13 +429,13 @@ function Match({
         <button
           className="button secondary"
           onClick={() =>
-            void run("正在生成文稿", async () => {
-              setPitch(
-                await post<Pitch>(path + "/pitch", {
-                  style,
-                  ...(job ? source : { raw_jd_text: raw.trim().slice(0, 12000) || undefined }),
-                }),
-              );
+            void run("正在生成文稿", async (current) => {
+              setScript(undefined);
+              const result = await post<Pitch>(path + "/pitch", {
+                style,
+                ...(job ? source : { raw_jd_text: raw.trim().slice(0, 12000) || undefined }),
+              });
+              setScript({ content: current.content_json, value: result });
             })
           }
         >

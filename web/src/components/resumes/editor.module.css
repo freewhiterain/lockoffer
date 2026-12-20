@@ -98,6 +98,33 @@
 .result p {
   white-space: pre-line;
 }
+.match article {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.match blockquote {
+  margin: 0;
+  border-radius: 0 8px 8px 0;
+}
+.evidenceLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-self: start;
+  padding: 4px 0;
+  color: var(--pine);
+  font-size: 13px;
+  text-align: left;
+}
+.evidenceLink svg {
+  flex-shrink: 0;
+  color: var(--jade);
+}
+.evidenceLink:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .part {
   background: white;
 }

@@ -299,6 +299,126 @@ it("切换字号后预览同步更新，并在导出前完成保存", async () =
 });
 
 
+describe("岗位对照", () => {
+  const raw = "招聘后端工程师，要求熟悉 Go 和 Redis，具备故障处理经验，有平台开发经历优先。";
+  const content = SAMPLE_RESUME_CONTENT;
+  const clarification = {
+    jd_requirement: "具备故障处理经验",
+    reason: "补充自己在故障处理中的职责",
+    current_resume_text: content.projects[0].bullets[0].text,
+    evidence_quote: "故障接管机制",
+    section_path: "/projects/0/bullets/0/text",
+    section_label: "云原生任务调度平台 · 第 1 条",
+    suggested_rewrite: null,
+    suggestion_id: null,
+  };
+  const analysis = {
+    summary_note: "对照本次岗位要求",
+    matched: [{
+      jd_requirement: "熟悉 Go",
+      resume_evidence: content.skills[0].items,
+      section_path: "/skills/0/items",
+      section_label: "工程能力 · 技能清单",
+    }],
+    needs_clarification: [clarification],
+    unresolved: [{ jd_requirement: "平台开发经历", reason: "找不到足够的原文依据" }],
+    real_gaps: [{ jd_requirement: "轮值支持", advice: "了解轮值流程", topic_key: null }],
+  };
+
+  async function analyze(result: unknown = analysis) {
+    mockApi((path) => {
+      if (path.endsWith("/jd-match")) return reply(result);
+      if (path.endsWith("/pitch")) return reply({ elevator_pitch_30s: "本轮文稿", key_highlights: [] });
+    });
+    await openEditor();
+    click("岗位对照");
+    change("粘贴职位描述（至少 30 字）", raw);
+    click("分析匹配度");
+    await screen.findByText(analysis.summary_note);
+  }
+
+  it("待核对与需补足分别呈现，未映射知识点和无改写的条目不创建操作", async () => {
+    await analyze();
+    expect(screen.getByRole("heading", { name: "待核对 · 1" })).toBeVisible();
+    expect(screen.getByText("找不到足够的原文依据")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "需要补足 · 1" })).toBeVisible();
+    expect(screen.getByText("了解轮值流程")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "加入准备清单" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "查看改写建议" })).toBeNull();
+    expect(screen.getByRole("button", { name: "诊断" })).toBeVisible();
+    click(/工程能力 · 技能清单/);
+    await waitFor(() => expect(screen.getByDisplayValue(content.skills[0].items)).toHaveFocus());
+    click("岗位对照");
+    click(/云原生任务调度平台 · 第 1 条/);
+    await waitFor(() => expect(screen.getByDisplayValue(clarification.current_resume_text)).toHaveFocus());
+    expect(writes).toHaveLength(1);
+  });
+
+  it("仅将既有标识又有改写内容的建议送入诊断", async () => {
+    await analyze({
+      ...analysis,
+      needs_clarification: [
+        clarification,
+        { ...clarification, suggestion_id: "skip" },
+        { ...clarification, suggestion_id: "review", suggested_rewrite: "实现租约续期与故障接管" },
+      ],
+    });
+    click("查看改写建议");
+    expect(screen.getByLabelText("建议改写")).toHaveValue("实现租约续期与故障接管");
+    expect(screen.getByText(/待处理 1 条/)).toBeVisible();
+  });
+
+  it("能够分别定位教育、实习和获奖证据，不根据标签推测字段", async () => {
+    const cases = [
+      ["/education/0/degree", content.education[0].degree],
+      ["/education/0/highlights/0", content.education[0].highlights[0]],
+      ["/internships/0/bullets/1/text", content.internships[0].bullets[1].text],
+      ["/awards/0/title", content.awards[0].title],
+      ["/awards/0/detail", content.awards[0].detail],
+    ];
+    await analyze({
+      ...analysis,
+      matched: cases.map(([path, text], index) => ({
+        jd_requirement: "条件 " + index,
+        section_path: path,
+        section_label: "对应经历 " + index,
+        resume_evidence: text,
+      })),
+    });
+    for (const [index, [, text]] of cases.entries()) {
+      click("定位原文 对应经历 " + index);
+      await waitFor(() => expect(screen.getByDisplayValue(text)).toHaveFocus());
+      click("岗位对照");
+    }
+    expect(writes).toHaveLength(1);
+  });
+
+  it("切换岗位或修改粘贴内容后清除上次对照结果", async () => {
+    await analyze();
+    change("粘贴职位描述（至少 30 字）", raw + "熟悉 Kafka。");
+    expect(screen.queryByText(analysis.summary_note)).toBeNull();
+    click("分析匹配度");
+    await screen.findByText(analysis.summary_note);
+    change("对照岗位", "j");
+    expect(screen.queryByText(analysis.summary_note)).toBeNull();
+  });
+
+  it("更新正文后不再显示过期依据和文稿，保留岗位文本供重新分析", async () => {
+    await analyze();
+    click("生成文稿");
+    await screen.findByText("本轮文稿");
+    click("内容");
+    change("求职方向", "存储研发");
+    click("岗位对照");
+    expect(screen.queryByText(analysis.summary_note)).toBeNull();
+    expect(screen.queryByText("本轮文稿")).toBeNull();
+    expect(screen.getByLabelText("粘贴职位描述（至少 30 字）")).toHaveValue(raw);
+    click("分析匹配度");
+    await screen.findByText(analysis.summary_note);
+    expect(screen.queryByText("本轮文稿")).toBeNull();
+  });
+});
+
 describe("简历内容核实", () => {
   it.each(["[请核实补充：具体指标]", "【待核实】", "（请补充实测耗时变化，如从 Xms 降至 Yms）"])(
     "含 %s 的建议无法一键采纳，可改成有依据的文字后提交",
@@ -370,10 +490,10 @@ describe("简历内容核实", () => {
     });
     await openEditor();
     click(/^诊断/);
-    change("建议改写", "将恢复时间缩短至 18 秒");
+    change("建议改写", "将恢复时间缩短至 4 秒");
     click("采纳修改稿");
     await screen.findByText(message);
-    expect(screen.getByLabelText("建议改写")).toHaveValue("将恢复时间缩短至 18 秒");
+    expect(screen.getByLabelText("建议改写")).toHaveValue("将恢复时间缩短至 4 秒");
     expect(screen.getByRole("button", { name: "采纳修改稿" })).toBeDisabled();
     click("去正文修改");
     await waitFor(() => expect(screen.getByDisplayValue(suggestion.original_text)).toHaveFocus());

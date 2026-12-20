@@ -19,16 +19,15 @@ class PostInterviewChecklistBody(ReviewModel):
     notes: str = Field(default="", max_length=2000)
 
 
-class AudioReviewSegmentedTurn(ReviewModel):
-    question_text: str = Field(min_length=4, max_length=2000)
-    followups: list[str] = Field(default_factory=list, max_length=12)
-    answer_text: str = Field(min_length=4, max_length=8000)
+class SegmentAssignment(ReviewModel):
+    id: int = Field(ge=1, strict=True)
+    role: Literal["interviewer", "candidate", "followup", "ignore"]
 
 
 class AudioReviewSegmentation(ReviewModel):
     interviewer_speaker: str = Field(min_length=1, max_length=80)
     candidate_speaker: str = Field(min_length=1, max_length=80)
-    turns: list[AudioReviewSegmentedTurn] = Field(min_length=1, max_length=40)
+    assignments: list[SegmentAssignment] = Field(min_length=2)
 
     @model_validator(mode="after")
     def require_distinct_speakers(self) -> "AudioReviewSegmentation":

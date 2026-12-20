@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import importlib
 import json
 import sys
@@ -119,18 +120,22 @@ class FakeReviewLLMProvider:
         self.models: list[str] = []
 
     async def complete_structured(self, messages, *, response_model, **kwargs):
-        del messages, kwargs
+        del kwargs
         self.models.append(response_model.__name__)
         if response_model.__name__ == "AudioReviewSegmentation":
+            segments = json.loads(html.unescape(messages[-1]["content"].splitlines()[1]))
+            roles = {
+                _QUESTION: "interviewer",
+                _ANSWER: "candidate",
+                _FOLLOWUP: "followup",
+                _FOLLOWUP_ANSWER: "candidate",
+            }
             payload = {
                 "interviewer_speaker": self.interviewer,
                 "candidate_speaker": self.candidate,
-                "turns": [
-                    {
-                        "question_text": _QUESTION,
-                        "followups": [_FOLLOWUP],
-                        "answer_text": f"{_ANSWER}\n{_FOLLOWUP_ANSWER}",
-                    }
+                "assignments": [
+                    {"id": i, "role": roles.get(seg["text"], "ignore")}
+                    for i, seg in enumerate(segments, 1)
                 ],
             }
         elif response_model.__name__ == "AudioReviewAssessment":
@@ -427,6 +432,8 @@ async def test_audio_review_pipeline_end_to_end_mock(
     )
     assert turn is not None
     assert turn.score == 78
+    assert turn.followups_json == [{"question": _FOLLOWUP, "answer": _FOLLOWUP_ANSWER}]
+    assert turn.answer_text == f"{_ANSWER}\n{_FOLLOWUP_ANSWER}"
     assert turn.evaluation_json["quote"] in "\n".join(
         segment.text for segment in _TRANSCRIPT_SEGMENTS
     )

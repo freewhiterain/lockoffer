@@ -4,7 +4,6 @@ import json
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from hashlib import sha256
-from pathlib import PurePosixPath
 from typing import Any
 from uuid import UUID
 
@@ -36,10 +35,8 @@ from app.services.interview_engine.audio_assessment import (
     word_count,
 )
 from app.services.interview_engine.audio_files import (
-    MAX_AUDIO_BYTES,
-    SUPPORTED_AUDIO_EXTENSIONS,
     probe_duration_seconds,
-    valid_audio_signature,
+    read_audio,
 )
 from app.services.interview_engine.reporting import ABILITY_DIMENSIONS, compare_sessions
 from app.services.interview_engine.transcript import Recording, resolve_transcript
@@ -203,13 +200,7 @@ async def _read_recording(
 ) -> Recording:
     storage = storage or create_storage_provider()
     provider = speech_provider or await _recording_speech_provider(db, session.user_id)
-    key = session.audio_file_url or ""
-    extension = PurePosixPath(key).suffix.lower()
-    if extension not in SUPPORTED_AUDIO_EXTENSIONS:
-        raise ValueError("stored audio format is unsupported")
-    audio = await storage.get(key)
-    if not audio or len(audio) > MAX_AUDIO_BYTES or not valid_audio_signature(extension, audio):
-        raise ValueError("stored audio failed format or size validation")
+    extension, audio = await read_audio(storage, session.audio_file_url or "")
     duration = await probe_duration_seconds(audio)
     await progress(15)
     segments = await _transcribe(audio, extension, provider)

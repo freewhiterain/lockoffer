@@ -16,8 +16,10 @@ from app.models import Application, AsyncJob, InterviewSession, JobDescription, 
 from app.providers.storage import StorageProvider, create_storage_provider
 from app.schemas.reviews import AudioReviewUploadResponse, TranscriptConfirmation
 from app.services.interview_engine.audio_files import (
+    AUDIO_TYPES,
     MAX_AUDIO_BYTES,
     SUPPORTED_AUDIO_EXTENSIONS,
+    read_audio,
     valid_audio_signature,
 )
 from app.services.interview_engine.transcript import Recording, assemble_confirmed
@@ -194,6 +196,31 @@ async def _pending_recording(
     ):
         raise conflict
     return session, job, Recording.model_validate(job.payload["recording"])
+
+
+@router.get("/{session_id}/recording", response_class=Response)
+async def play_review_recording(
+    session_id: UUID,
+    user: CurrentUser,
+    db: Database,
+    storage: Annotated[StorageProvider, Depends(get_review_storage)],
+) -> Response:
+    """Only the owner can listen to an unresolved review. No public audio URL."""
+    session, _, _ = await _pending_recording(db, user.id, session_id)
+    key = session.audio_file_url or ""
+    if PurePosixPath(key).with_suffix("").as_posix() != f"users/{user.id}/interviews/{session_id}":
+        raise APIError(404, 40401, "找不到这份录音")
+    try:
+        extension, audio = await read_audio(storage, key)
+    except (FileNotFoundError, KeyError, ValueError) as exc:
+        raise APIError(404, 40401, "原录音不可用，仍可核对转写") from exc
+    except Exception as exc:
+        raise APIError(503, 50301, "暂时无法读取录音，请稍后重试") from exc
+    return Response(
+        content=audio,
+        media_type=AUDIO_TYPES[extension],
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.get("/{session_id}/transcript")

@@ -387,9 +387,22 @@ async def test_private_transcript_confirmation_resumes_once_without_asr(
     )
     assert llm.models == ([] if reason == "speaker_labels" else ["AudioReviewSegmentation"])
     llm.models.clear()
-    storage.objects.clear()  # A second read, even after a process restart, would now fail.
+    from app.api.v1.reviews import get_review_storage
 
+    monkeypatch.setitem(app.dependency_overrides, get_review_storage, lambda: storage)
     root = f"/api/v1/reviews/{session_id}"
+    recording = root + "/recording"
+    assert (await client.get(recording)).status_code == 401
+    assert (await client.get(recording, headers=other)).status_code == 404
+    preview = await client.get(recording, headers=owner)
+    assert preview.status_code == 200 and preview.content == b"ID3 test recording"
+    assert preview.headers["content-type"] == "audio/mpeg"
+    assert preview.headers["x-content-type-options"] == "nosniff"
+    assert "no-store" in preview.headers["cache-control"]
+    storage.objects[session.audio_file_url] = b"<html>not a recording</html>"
+    assert (await client.get(recording, headers=owner)).status_code == 404
+    storage.objects.clear()  # Scoring must not re-open the audio file on resume.
+    assert (await client.get(recording, headers=owner)).status_code == 404
     url, submit = root + "/transcript", root + "/confirm-transcript"
     assert (await client.get(url, headers=other)).status_code == 404
     public = await client.get(f"/api/v1/jobs/{failed_id}", headers=owner)
@@ -436,6 +449,7 @@ async def test_private_transcript_confirmation_resumes_once_without_asr(
     assert new_id != failed_id
     assert (await client.post(submit, headers=owner, json=body)).status_code == 409
     assert (await client.get(url, headers=owner)).status_code == 409
+    assert (await client.get(recording, headers=owner)).status_code == 409
     await db_session.refresh(job)
     assert "recording" not in job.payload
     await execute_async_job(new_id, session_factory=factory)

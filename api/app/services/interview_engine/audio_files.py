@@ -1,11 +1,30 @@
 """Shared recording constraints for upload and background transcription."""
 
 import asyncio
+from pathlib import PurePosixPath
 
 from app.core.config import get_settings
+from app.providers.storage import StorageProvider
 
 MAX_AUDIO_BYTES = 150 * 1024 * 1024
-SUPPORTED_AUDIO_EXTENSIONS = {".mp3", ".m4a", ".wav", ".ogg", ".webm"}
+AUDIO_TYPES = {
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".webm": "audio/webm",
+}
+SUPPORTED_AUDIO_EXTENSIONS = frozenset(AUDIO_TYPES)
+
+
+async def read_audio(storage: StorageProvider, key: str) -> tuple[str, bytes]:
+    extension = PurePosixPath(key).suffix.lower()
+    if extension not in SUPPORTED_AUDIO_EXTENSIONS:
+        raise ValueError("stored audio format is unsupported")
+    audio = await storage.get(key)
+    if not audio or len(audio) > MAX_AUDIO_BYTES or not valid_audio_signature(extension, audio):
+        raise ValueError("stored audio failed format or size validation")
+    return extension, audio
 
 
 def valid_audio_signature(extension: str, content: bytes) -> bool:

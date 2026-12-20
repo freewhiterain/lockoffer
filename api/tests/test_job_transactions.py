@@ -4,6 +4,7 @@ import asyncio
 import subprocess
 import sys
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -21,6 +22,8 @@ from app.models import (
     MemorySource,
     User,
 )
+from app.providers.speech import TranscriptSegment
+from app.schemas.reviews import AudioReviewAssessment, AudioReviewSegmentation
 from app.services.memory_engine.review_queue import build_review_queue
 from app.services.memory_engine.source import upsert_source
 
@@ -290,3 +293,110 @@ async def test_mismatched_audio_job_never_erases_completed_turns(pending, kind):
         assert (await reader.get(AsyncJob, stale.id)).status == "failed"
         assert (await reader.get(InterviewSession, session.id)).status == "completed"
         assert (await reader.get(InterviewTurn, turn.id)).score == 78
+
+
+@pytest.mark.parametrize("single_speaker", [False, True])
+async def test_recovery_reuses_private_asr_checkpoint(test_engine, monkeypatch, single_speaker):
+    factory = async_sessionmaker(test_engine, expire_on_commit=False)
+    async with factory.begin() as db:
+        user = User(email="asr@example.test", name="Worker", password_hash="unused")
+        db.add(user)
+        await db.flush()
+        session = InterviewSession(
+            id=uuid4(),
+            user_id=user.id,
+            session_kind="real_audio_review",
+            interview_type="real_audio",
+            audio_file_url="private.mp3",
+            status="evaluating",
+        )
+        payload = {"session_id": str(session.id), "storage_key": session.audio_file_url}
+        job = AsyncJob(
+            user_id=user.id, job_type="asr_transcribe", status="pending", payload=payload
+        )
+        db.add_all([session, job])
+
+    answer = "我在缓存服务中启用了 AOF 每秒刷盘策略。"
+    storage, speech, llm = AsyncMock(), AsyncMock(), AsyncMock()
+    storage.get.return_value = b"ID3 test recording"
+    speech.transcribe.return_value = [
+        TranscriptSegment(start_seconds=0, end_seconds=2, speaker="A", text="如何持久化 Redis？"),
+        TranscriptSegment(
+            start_seconds=2, end_seconds=6, speaker="A" if single_speaker else "B", text=answer
+        ),
+    ]
+    llm.complete_structured.side_effect = [
+        AudioReviewSegmentation(
+            interviewer_speaker="A",
+            candidate_speaker="B",
+            assignments=[{"id": 1, "role": "interviewer"}, {"id": 2, "role": "candidate"}],
+        ),
+        AudioReviewAssessment(
+            turns=[
+                {
+                    "turn_index": 1,
+                    "topic_key": "redis.persistence",
+                    "score": 78,
+                    "quote": answer,
+                    "reference_answer": "说明持久化策略、数据风险和恢复步骤。",
+                }
+            ],
+            ability_scores=[78] * 6,
+        ),
+    ]
+    monkeypatch.setattr(jobs.audio_review, "create_storage_provider", lambda: storage)
+    monkeypatch.setattr(jobs.audio_review, "create_speech_provider", lambda: speech)
+    monkeypatch.setattr(jobs.audio_review, "create_llm_provider", lambda: llm)
+    reached = asyncio.Event()
+
+    async def pause(*args, **kwargs):
+        reached.set()
+        await asyncio.Event().wait()
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(jobs.audio_review, "resolve_transcript", pause)
+        async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+            worker = tasks.create_task(jobs.execute_async_job(job.id, session_factory=factory))
+            await reached.wait()
+            worker.cancel()
+
+    async with factory() as reader:
+        saved = await reader.get(AsyncJob, job.id)
+        assert saved.status == "running" and saved.progress == 45
+        assert saved.payload["recording"]["segments"][1]["text"] == answer
+        assert saved.result is None and saved.error_message is None
+        pending_session = await reader.get(InterviewSession, session.id)
+        assert pending_session.status == "evaluating" and pending_session.report_json is None
+        assert pending_session.blueprint_json is None
+        assert await reader.scalar(select(InterviewTurn.id)) is None
+        assert await reader.scalar(select(MemorySource.id)) is None
+        assert await reader.scalar(select(MemoryObservation.id)) is None
+
+    await asyncio.gather(recover_jobs(factory), recover_jobs(factory))
+    storage.get.assert_awaited_once()
+    speech.transcribe.assert_awaited_once()
+    async with factory() as reader:
+        restored = await reader.get(AsyncJob, job.id)
+        review = await reader.get(InterviewSession, session.id)
+        if single_speaker:
+            llm.complete_structured.assert_not_awaited()
+            assert restored.status == review.status == "failed"
+            assert restored.result == {
+                "session_id": str(session.id),
+                "needs_confirmation": True,
+                "reason": "speaker_labels",
+            }
+            assert restored.payload == saved.payload
+            assert answer not in restored.error_message
+            assert (
+                review.blueprint_json == {"needs_confirmation": True} and review.report_json is None
+            )
+            assert await reader.scalar(select(MemorySource.id)) is None
+            assert await reader.scalar(select(InterviewTurn.id)) is None
+        else:
+            assert llm.complete_structured.await_count == 2
+            assert restored.status == review.status == "completed" and restored.progress == 100
+            assert restored.payload == payload and restored.result["report"] == review.report_json
+            assert (await reader.scalars(select(InterviewTurn.answer_text))).one() == answer
+            assert (await reader.scalars(select(MemorySource.ref_id))).one() == session.id
+            assert await reader.scalar(select(func.count()).select_from(MemoryObservation)) == 1

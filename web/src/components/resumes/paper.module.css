@@ -134,7 +134,9 @@
   & .group h2 {
     border: none;
     border-top: 2px solid;
-    padding-top: 0.5em;
+    --heading-gap: min(1em, var(--spacing));
+    padding-top: calc(var(--heading-gap) * 0.5);
+    margin-bottom: calc(var(--heading-gap) * 0.55);
   }
 }
 .paper[data-template="pine-banner"] {

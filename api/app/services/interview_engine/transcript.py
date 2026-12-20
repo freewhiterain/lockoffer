@@ -17,6 +17,8 @@ from app.providers.speech import TranscriptSegment
 from app.schemas.reviews import AudioReviewSegmentation, ConfirmedSegment, SegmentAssignment
 from app.services.memory_engine.taxonomy import normalize_term
 
+OMISSION = "〔已忽略片段〕"
+
 
 class RecordedTurn(TypedDict):
     question_text: str
@@ -123,6 +125,12 @@ def _append_exchange(turns: list[RecordedTurn], role: str, text: str) -> None:
             raise ValueError("单题回答过长，请核对问题分组")
 
 
+def has_omission(turn: RecordedTurn) -> bool:
+    return any(
+        OMISSION in text for text in (turn["question_text"], *turn["followups"], *turn["replies"])
+    )
+
+
 def assemble(
     segments: Sequence[TranscriptSegment], assignments: Sequence[SegmentAssignment]
 ) -> VerifiedTranscript:
@@ -130,21 +138,29 @@ def assemble(
     if [row.id for row in assignments] != list(range(1, len(segments) + 1)):
         raise ValueError("请按原顺序逐段确认，不能遗漏或重复片段")
     included = (
-        (row.role, s) for row, s in zip(assignments, segments, strict=True) if row.role != "ignore"
+        (row, s) for row, s in zip(assignments, segments, strict=True) if row.role != "ignore"
     )
     turns: list[RecordedTurn] = []
     candidate_segments = []
     expecting_answer = False
-    for role, parts in groupby(included, key=lambda pair: pair[0]):
-        group = [s for _, s in parts]
+    for role, parts in groupby(included, key=lambda pair: pair[0].role):
+        group = list(parts)
         if (role == "candidate") != expecting_answer:
             raise ValueError("请按提问、回答的顺序标记，每次追问后也需有回答")
-        text = "".join(s.text.strip() for s in group)
+        # Preserve gaps so removing a negation cannot create a new continuous quote.
+        chunks = []
+        previous = group[0][0].id - 1
+        for row, segment in group:
+            if row.id != previous + 1:
+                chunks.append(OMISSION)
+            chunks.append(segment.text.strip())
+            previous = row.id
+        text = "".join(chunks)
         if not text:
             raise ValueError("转写内容不能为空")
         _append_exchange(turns, role, text)
         if role == "candidate":
-            candidate_segments.extend(group)
+            candidate_segments.extend(s for _, s in group)
         expecting_answer = role != "candidate"
     if not turns or expecting_answer:
         raise ValueError("每个问题都需要回答，请至少保留一轮完整问答")

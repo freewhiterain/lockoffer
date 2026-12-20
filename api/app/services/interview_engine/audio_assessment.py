@@ -12,7 +12,7 @@ from app.core.config import get_settings
 from app.providers.llm import LLMProvider
 from app.schemas.reviews import AudioReviewAssessment, AudioReviewTurnReport, AudioTurnAssessment
 from app.services.interview_engine.reporting import ABILITY_DIMENSIONS
-from app.services.interview_engine.transcript import RecordedTurn
+from app.services.interview_engine.transcript import RecordedTurn, has_omission
 from app.services.memory_engine.quotes import verify_quote
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_term
 
@@ -44,6 +44,7 @@ def _assessment_messages(turns: Sequence[RecordedTurn]) -> list[dict[str, str]]:
                 "按 turn_index 从 1 起每题评一次。exchanges 中首项是主问答，其余为追问和补答。"
                 "结合补答判断候选人有无纠正错误，仅按候选人的回答评分，不把面试官的提示当作其能力。"
                 "topic_key 必须逐字来自受控词表。quote 必须是本题某一条 answer_text 中的连续原文，"
+                "回答不足四字时保留短原文，无法提供引文时填空字符串。"
                 "禁止拼接、改标点或引用问题。不得虚构指标或经历。输出亮点、盲区、参考答法以及六维能力分。"
                 f"能力分依次为{'、'.join(ABILITY_DIMENSIONS)}。"
                 "严格遵守 JSON Schema。\n受控 topic_key：\n" + allowed_topics
@@ -84,6 +85,8 @@ def _verified_grades(
         index = item.turn_index
         if counts[index] != 1 or index > len(turns) or item.topic_key not in TAXONOMY:
             continue
+        if has_omission(turns[index - 1]):
+            continue
         if any(
             item.quote in reply and verify_quote(item.quote, reply)
             for reply in turns[index - 1]["replies"]
@@ -103,9 +106,11 @@ def _report_row(
         # Keep the numeric legacy contract, but never pass a question on length alone.
         topic = TAXONOMY.get(_guess_topic(turn["question_text"] + "\n" + answer) or "")
         score = min(60, 40 + word_count(answer) // 2)
-        quote = next(
-            (reply[:500] for reply in turn["replies"] if verify_quote(reply[:500], reply)), None
-        )
+        quote = None
+        if not has_omission(turn):
+            quote = next(
+                (reply[:500] for reply in turn["replies"] if verify_quote(reply[:500], reply)), None
+            )
     return AudioReviewTurnReport(
         turn_index=index,
         question_text=turn["question_text"],

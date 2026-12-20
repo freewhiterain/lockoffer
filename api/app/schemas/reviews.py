@@ -54,7 +54,8 @@ class AudioTurnAssessment(ReviewModel):
     strengths: list[str] = Field(default_factory=list, max_length=6)
     blindspots: list[str] = Field(default_factory=list, max_length=6)
     reference_answer: str = Field(min_length=4, max_length=3000)
-    quote: str = Field(min_length=4, max_length=2000)
+    # A short answer may have no usable quote. Validate evidence per turn.
+    quote: str = Field(max_length=2000)
 
 
 class AudioReviewAssessment(ReviewModel):

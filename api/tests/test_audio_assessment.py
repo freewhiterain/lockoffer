@@ -3,8 +3,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.schemas.reviews import AudioReviewAssessment, AudioTurnAssessment
+from app.providers.llm import MockLLMProvider
+from app.providers.speech import TranscriptSegment
+from app.schemas.reviews import AudioReviewAssessment, AudioTurnAssessment, ConfirmedSegment
 from app.services.interview_engine.audio_assessment import assess_recording, memory_evidence
+from app.services.interview_engine.transcript import assemble_confirmed
 
 TOPIC = "redis.persistence"
 ANSWER = "我用每秒落盘。"
@@ -96,3 +99,45 @@ async def test_assessor_receives_exact_pairs_and_escaped_boundaries():
         {"question_text": "如何验证？", "answer_text": FOLLOWUP},
     ]
     assert rows[0].quote == source
+
+
+@pytest.mark.parametrize("quote", ["是的。", ""])
+async def test_short_reply_never_invalidates_a_neighboring_grade(quote):
+    model_payload = {
+        "turns": [
+            grade(1, FOLLOWUP).model_dump(),
+            {**grade(2, SECOND).model_dump(), "quote": quote},
+        ],
+        "ability_scores": [84] * 6,
+    }
+    provider = MockLLMProvider([json.dumps(model_payload)])
+    rows, abilities = await assess_recording(
+        [TURNS[0], {**TURNS[1], "replies": ["是的。"]}], provider
+    )
+    assert len(provider.requests) == 1
+    assert not rows[0].used_fallback and rows[0].score == 84
+    assert rows[1].used_fallback and not rows[1].quote_verified
+    assert abilities is None
+    assert [e["quote"] for e in memory_evidence(rows)] == [FOLLOWUP]
+
+
+@pytest.mark.parametrize("quote", ["我用过 AOF 恢复订单数据。", "用过 AOF 恢复订单数据。"])
+async def test_omission_cannot_turn_a_negation_into_confirmed_experience(quote):
+    segments = [
+        TranscriptSegment(start_seconds=0, end_seconds=2, speaker="a", text="做过恢复吗？"),
+        TranscriptSegment(
+            start_seconds=2, end_seconds=6, speaker="b", text="我没有用过 AOF 恢复订单数据。"
+        ),
+    ]
+    confirmed = [
+        ConfirmedSegment(id=1, role="interviewer"),
+        ConfirmedSegment(id=2, role="candidate", end=1),
+        ConfirmedSegment(id=2, role="ignore", end=3),
+        ConfirmedSegment(id=2, role="candidate"),
+    ]
+    transcript = assemble_confirmed(segments, confirmed)
+    rows, abilities = await assess_recording(transcript.turns, model(grade(1, quote)))
+    assert "我用过" not in rows[0].answer_text
+    assert "已忽略" in rows[0].answer_text
+    assert rows[0].used_fallback and rows[0].quote is None
+    assert not memory_evidence(rows) and abilities is None

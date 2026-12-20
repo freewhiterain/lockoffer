@@ -13,7 +13,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function install() {
+function install(prepareReadAloud?: boolean) {
   const track = Object.assign(new EventTarget(), { stop: vi.fn(), readyState: "live" });
   const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
   const getUserMedia = vi.fn(async () => stream);
@@ -63,7 +63,7 @@ function install() {
 
   const controller = new AbortController();
   const callbacks = {
-    signal: controller.signal, autoVad: false, silenceMs: 200,
+    signal: controller.signal, autoVad: false, silenceMs: 200, prepareReadAloud,
     onLevel: vi.fn(), onListening: vi.fn(), onFinishing: vi.fn(), onPreview: vi.fn(),
   };
   const run = () => startDictation({ sessionId: "s", turnId: "t", step: 2 }, callbacks);
@@ -90,6 +90,22 @@ function install() {
 }
 
 describe("千问实时听写", () => {
+  it.each([true, false])("仅在结束消息中按需请求预连接朗读，启用 %s", async (prepare) => {
+    const mic = install(prepare);
+    const { socket, result, finish } = await mic.listen();
+    expect(JSON.parse(socket.send.mock.calls[0][0])).toEqual({ access_token: "private", expected_followup_index: 2 });
+    mic.frame(0.1);
+    finish();
+    const tail = mic.frame(0, 80);
+    expect(socket.send).toHaveBeenLastCalledWith(tail);
+    mic.flushed();
+    expect(JSON.parse(socket.send.mock.calls[3][0])).toEqual(
+      prepare ? { event: "finish", prepare_read_aloud: true } : { event: "finish" },
+    );
+    socket.receive({ event: "final", text: "完整", confirmed: "完整" });
+    await expect(result).resolves.toEqual({ text: "完整" });
+  });
+
   it("认证令牌只发在首帧，收到 ready 才传输本地暂存的开头，结束前发完尾帧", async () => {
     const mic = install();
     const result = mic.run();
@@ -175,7 +191,7 @@ describe("千问实时听写", () => {
   });
 
   it.each([true, false])("取消时清空暂存、阻止迟到的 ready 和补发，已就绪 %s", async (ready) => {
-    const mic = install();
+    const mic = install(true);
     const { socket, result, finish } = await mic.prepare();
     socket.open();
     for (let i = 0; i < 25; i++) mic.frame(0.1);
@@ -308,16 +324,36 @@ describe("千问实时听写", () => {
     expect(mic.connections).toHaveLength(0);
   });
 
-  it("到达三分钟时截断积压帧，需核对后手动提交", async () => {
-    const mic = install();
+  it("录音计时先达到上限时不预连接朗读", async () => {
+    const mic = install(true);
     const { result, socket } = await mic.listen();
-    for (let i = 0; i < 1802; i++) {
+    mic.frame(0.1);
+    vi.advanceTimersByTime(180000);
+    mic.flushed();
+    expect(JSON.parse(socket.send.mock.calls[2][0])).toEqual({ event: "finish" });
+    socket.receive({ event: "final", text: "已录", confirmed: "已录" });
+    await expect(result).resolves.toEqual({ text: "已录", warning: expect.stringMatching(/上限.*核对/) });
+  });
+
+  it.each(["截断积压帧", "尾帧刚好满三分钟"])("%s时不预连接朗读，需核对后手动提交", async (reason) => {
+    const mic = install(true);
+    const { result, socket, finish } = await mic.listen();
+    for (let i = 0; i < 1799; i++) {
       mic.frame(0.1);
       vi.advanceTimersByTime(100);
+    }
+    if (reason === "尾帧刚好满三分钟") {
+      finish();
+      mic.frame(0.1);
+    } else {
+      mic.frame(0.1, 3400);
+      mic.frame(0.1);
     }
     expect(mic.callbacks.onFinishing).toHaveBeenCalledOnce();
     mic.flushed();
     expect(socket.send).toHaveBeenCalledTimes(1802);
+    expect(socket.send.mock.calls[1800][0].byteLength).toBe(3200);
+    expect(JSON.parse(socket.send.mock.calls[1801][0])).toEqual({ event: "finish" });
     socket.receive({ event: "final", text: "已录", confirmed: "已录" });
     await expect(result).resolves.toEqual({ text: "已录", warning: expect.stringMatching(/上限.*核对/) });
   });

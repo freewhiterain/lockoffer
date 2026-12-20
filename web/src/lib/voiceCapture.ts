@@ -6,6 +6,7 @@ import { createMicMonitor, transcribeAudioBlob } from "./voice";
 type Capture = {
   signal: AbortSignal;
   autoVad: boolean;
+  prepareReadAloud?: boolean;
   onListening: (finish: () => void) => void;
   onFinishing: () => void;
   onPreview: (text: string) => void;
@@ -202,7 +203,11 @@ export async function captureVoice(
   capture.signal.throwIfAborted();
   if (config.qwen_dictation) {
     if (!config.qwen_available) throw new Error("当前账号未开通千问听写，请在语音设置中关闭实时听写。");
-    return startDictation(target, { ...capture, silenceMs: config.vad_silence_ms });
+    return startDictation(target, {
+      ...capture,
+      silenceMs: config.vad_silence_ms,
+      prepareReadAloud: capture.prepareReadAloud && config.qwen_read_aloud === true,
+    });
   }
   if (config.asr_provider === "browser") return recognizeInBrowser(capture, config.vad_silence_ms);
   const blob = await recordAudio(config, capture);

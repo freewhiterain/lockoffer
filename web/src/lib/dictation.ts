@@ -5,6 +5,7 @@ type Options = {
   signal: AbortSignal;
   autoVad: boolean;
   silenceMs: number;
+  prepareReadAloud?: boolean;
   onListening: (finish: () => void) => void;
   onFinishing: () => void;
   onPreview: (text: string) => void;
@@ -206,8 +207,9 @@ class Dictation {
   }
 
   private finish(atLimit = false) {
+    // The last frame can reach the limit while a manual stop is flushing.
+    if (atLimit) this.limited = true;
     if (this.phase !== "listening") return;
-    this.limited = atLimit;
     this.phase = "flushing";
     this.options.onFinishing();
     this.deadline(2000, () => this.interrupt(micError));
@@ -254,7 +256,9 @@ class Dictation {
     if (this.phase === "draining") {
       this.phase = "waiting";
       this.deadline(15000, () => this.interrupt("等待听写定稿超时。"));
-      this.send(JSON.stringify({ event: "finish" }));
+      this.send(JSON.stringify(this.options.prepareReadAloud && !this.limited
+        ? { event: "finish", prepare_read_aloud: true }
+        : { event: "finish" }));
     }
   }
 
@@ -271,7 +275,6 @@ class Dictation {
     }
     const remaining = limitMs * bytesPerMs - this.captured;
     const truncated = frame.pcm.byteLength > remaining;
-    if (truncated) this.limited = true;
     const pcm = truncated ? frame.pcm.slice(0, remaining) : frame.pcm;
     if (!pcm.byteLength) return;
     if (this.pendingBytes + pcm.byteLength > connectMs * bytesPerMs)

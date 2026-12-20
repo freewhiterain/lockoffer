@@ -98,6 +98,7 @@ export default function VoiceAnswer({
       result = await captureVoice(speech.data, target, {
         signal,
         autoVad,
+        prepareReadAloud: autoRead && autoSubmit,
         onListening: (finish) => {
           if (signal.aborted || !capture.current) return;
           capture.current.finish = finish;

@@ -97,6 +97,24 @@ describe("千问面试语音", () => {
     };
   }
 
+  it.each([
+    { readAloud: true, autoRead: true, autoSubmit: true, prepare: true },
+    { readAloud: false, autoRead: true, autoSubmit: true, prepare: false },
+    { readAloud: true, autoRead: false, autoSubmit: true, prepare: false },
+    { readAloud: true, autoRead: true, autoSubmit: false, prepare: false },
+  ])("听写预连接取决于千问朗读 $readAloud、自动读题 $autoRead 和自动提交 $autoSubmit",
+    async ({ readAloud, autoRead, autoSubmit, prepare }) => {
+      const props = ready();
+      props.speechState.data.qwen_read_aloud = readAloud;
+      vi.mocked(startDictation).mockImplementationOnce(() => new Promise(() => {}));
+      render(<VoiceAnswer {...props} preferences={{ autoRead, autoSubmit }} />);
+      await start();
+      expect(startDictation).toHaveBeenCalledExactlyOnceWith(
+        props.target, expect.objectContaining({ prepareReadAloud: prepare }),
+      );
+    },
+  );
+
   it("复用已加载的设置，严格模式与配置重渲染不会打断或重复合成", async () => {
     const props = ready();
     const view = render(<VoiceAnswer {...props} />, { reactStrictMode: true });
@@ -229,12 +247,16 @@ describe("千问面试语音", () => {
   });
 
   it("仅朗读时不预连接实时听写", async () => {
+    const sessions = installRecognition();
     const view = mount({ ...enabled, qwen_dictation: false });
     await screen.findByText(/千问朗读/);
     fireEvent.click(screen.getByRole("button", { name: "朗读题目" }));
     await waitFor(() => expect(playQuestionAudio).toHaveBeenCalledExactlyOnceWith(
       view.target, expect.any(AbortSignal), false,
     ));
+    await start();
+    expect(sessions).toHaveLength(1);
+    expect(startDictation).not.toHaveBeenCalled();
   });
 
   it("权限撤销后不自动切换供应商或请求麦克风", async () => {

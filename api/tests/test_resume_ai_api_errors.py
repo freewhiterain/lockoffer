@@ -84,7 +84,17 @@ async def _unchanged(db, resume, suggestions=()):
         ({"suggested_text": None}, {}, 409, 40901),
         ({"suggested_text": "  "}, {}, 409, 40901),
         ({}, {"edited_text": "   "}, 400, 40001),
-        ({"suggested_text": "字" * 1597 + "90%"}, {}, 400, 40001),
+        ({"suggested_text": "字" * 1597 + "90%"}, {}, 422, 42201),
+        ({"suggested_text": "字" * 1601}, {}, 400, 40001),
+        ({"suggested_text": "实现订单缓存（[请核实补充：具体指标]）"}, {}, 422, 42201),
+        (
+            {"suggested_text": "实现订单缓存，覆盖[请核实补充：具体故障场景/恢复验证项]。"},
+            {},
+            422,
+            42201,
+        ),
+        ({}, {"edited_text": "实现订单缓存（【待核实】）"}, 422, 42201),
+        ({}, {"edited_text": "实现订单缓存，QPS 提升 45%。"}, 422, 42201),
     ],
     ids=[
         "removed",
@@ -92,7 +102,12 @@ async def _unchanged(db, resume, suggestions=()):
         "no-rewrite",
         "blank-rewrite",
         "blank-edit",
-        "too-long-after-sanitizing",
+        "unsupported-metric-at-length-limit",
+        "too-long",
+        "unresolved-metric",
+        "unresolved-context",
+        "unresolved-edit",
+        "fabricated-edit",
     ],
 )
 async def test_unusable_suggestion_remains_pending(
@@ -112,8 +127,43 @@ async def test_unusable_suggestion_remains_pending(
     path = f"{RESUMES}/{resume['id']}/suggestions/{item.id}/decide"
     response = await client.post(path, json={"action": "accept", **edit})
     _error(response, status, code)
+    if status == 422:
+        [issue] = response.json()["data"]["issues"]
+        assert issue["path"] == PATH and issue["label"] and issue["message"]
+        assert LINE not in response.text
     await _unchanged(db_session, resume, [(item.id, "pending", "rewrite")])
     assert item.suggested_text == draft["suggested_text"]
+
+
+async def test_jd_clarification_stays_pending_until_edited(client, db_session, resume):
+    draft = "实现订单缓存，覆盖[请核实补充：具体故障场景/恢复验证项]。"
+    item = ResumeAiSuggestion(
+        resume_id=UUID(resume["id"]),
+        section_path=PATH,
+        suggestion_type="jd_match",
+        original_text=LINE,
+        suggested_text=draft,
+        reason="补充实际场景",
+        evidence_source={"type": "resume", "quote": LINE},
+    )
+    db_session.add(item)
+    await db_session.commit()
+    path = f"{RESUMES}/{resume['id']}/suggestions/{item.id}/decide"
+    for body in ({"action": "accept"}, {"action": "accept", "edited_text": draft}):
+        _error(await client.post(path, json=body), 422, 42201)
+        await _unchanged(db_session, resume, [(item.id, "pending", "jd_match")])
+    clean = "使用 Redis 为订单系统实现缓存。"
+    applied = await client.post(path, json={"action": "accept", "edited_text": clean})
+    assert applied.status_code == 200
+    saved = applied.json()["data"]["resume"]
+    assert (
+        saved["version"] == 2
+        and saved["content_json"]["projects"][0]["bullets"][0]["text"] == clean
+    )
+    assert "请核实补充" not in applied.text
+    assert not await db_session.scalar(
+        select(MemorySource.id).where(MemorySource.content_text.contains("请核实补充"))
+    )
 
 
 async def test_rejected_suggestion_cannot_be_accepted_later(client, db_session, resume):

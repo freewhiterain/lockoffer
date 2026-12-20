@@ -277,6 +277,82 @@ async def test_anti_hallucination_blocks_fabricated_numbers(original: str) -> No
     assert "[请核实补充：具体指标]" in validated[0].draft.suggested_text
 
 
+@pytest.mark.parametrize("with_marker", [False, True])
+async def test_missing_metric_notes_do_not_invite_unfinished_copy(with_marker):
+    original = "使用 Redis Lua 实现原子预扣减。"
+    rewrite = "通过 Redis Lua 实现原子预扣减。"
+    if with_marker:
+        rewrite += "[请核实补充：恢复验证项]"
+    provider = _FixedReviewProvider(
+        {
+            "suggestions": [
+                {
+                    "section_path": "projects[0].bullets[0]",
+                    "suggestion_type": "metric_missing",
+                    "original_text": original,
+                    "suggested_text": rewrite,
+                    "reason": "如有可核实的测试数据可在正文补充。",
+                    "evidence_quote": original,
+                }
+            ]
+        }
+    )
+    _, validated = await generate_resume_review(
+        _review_content(original),
+        mode="rewrite_bullet",
+        section_path="/projects/0/bullets/0/text",
+        instruction="",
+        style="polish",
+        source_texts={},
+        provider=provider,
+    )
+    [item] = validated
+    assert len(provider.calls) == (2 if with_marker else 1)
+    assert item.draft.suggested_text == rewrite
+    if with_marker:
+        correction = provider.calls[-1][-1]["content"]
+        assert "[请核实补充" not in correction and "reason" in correction
+
+
+@pytest.mark.parametrize(
+    "cited,accepted",
+    [
+        ("使用 Redis Lua", False),
+        ("库存压测服务报告", False),
+        ("实际延迟为 30ms", True),
+    ],
+)
+async def test_metrics_are_supported_by_the_selected_bullet_or_its_cited_reference(cited, accepted):
+    original = "使用 Redis Lua 实现原子预扣减。"
+    provider = _FixedReviewProvider(
+        {
+            "suggestions": [
+                {
+                    "section_path": "projects[0].bullets[0]",
+                    "suggestion_type": "rewrite",
+                    "original_text": original,
+                    "suggested_text": "使用 Redis Lua 实现原子预扣减，延迟 30ms。",
+                    "reason": "明确耗时。",
+                    "evidence_quote": cited,
+                }
+            ]
+        }
+    )
+    _, validated = await generate_resume_review(
+        _review_content(original),
+        mode="rewrite_bullet",
+        section_path="/projects/0/bullets/0/text",
+        instruction="",
+        style="polish",
+        source_texts={"library:one:report:chunk": "库存压测服务报告，实际延迟为 30ms。"},
+        provider=provider,
+    )
+    [item] = validated
+    assert ("30ms" in item.draft.suggested_text) == accepted
+    assert ("请核实补充" in item.draft.suggested_text) != accepted
+    assert item.evidence_source["quote"] == cited
+
+
 @pytest.mark.asyncio
 async def test_evidence_quote_verification_filters_fake_quotes() -> None:
     original = "使用 Redis Lua 实现原子预扣减。"
@@ -313,7 +389,7 @@ async def test_evidence_quote_verification_filters_fake_quotes() -> None:
     ("suggested", "expected"),
     [
         ("避免超卖。", "避免超卖。"),
-        ("支持 30 人并发，延迟 30ms。", "支持 30 人并发，延迟 [请核实补充：具体指标]。"),
+        ("支持 30 人并发，延迟 30ms。", "支持 30 人并发。"),
     ],
 )
 async def test_accept_suggestion_updates_exact_section_path(
@@ -356,11 +432,27 @@ async def test_accept_suggestion_updates_exact_section_path(
     db_session.add(suggestion)
     await db_session.commit()
 
-    response = await client.post(
-        f"/api/v1/resumes/{resume_id}/suggestions/{suggestion.id}/decide",
-        headers=headers,
-        json={"action": "accept"},
-    )
+    path = f"/api/v1/resumes/{resume_id}/suggestions/{suggestion.id}/decide"
+    response = await client.post(path, headers=headers, json={"action": "accept"})
+    if suggested != expected:
+        # A legacy draft must not turn unsupported metrics into placeholders in the résumé.
+        assert response.status_code == 422
+        assert response.json()["data"]["issues"][0]["path"] == suggestion.section_path
+        await db_session.refresh(resume)
+        await db_session.refresh(suggestion)
+        assert resume.version == 1 and suggestion.status == "pending"
+        assert resume.content_json["projects"][0]["bullets"][0]["text"] == original
+        assert not await db_session.scalar(
+            select(MemorySource.id).where(MemorySource.ref_id == resume.id)
+        )
+        response = await client.post(
+            path,
+            headers=headers,
+            json={
+                "action": "accept",
+                "edited_text": f"使用 Redis Lua 实现库存原子预扣减，{expected}",
+            },
+        )
 
     assert response.status_code == 200, response.text
     assert response.json()["data"]["resume"]["version"] == 2

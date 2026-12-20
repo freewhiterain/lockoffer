@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
@@ -16,6 +15,7 @@ from app.services.resume_ai.guards import (
     normalize_bullet_path,
     sanitize_fabricated_metrics,
 )
+from app.services.resume_export import has_edit_marker
 
 
 @dataclass(frozen=True)
@@ -86,7 +86,7 @@ def _suggestion_target(
     draft: ResumeAiSuggestionDraft,
     resume_evidence: dict[str, str],
 ) -> tuple[str, str] | None:
-    """Prefer the cited bullet, then fall back to the first matching resume excerpt."""
+    """Only fall back to an excerpt if it uniquely identifies its bullet."""
     original = draft.original_text.strip()
     try:
         path = normalize_bullet_path(draft.section_path)
@@ -96,10 +96,8 @@ def _suggestion_target(
         text = resume_evidence.get(path)
         if text is not None and text.strip() == original:
             return path, text
-    for path, text in resume_evidence.items():
-        if original and original in text:
-            return path, text
-    return None
+    matches = [(path, text) for path, text in resume_evidence.items() if original in text]
+    return matches[0] if original and len(matches) == 1 else None
 
 
 def _validated_suggestion(
@@ -118,8 +116,6 @@ def _validated_suggestion(
         suggested_text = sanitize_fabricated_metrics(original, suggested_text, reference_texts)
         suggestion_type = "metric_missing"
         reason = f"{reason} 已将缺少来源依据的量化指标替换为待补充占位符。"
-    elif suggestion_type == "metric_missing" and "[请核实补充：具体指标]" not in suggested_text:
-        suggested_text = f"{suggested_text.rstrip('。')}（[请核实补充：具体指标]）"
     if source_id.startswith("/"):
         source = {"type": "resume", "section_path": source_id}
     else:
@@ -146,24 +142,28 @@ def _validate_candidates(
     content: ResumeContent,
     source_texts: dict[str, str],
     fallback: bool,
+    requested_path: str | None = None,
 ) -> tuple[list[ValidatedResumeSuggestion], list[ResumeAiSuggestionDraft]]:
     resume_evidence = collect_resume_evidence(content)
-    source_map = {**resume_evidence, **source_texts}
-    reference_texts = list(source_map.values())
     accepted: list[ValidatedResumeSuggestion] = []
     needs_retry: list[ResumeAiSuggestionDraft] = []
     for draft in output.suggestions:
         target = _suggestion_target(draft, resume_evidence)
         if target is None:
             continue
-        source_id = find_evidence_quote(draft.evidence_quote, source_map)
+        path, original = target
+        if requested_path and path != requested_path:
+            continue
+        source_id = find_evidence_quote(draft.evidence_quote, {path: original, **source_texts})
         if not source_id:
             continue
-        path, original = target
+        # Metrics from another project or an uncited part of a document cannot
+        # substantiate this bullet.
+        reference_texts = [draft.evidence_quote] if source_id != path else []
         fabricated = bool(
             detect_fabricated_metrics(original, draft.suggested_text, reference_texts)
         )
-        if fabricated and not fallback:
+        if not fallback and (fabricated or has_edit_marker(draft.suggested_text)):
             needs_retry.append(draft)
             continue
         accepted.append(
@@ -218,13 +218,14 @@ async def generate_resume_review(
         style=style,
     )
     messages = [system_message, user_message]
-    if mode == "rewrite_bullet" and section_path:
+    requested_path = (
+        normalize_bullet_path(section_path) if mode == "rewrite_bullet" and section_path else None
+    )
+    if requested_path:
         messages.append(
             {
                 "role": "user",
-                "content": (
-                    f"只重写这一条经历，section_path={normalize_bullet_path(section_path)}。"
-                ),
+                "content": (f"只重写这一条经历，section_path={requested_path}。"),
             }
         )
     output = await model_provider.complete_structured(
@@ -234,15 +235,20 @@ async def generate_resume_review(
         temperature=0.1,
     )
     accepted, retry = _validate_candidates(
-        output, content=content, source_texts=source_texts, fallback=False
+        output,
+        content=content,
+        source_texts=source_texts,
+        fallback=False,
+        requested_path=requested_path,
     )
     if retry:
         correction = {
             "role": "user",
             "content": (
-                "上次输出包含无法在来源中验证的量化指标。请重新输出完整 JSON，删除或改为"
-                "[请核实补充：具体指标]，并确保 evidence_quote 逐字来自材料。违规输出摘要："
-                + json.dumps([item.model_dump(mode="json") for item in retry], ensure_ascii=False)
+                "上次输出含有编辑提示或未经证实的数字，请重新输出完整 JSON。"
+                "suggested_text 仅保留可核实的正文，补充建议只写入 reason，不留占位符。"
+                "请确保 evidence_quote 逐字来自目标原句或参考资料。"
+                "每个数字必须出现在当前原句或该条建议引用的资料原文中。"
             ),
         }
         output = await model_provider.complete_structured(
@@ -252,7 +258,11 @@ async def generate_resume_review(
             temperature=0.0,
         )
         accepted, _ = _validate_candidates(
-            output, content=content, source_texts=source_texts, fallback=True
+            output,
+            content=content,
+            source_texts=source_texts,
+            fallback=True,
+            requested_path=requested_path,
         )
     if mode == "one_issue":
         accepted = accepted[:1]

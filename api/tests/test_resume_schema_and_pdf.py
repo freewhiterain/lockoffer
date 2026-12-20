@@ -404,6 +404,110 @@ async def test_pdf_export_returns_valid_pdf_bytes(client, monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_export_points_to_unverified_fields_without_exposing_draft(client, monkeypatch):
+    from app.providers.pdf_renderer import generate_print_signature
+
+    owner = await resume_auth(client)
+    other = await resume_auth(client)
+    draft = sample_resume()
+    draft["projects"][0]["bullets"][0]["text"] = "42 个用例，覆盖[请核实补充：私有场景]。"
+    draft["internships"][0]["bullets"][0]["text"] = (
+        "降耗（[请补充实测耗时变化，如从 Xms 降至 Yms]）"
+    )
+    draft["basics"]["links"][0]["label"] = "【请核实并补充】"
+    draft["education"][0]["highlights"].append("奖学金（ 待 填 写 ）")
+    draft["skills"][0]["items"] = "［请核实补充: 具体指标］"
+    draft["awards"][0]["detail"] = "(待补充)"
+    created = await create_resume(client, owner, content=draft)
+    path = f"/api/v1/resumes/{created['id']}"
+
+    async def unexpected_render(*args, **kwargs):
+        pytest.fail("Unresolved documents must be rejected before launching the renderer")
+
+    monkeypatch.setattr("app.api.v1.resumes.render_resume_pdf", unexpected_render)
+    assert (await client.post(path + "/export-pdf", headers=other)).status_code == 404
+    assert (await client.get(path + "/print")).status_code == 403
+    for response in [
+        await client.post(path + "/export-pdf", headers=owner),
+        await client.get(
+            path + "/print", params={"token": generate_print_signature(created["id"])}
+        ),
+    ]:
+        assert response.status_code == 422 and response.json()["code"] == 42201
+        assert "私有场景" not in response.text and draft["basics"]["name"] not in response.text
+        issues = response.json()["data"]["issues"]
+        assert {item["path"] for item in issues} == {
+            "projects.0.bullets.0.text",
+            "internships.0.bullets.0.text",
+            "basics.links.0.label",
+            "education.0.highlights.1",
+            "skills.0.items",
+            "awards.0.detail",
+        }
+        assert len(issues) == 6
+        assert all(set(issue) == {"path", "label", "message"} for issue in issues)
+        assert all(issue["label"] and issue["message"] for issue in issues)
+    stored = (await client.get(path, headers=owner)).json()["data"]
+    assert stored["content_json"] == draft and stored["version"] == created["version"]
+
+
+@pytest.mark.asyncio
+async def test_export_allows_real_technical_text_and_rejects_stale_versions(client, monkeypatch):
+    headers = await resume_auth(client)
+    content = sample_resume()
+    content["projects"][0]["bullets"][0]["text"] = "开发 [Redis] 缓存和待核实订单列表（P99）。"
+    content["projects"][0]["id"] = "[待核实]"
+    content["basics"]["phone"] = ""
+    content["basics"]["avatar_url"] = "[待补充]"
+    created = await create_resume(client, headers, content=content)
+    path = f"/api/v1/resumes/{created['id']}/export-pdf"
+    rendered = []
+
+    async def render(resume_id, **kwargs):
+        rendered.append(resume_id)
+        return b"%PDF-1.7", 1
+
+    monkeypatch.setattr("app.api.v1.resumes.render_resume_pdf", render)
+    version = created["version"]
+    conflict = await client.post(path, headers=headers, json={"expected_version": version + 1})
+    assert conflict.status_code == 409 and conflict.json()["data"]["current_version"] == version
+    assert not rendered
+    ok = await client.post(path, headers=headers, json={"expected_version": version})
+    assert ok.status_code == 200 and ok.content.startswith(b"%PDF")
+    assert "no-store" in ok.headers["cache-control"]
+    assert len(rendered) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("render_failed", [False, True])
+async def test_export_discards_render_if_resume_changes_in_other_tab(
+    client, monkeypatch, render_failed
+):
+    headers = await resume_auth(client)
+    created = await create_resume(client, headers)
+    path = f"/api/v1/resumes/{created['id']}"
+
+    async def render(*args, **kwargs):
+        saved = await client.patch(
+            path,
+            headers=headers,
+            json={"title": "新版简历", "expected_version": created["version"]},
+        )
+        assert saved.status_code == 200
+        if render_failed:
+            raise TimeoutError("private renderer details")
+        return b"%PDF-1.7", 1
+
+    monkeypatch.setattr("app.api.v1.resumes.render_resume_pdf", render)
+    response = await client.post(path + "/export-pdf", headers=headers)
+    assert response.status_code == 409
+    assert response.json()["code"] == 40902
+    assert response.json()["data"]["current_version"] == created["version"] + 1
+    assert "private renderer details" not in response.text
+    assert "content-disposition" not in response.headers
+
+
+@pytest.mark.asyncio
 async def test_print_route_requires_a_resume_bound_signature(client) -> None:
     from app.providers.pdf_renderer import generate_print_signature
 

@@ -29,6 +29,7 @@ from app.schemas.resume import (
 )
 from app.services.memory_engine.source import upsert_source
 from app.services.memory_recalculation import request_memory_recalculation
+from app.services.resume_export import export_issues
 from app.services.resume_revisions import make_revision, restore_revision, revision_data
 
 router = APIRouter()
@@ -126,12 +127,16 @@ def _check_edit_version(resume: Resume, expected_version: int | None) -> None:
             "请先读取最新简历，保存时带上 expected_version",
             data={"current_version": resume.version},
         )
-    if resume.version != expected_version:
+    _require_version(resume.version, expected_version)
+
+
+def _require_version(current: int, expected_version: int) -> None:
+    if current != expected_version:
         raise APIError(
             409,
             40902,
             "简历已更新，请获取最新版本并合并修改",
-            data={"expected_version": expected_version, "current_version": resume.version},
+            data={"expected_version": expected_version, "current_version": current},
         )
 
 
@@ -422,6 +427,17 @@ async def restore_resume_revision(
     return _success(request, _resume_data(resume))
 
 
+def _require_export_ready(resume: Resume) -> None:
+    issues = export_issues(resume.content_json)
+    if issues:
+        raise APIError(
+            422,
+            42201,
+            "简历中还有待核实的编辑提示，请处理后再导出 PDF",
+            data={"issues": issues},
+        )
+
+
 @router.get("/{resume_id}/print")
 async def get_print_resume(
     resume_id: UUID,
@@ -435,8 +451,20 @@ async def get_print_resume(
     resume = await db.scalar(select(Resume).where(Resume.id == resume_id))
     if resume is None:
         raise APIError(404, 40401, "简历不存在")
+    _require_export_ready(resume)
     response.headers["Cache-Control"] = "no-store"
     return _success(request, _resume_data(resume))
+
+
+async def _verify_render_version(
+    db: AsyncSession, resume_id: UUID, user_id: UUID, version: int
+) -> None:
+    latest = await db.scalar(
+        select(Resume.version).where(Resume.id == resume_id, Resume.user_id == user_id)
+    )
+    if latest is None:
+        raise APIError(404, 40401, "简历不存在")
+    _require_version(latest, version)
 
 
 @router.post("/{resume_id}/export-pdf")
@@ -445,21 +473,37 @@ async def export_resume_pdf(
     request: Request,
     user: CurrentUser,
     db: Database,
+    body: ResumeEditPrecondition | None = None,
 ) -> Response:
     resume = await _owned_resume(db, resume_id, user.id)
-    rendered = await render_resume_pdf(resume.id, style_config=resume.style_config)
+    if body and body.expected_version is not None:
+        _require_version(resume.version, body.expected_version)
+    _require_export_ready(resume)
+
+    # The print page loads the document on a separate database connection.
+    # Release our read transaction and reject any intervening save, even if
+    # the new draft prevented the page from becoming printable.
+    version, style, title, user_id = resume.version, resume.style_config, resume.title, user.id
+    await db.commit()
+    try:
+        rendered = await render_resume_pdf(resume_id, style_config=style)
+    except Exception as error:
+        await _verify_render_version(db, resume_id, user_id, version)
+        raise APIError(500, 50001, "PDF 导出失败，请稍后重试") from error
+    await _verify_render_version(db, resume_id, user_id, version)
     if isinstance(rendered, tuple):
         pdf_bytes, page_count = rendered
     else:
         pdf_bytes, page_count = rendered, 1
     if not pdf_bytes.startswith(b"%PDF-"):
         raise APIError(500, 50001, "PDF 导出失败，请稍后重试")
-    filename = quote(f"{resume.title}.pdf", safe="")
+    filename = quote(f"{title}.pdf", safe="")
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
         headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
             "X-Resume-Pages": str(page_count),
+            "Cache-Control": "private, no-store",
         },
     )

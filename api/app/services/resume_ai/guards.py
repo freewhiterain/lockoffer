@@ -27,7 +27,7 @@ _METRIC_RE = re.compile(
     r"(?<![\d.．])(?P<number>[+-]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?)"
     r"(?:[ \t]*(?P<scale>[千万亿]))?"
     r"(?:[ \t]*(?P<unit>[%％‰]|个百分点|百分点|倍|毫秒|秒|分钟|小时|天|并发|人次|人|"
-    r"[名个]?用户|元|次|条|(?:ms|s|(?:milli)?seconds?|qps|tps|percent|people|users?)"
+    r"[名个]?用户|元|次|条|个|项|份|套|家|台|篇|(?:ms|s|(?:milli)?seconds?|qps|tps|percent|people|users?)"
     r"(?![a-z0-9_])))?",
     re.IGNORECASE,
 )

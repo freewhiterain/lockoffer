@@ -104,3 +104,10 @@ def test_review_prompt_keeps_editor_notes_out_of_the_replacement_text():
     assert "suggested_text" in system["content"]
     assert "reason" in system["content"]
     assert "[请核实补充" not in system["content"]
+
+
+@pytest.mark.parametrize("unit", ["个", "项", "份", "套", "家", "台", "篇"])
+def test_unsupported_deliverable_counts_cannot_be_imported_from_other_units(unit):
+    metric = "42 " + unit
+    assert detect_fabricated_metrics("42 人参与", f"完成 {metric}交付") == [metric]
+    assert detect_fabricated_metrics(f"已交付 42{unit}", f"完成 {metric}交付") == []

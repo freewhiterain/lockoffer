@@ -153,6 +153,8 @@ async def test_compact_voice_instruction_preserves_schema_and_verbatim_evidence(
     assert ("直接按颠倒档结算" in live[0]["content"]) is opening
     assert "直接按颠倒档结算" not in normal[0]["content"]
     assert ("逐项合并后只记候选人实际给出的结论" in live[0]["content"]) is merge
+    assert ("放弃、跑题、重复、整体颠倒或已答全优先结算" in live[0]["content"]) is merge
+    assert ("逐位比较" in live[0]["content"]) is merge
     assert "逐项合并后只记候选人实际给出的结论" not in normal[0]["content"]
     assert (
         live[0]["content"].split("JSON schema:")[-1]

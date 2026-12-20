@@ -28,6 +28,20 @@ def _answered(turn: InterviewTurn) -> bool:
     return bool(turn.answer_text) and not (turn.evaluation_json or {}).get("skipped")
 
 
+def _initial_quote(turn: InterviewTurn) -> str | None:
+    grade = turn.evaluation_json or {}
+    if not _answered(turn) or grade.get("provisional"):
+        return None
+    answer = turn.answer_text or ""
+    quote = grade.get("evidence_quote")
+    # Recheck the stored report excerpt before rebuilding memory on a later retry.
+    # Legacy grades stored a prefix of the transcript or no excerpt at all.
+    if (turn.score or 0) >= 75 and isinstance(quote, str) and len(quote) <= 120 and quote in answer:
+        if excerpt := memory_quote(quote):
+            return excerpt
+    return memory_quote(answer)
+
+
 def provisional_retry(turn: InterviewTurn) -> bool:
     grade = turn.evaluation_json or {}
     if not grade.get("provisional"):
@@ -39,8 +53,7 @@ def provisional_retry(turn: InterviewTurn) -> bool:
 
 
 def _turn_observations(turn: InterviewTurn, weight: float) -> list[dict[str, Any]]:
-    verified = _answered(turn) and not (turn.evaluation_json or {}).get("provisional")
-    initial = memory_quote(turn.answer_text or "") if verified else None
+    initial = _initial_quote(turn)
     retry = None
     if turn.retry_score is not None and not provisional_retry(turn):
         retry = memory_quote(turn.retry_answer_text or "")

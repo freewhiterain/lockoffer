@@ -533,8 +533,28 @@ def _next_followup(
     return None
 
 
+def _turn_evidence(result: TurnEvalLLMResult, replies: list[str]) -> tuple[list[str], str | None]:
+    """Keep each claim with its own quote, never spanning two separate answers."""
+    verified = []
+    for item in result.evidence:
+        for age, reply in enumerate(reversed(replies)):
+            if claims := supported_strengths(reply, result.score, [item.comment], [item.quote]):
+                verified.append((age, claims[0], item.quote.strip()))
+                break
+    # A short correction can supersede a lengthy initial answer. For lower grades
+    # keep the original context instead of presenting a strength as the reason.
+    if result.score >= 75:
+        verified.sort(key=lambda entry: entry[0])
+    quote = verified[0][2] if verified and result.score >= 75 else None
+    return [claim for _, claim, _ in verified[:2]], quote
+
+
 def _turn_score(
-    answer_text: str, llm_result: TurnEvalLLMResult | None, guidance: TurnGuidance
+    answer_text: str,
+    llm_result: TurnEvalLLMResult | None,
+    guidance: TurnGuidance,
+    *,
+    replies: list[str] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     if llm_result is None:
         return score_answer(
@@ -542,13 +562,12 @@ def _turn_score(
             rubric=guidance.rubric,
             reference_outline=guidance.reference_outline,
         )
+    strengths, quote = _turn_evidence(llm_result, replies or [answer_text])
     evaluation: dict[str, Any] = {
         "score": llm_result.score,
-        "strengths": supported_strengths(
-            answer_text, llm_result.score, llm_result.strengths, llm_result.strength_quotes
-        ),
+        "strengths": strengths,
         "improvements": [item.strip() for item in llm_result.improvements if item.strip()][:2],
-        "evidence_quote": answer_text[:240],
+        "evidence_quote": quote or answer_text[:240],
         "skipped": False,
     }
     if guidance.reference_outline:
@@ -649,7 +668,12 @@ async def _apply_answer(
             "session_complete": False,
         }
     turn.followups_json = answer.followups
-    score, evaluation = _turn_score(answer.combined, llm_result, guidance)
+    score, evaluation = _turn_score(
+        answer.combined,
+        llm_result,
+        guidance,
+        replies=[answer.original, *(item["answer"] for item in answer.followups)],
+    )
     evaluation["used_fallback"] = llm_result is None
     if model_requested and (llm_result is None or llm_result.needs_followup):
         # A rejected follow-up carries an interim score, not a final judgement.

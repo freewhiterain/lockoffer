@@ -29,6 +29,7 @@ from app.providers.llm import MockLLMProvider
 from app.services.interview_engine import sessions
 from app.services.interview_engine.mistakes import list_mistakes
 from app.services.interview_engine.mock_evidence import _turn_observations
+from app.services.memory_engine.observer import observe_source
 
 
 @pytest.fixture
@@ -362,6 +363,78 @@ async def test_feedback_requires_literal_evidence_in_the_actual_answer(practice,
         result = await sessions.answer_turn(db, **target, answer_text="我查到全表扫描。")
     assert result["evaluation"]["strengths"] == ["识别全表扫描（原话「查到全表扫描」）"]
     assert not result["evaluation"]["used_fallback"]
+
+
+async def test_report_and_memory_cite_the_correction_after_a_long_first_attempt(
+    practice, monkeypatch
+):
+    factory, target = practice
+    opening = "先检查执行计划"
+    original = opening + "，" + "只要新增索引就一定会变快。" * 20
+    middle = "刚才判断太绝对了，需要对比耗时。"
+    correction = "在相同负载下对比优化前后的 P99"
+    final = f"我更正一下。{correction}，确认是否有效。"
+    async with factory.begin() as db:
+        row = await db.get(InterviewTurn, target["turn_id"])
+        row.topic_key = "mysql.optimization"
+        row.answer_text = f"{original}\n{middle}"
+        row.followups_json = [
+            {"question": "如何判断效果？", "answer": middle},
+            {"question": "怎样对比？", "answer": ""},
+        ]
+    grade = dict(
+        score="完整",
+        needs_followup=False,
+        followup_question=None,
+        evidence=[
+            {"quote": opening, "comment": "检查执行计划"},
+            {"quote": correction, "comment": "说明对照条件和指标"},
+        ],
+        improvements=[],
+    )
+    provider = MockLLMProvider([json.dumps(grade)])
+    monkeypatch.setattr(sessions, "_evaluation_provider", lambda _: provider)
+    async with factory() as db:
+        result = await sessions.answer_turn(
+            db, **target, answer_text=final, expected_followup_index=2
+        )
+        assert result["evaluation"]["evidence_quote"] == correction
+        finished = await sessions.finish_session(
+            db,
+            session_id=target["session_id"],
+            user_id=target["user_id"],
+            background_tasks=BackgroundTasks(),
+        )
+        (report,) = finished["report"]["turns"]
+        assert report["quote_verified"] and report["quote"] == correction
+        assert report["answer_text"] == f"{original}\n{middle}\n{final}"
+        assert f"说明对照条件和指标（原话「{correction}」）" in report["strengths"]
+        source = (await db.scalars(select(MemorySource))).one()
+        (observation,) = await observe_source(db, source)
+        assert observation.quote == correction and observation.score_normalized == 0.9
+
+
+@pytest.mark.parametrize(
+    ("score", "grade"),
+    [
+        (70, {"evidence_quote": "执行计划"}),
+        (0, {"evidence_quote": "我不知道。"}),
+        (90, {}),
+        (90, {"evidence_quote": "在别人的答卷里"}),
+        (90, {"evidence_quote": ["错误格式"]}),
+    ],
+)
+def test_partial_credit_refusal_and_old_grades_keep_the_original_memory_excerpt(score, grade):
+    original = "先检查执行计划，看看是否全表扫描。"
+    turn = InterviewTurn(
+        answer_text=f"{original}\n我不知道。",
+        score=score,
+        evaluation_json=grade,
+        topic_key="mysql.optimization",
+        difficulty_level=2,
+    )
+    (observation,) = _turn_observations(turn, 1)
+    assert observation["quote"] == original and observation["score_normalized"] == score / 100
 
 
 def test_live_feedback_schema_keeps_each_quote_with_its_claim():

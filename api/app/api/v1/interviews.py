@@ -87,6 +87,9 @@ def _session_summary(session: InterviewSession) -> dict[str, Any]:
     return {
         "id": str(session.id),
         "session_kind": session.source_kind,
+        "needs_confirmation": session.session_kind == "real_audio_review"
+        and session.status == "failed"
+        and (session.blueprint_json or {}).get("needs_confirmation") is True,
         "is_demo": (session.report_json or {}).get("is_demo") is True,
         "status": session.status,
         "interview_type": session.interview_type,

@@ -27,6 +27,7 @@ from app.models import (
     User,
 )
 from app.providers.speech import TranscriptSegment
+from app.services.interview_engine.transcript import segment_transcript as _segment_transcript
 from app.services.memory_engine.quotes import verify_quote
 
 
@@ -341,6 +342,114 @@ def _label_speakers(interviewer: str, candidate: str) -> list[TranscriptSegment]
 
 
 @pytest.mark.parametrize(
+    ("labels", "reason"),
+    [
+        (("speaker_0", "speaker_0"), "speaker_labels"),
+        (("speaker_0", "speaker_1"), "segmentation"),
+    ],
+)
+async def test_private_transcript_confirmation_resumes_once_without_asr(
+    client, db_session, monkeypatch, labels, reason
+):
+    from app.api.v1.reviews import get_review_job_executor
+    from app.services.interview_engine import audio_review
+
+    owner = await _register_audio_user(client, "owner-review@example.com")
+    other = await _register_audio_user(client, "other-review@example.com")
+    user = await db_session.scalar(select(User).where(User.email == "owner-review@example.com"))
+    storage = FakeAudioStorage()
+    session, job = await _create_audio_job(db_session, user_id=user.id, storage=storage)
+    session_id, failed_id = session.id, job.id
+    factory = _worker_session_factory(db_session)
+    llm = FakeReviewLLMProvider()
+    monkeypatch.setattr(audio_review, "create_llm_provider", lambda: llm)
+    monkeypatch.setattr(audio_review, "create_storage_provider", lambda: storage)
+    monkeypatch.setattr(
+        audio_review,
+        "create_speech_provider",
+        lambda: FakeReviewSpeechProvider(_label_speakers(*labels)),
+    )
+    await execute_async_job(failed_id, session_factory=factory)
+    await db_session.refresh(job)
+    await db_session.refresh(session)
+    assert session.status == "failed"
+    assert job.status == "failed" and job.progress == 45
+    assert job.result == {
+        "session_id": str(session_id),
+        "needs_confirmation": True,
+        "reason": reason,
+    }
+    assert not await db_session.scalar(
+        select(MemorySource.id).where(MemorySource.ref_id == session_id)
+    )
+    assert not await db_session.scalar(
+        select(InterviewTurn.id).where(InterviewTurn.session_id == session_id)
+    )
+    assert llm.models == ([] if reason == "speaker_labels" else ["AudioReviewSegmentation"])
+    llm.models.clear()
+    storage.objects.clear()  # A second read, even after a process restart, would now fail.
+
+    root = f"/api/v1/reviews/{session_id}"
+    url, submit = root + "/transcript", root + "/confirm-transcript"
+    assert (await client.get(url, headers=other)).status_code == 404
+    public = await client.get(f"/api/v1/jobs/{failed_id}", headers=owner)
+    assert (
+        public.status_code == 200
+        and "payload" not in public.json()["data"]
+        and _ANSWER not in public.text
+    )
+    listing = await client.get("/api/v1/interviews/sessions", headers=owner)
+    assert listing.json()["data"]["items"][0]["needs_confirmation"] is True
+    assert _ANSWER not in listing.text
+    response = await client.get(url, headers=owner)
+    assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
+    transcript = response.json()["data"]
+    assert transcript["job_id"] == str(failed_id)
+    assert [s["text"] for s in transcript["segments"]] == [s.text for s in _TRANSCRIPT_SEGMENTS]
+    rows = [
+        {"id": i, "role": role}
+        for i, role in enumerate(["interviewer", "candidate", "followup", "candidate"], 1)
+    ]
+    body = {"job_id": str(failed_id), "assignments": rows}
+    assert (await client.post(submit, headers=other, json=body)).status_code == 404
+    for override, code in [
+        ({"job_id": str(uuid4())}, 409),
+        ({"text": "伪造"}, 400),
+        ({"assignments": [{**rows[0], "text": "修改"}, *rows[1:]]}, 400),
+        ({"assignments": rows[:-1]}, 422),
+        ({"assignments": [rows[0], *rows]}, 422),
+    ]:
+        assert (
+            await client.post(submit, headers=owner, json={**body, **override})
+        ).status_code == code
+    assert (await client.get(url, headers=owner)).json()["data"] == transcript
+    queued = []
+
+    async def dispatch(queued_id):
+        queued.append(queued_id)
+
+    monkeypatch.setitem(app.dependency_overrides, get_review_job_executor, lambda: dispatch)
+    accepted = await client.post(submit, headers=owner, json=body)
+    assert accepted.status_code == 202
+    [new_id] = queued
+    assert accepted.json()["data"] == {"session_id": str(session_id), "job_id": str(new_id)}
+    assert new_id != failed_id
+    assert (await client.post(submit, headers=owner, json=body)).status_code == 409
+    assert (await client.get(url, headers=owner)).status_code == 409
+    await db_session.refresh(job)
+    assert "recording" not in job.payload
+    await execute_async_job(new_id, session_factory=factory)
+    await execute_async_job(new_id, session_factory=factory)
+    resumed = await db_session.get(AsyncJob, new_id)
+    assert resumed.status == "completed" and "recording" not in resumed.payload
+    assert llm.models == ["AudioReviewAssessment"]
+    [turn] = resumed.result["report"]["turns"]
+    assert turn["question_text"] == _QUESTION and turn["followups"] == [_FOLLOWUP]
+    assert turn["answer_text"] == _ANSWER + "\n" + _FOLLOWUP_ANSWER
+    assert turn["quote_verified"] and not turn["used_fallback"]
+
+
+@pytest.mark.parametrize(
     ("interviewer", "candidate"),
     [("interviewer", "candidate"), ("speaker_1", "speaker_0")],
 )
@@ -403,6 +512,7 @@ async def test_audio_review_pipeline_end_to_end_mock(
     assert session.status == "completed"
     assert session.total_score == 78
     assert job.status == "completed"
+    assert "recording" not in job.payload
     assert job.progress == 100
     assert job.result["session_id"] == str(session.id)
     report = session.report_json
@@ -467,7 +577,7 @@ async def test_audio_review_pipeline_end_to_end_mock(
 
 
 async def test_candidate_can_speak_first_with_anonymous_labels() -> None:
-    from app.services.interview_engine.audio_review import _segment_transcript, _speaking_rate
+    from app.services.interview_engine.audio_review import _speaking_rate
 
     segments = _label_speakers("speaker_0", "speaker_1")
     segments[0] = segments[0].model_copy(update={"start_seconds": 1})
@@ -478,7 +588,6 @@ async def test_candidate_can_speak_first_with_anonymous_labels() -> None:
 
 
 async def test_anonymous_speakers_require_verified_transcript_roles() -> None:
-    from app.services.interview_engine.audio_review import _segment_transcript
 
     segments = _label_speakers("speaker_0", "speaker_1")
     swapped = FakeReviewLLMProvider(interviewer="speaker_1", candidate="speaker_0")
@@ -487,7 +596,7 @@ async def test_anonymous_speakers_require_verified_transcript_roles() -> None:
 
 
 async def test_repeated_quotes_do_not_identify_anonymous_speakers() -> None:
-    from app.services.interview_engine.audio_review import _segment_transcript, _speaking_rate
+    from app.services.interview_engine.audio_review import _speaking_rate
 
     segments = _label_speakers("speaker_0", "speaker_1")
     # Hearing the same answer from both people is insufficient to identify the candidate.

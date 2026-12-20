@@ -42,7 +42,7 @@ from app.services.interview_engine.audio_files import (
     valid_audio_signature,
 )
 from app.services.interview_engine.reporting import ABILITY_DIMENSIONS, compare_sessions
-from app.services.interview_engine.transcript import segment_transcript as _segment_transcript
+from app.services.interview_engine.transcript import Recording, resolve_transcript
 from app.services.memory_engine.gate import STATUS_LABELS
 from app.services.memory_engine.quotes import verify_quote
 from app.services.memory_engine.recompute import recompute_user_memory
@@ -216,8 +216,8 @@ async def _transcribe(
     )
     if not segments:
         raise ValueError("audio transcription returned no usable transcript")
-    if len({segment.speaker.strip() for segment in segments}) < 2:
-        raise ValueError("audio transcript is missing interviewer/candidate diarization")
+    if len(segments) < 2:
+        raise ValueError("audio transcript needs separate question and answer segments")
     return segments
 
 
@@ -360,6 +360,32 @@ async def _update_memory(
     return memory_updates
 
 
+async def _read_recording(
+    db: AsyncSession,
+    session: InterviewSession,
+    storage: StorageProvider | None,
+    speech_provider: FileTranscriber | None,
+    progress: ProgressCallback,
+) -> Recording:
+    storage = storage or create_storage_provider()
+    provider = speech_provider or await _recording_speech_provider(db, session.user_id)
+    key = session.audio_file_url or ""
+    extension = PurePosixPath(key).suffix.lower()
+    if extension not in SUPPORTED_AUDIO_EXTENSIONS:
+        raise ValueError("stored audio format is unsupported")
+    audio = await storage.get(key)
+    if not audio or len(audio) > MAX_AUDIO_BYTES or not valid_audio_signature(extension, audio):
+        raise ValueError("stored audio failed format or size validation")
+    duration = await probe_duration_seconds(audio)
+    await progress(15)
+    segments = await _transcribe(audio, extension, provider)
+    return Recording(
+        segments=segments,
+        duration=duration or max(1.0, max(item.end_seconds for item in segments)),
+        is_demo=isinstance(provider, MockSpeechProvider),
+    )
+
+
 async def process_audio_review(
     db: AsyncSession,
     *,
@@ -369,6 +395,8 @@ async def process_audio_review(
     speech_provider: FileTranscriber | None = None,
     llm_provider: LLMProvider | None = None,
     progress_callback: ProgressCallback | None = None,
+    recording: Recording | None = None,
+    checkpoint: Callable[[Recording], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     async def report_progress(percent: int) -> None:
         if progress_callback is not None:
@@ -387,24 +415,15 @@ async def process_audio_review(
         await report_progress(100)
         return {"session_id": str(session.id), "report": session.report_json}
 
-    storage = storage or create_storage_provider()
-    speech_provider = speech_provider or await _recording_speech_provider(db, user_id)
-    is_demo = isinstance(speech_provider, MockSpeechProvider)
+    if recording is None:
+        recording = await _read_recording(db, session, storage, speech_provider, report_progress)
+        if checkpoint is not None:
+            await checkpoint(recording)
+    segments, duration, is_demo = recording.segments, recording.duration, recording.is_demo
     llm_provider = llm_provider or create_llm_provider()
-    extension = PurePosixPath(session.audio_file_url).suffix.lower()
-    if extension not in SUPPORTED_AUDIO_EXTENSIONS:
-        raise ValueError("stored audio format is unsupported")
-    audio = await storage.get(session.audio_file_url)
-    if not audio or len(audio) > MAX_AUDIO_BYTES or not valid_audio_signature(extension, audio):
-        raise ValueError("stored audio failed format or size validation")
-
-    duration = await probe_duration_seconds(audio)
-    await report_progress(15)
-    segments = await _transcribe(audio, extension, speech_provider)
-    duration = duration or max(1.0, max(item.end_seconds for item in segments))
     await report_progress(45)
 
-    transcript = await _segment_transcript(segments, provider=llm_provider)
+    transcript = await resolve_transcript(recording, llm_provider)
     words_per_minute = None if is_demo else _speaking_rate(transcript.candidate_segments)
     await db.execute(InterviewTurn.__table__.delete().where(InterviewTurn.session_id == session.id))
     turns: list[InterviewTurn] = []

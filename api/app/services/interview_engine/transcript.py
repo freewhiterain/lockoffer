@@ -7,7 +7,9 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import groupby
-from typing import TypedDict
+from typing import Literal, TypedDict
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.config import get_settings
 from app.providers.llm import LLMProvider
@@ -26,6 +28,33 @@ class RecordedTurn(TypedDict):
 class VerifiedTranscript:
     turns: list[RecordedTurn]
     candidate_segments: list[TranscriptSegment]
+
+
+class Recording(BaseModel):
+    """Server-owned checkpoint, never accepted from the client."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    segments: list[TranscriptSegment] = Field(min_length=2)
+    duration: float = Field(gt=0)
+    is_demo: bool
+    confirmed: list[SegmentAssignment] | None = None
+
+
+class NeedsConfirmation(ValueError):
+    def __init__(self, reason: Literal["speaker_labels", "segmentation"]):
+        self.reason = reason
+        super().__init__("请核对转写中的提问和回答，确认后继续复盘。")
+
+
+async def resolve_transcript(recording: Recording, provider: LLMProvider) -> VerifiedTranscript:
+    if recording.confirmed is not None:
+        return assemble(recording.segments, recording.confirmed)
+    if len({s.speaker for s in recording.segments}) != 2:
+        raise NeedsConfirmation("speaker_labels")
+    try:
+        return await segment_transcript(recording.segments, provider=provider)
+    except ValueError as exc:
+        raise NeedsConfirmation("segmentation") from exc
 
 
 def _messages(segments: Sequence[TranscriptSegment]) -> list[dict[str, str]]:

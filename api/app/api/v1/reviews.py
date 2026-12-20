@@ -5,7 +5,7 @@ from pathlib import PurePosixPath
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Request, Response, UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,12 +14,14 @@ from app.core.jobs import execute_async_job
 from app.core.responses import APIError, success_response
 from app.models import Application, AsyncJob, InterviewSession, JobDescription, Resume
 from app.providers.storage import StorageProvider, create_storage_provider
-from app.schemas.reviews import AudioReviewUploadResponse
+from app.schemas.reviews import AudioReviewUploadResponse, ReviewModel, SegmentAssignment
 from app.services.interview_engine.audio_files import (
     MAX_AUDIO_BYTES,
     SUPPORTED_AUDIO_EXTENSIONS,
     valid_audio_signature,
 )
+from app.services.interview_engine.transcript import Recording, assemble
+from app.services.interview_engine.turn_progress import get_owned_session
 from app.services.uploads import commit_upload
 
 router = APIRouter()
@@ -157,4 +159,105 @@ async def upload_audio_review(
 
     background_tasks.add_task(job_executor, async_job.id)
     data = AudioReviewUploadResponse(session_id=session_id, job_id=async_job.id)
+    return success_response(data.model_dump(mode="json"), request_id=request.state.request_id)
+
+
+class TranscriptConfirmation(ReviewModel):
+    job_id: UUID
+    assignments: list[SegmentAssignment]
+
+
+async def _pending_recording(
+    db: AsyncSession, user_id: UUID, session_id: UUID, *, confirmation_id: UUID | None = None
+) -> tuple[InterviewSession, AsyncJob, Recording]:
+    # A competing confirmation waits here and observes the new session status.
+    session = await get_owned_session(
+        db, session_id=session_id, user_id=user_id, lock=confirmation_id is not None
+    )
+    if session.session_kind != "real_audio_review" or not session.audio_file_url:
+        raise APIError(404, 40401, "录音复盘不存在")
+    conflict = APIError(409, 40901, "当前录音没有待核对的转写，请刷新复盘列表")
+    if session.status != "failed" or not (session.blueprint_json or {}).get("needs_confirmation"):
+        raise conflict
+    job = await db.scalar(
+        select(AsyncJob)
+        .where(
+            AsyncJob.user_id == user_id,
+            AsyncJob.job_type == "asr_transcribe",
+            AsyncJob.status == "failed",
+            AsyncJob.payload["session_id"].as_string() == str(session.id),
+            AsyncJob.payload["storage_key"].as_string() == session.audio_file_url,
+            AsyncJob.result["needs_confirmation"].as_boolean().is_(True),
+        )
+        .order_by(AsyncJob.created_at.desc(), AsyncJob.id.desc())
+        .limit(1)
+    )
+    if (
+        not job
+        or "recording" not in job.payload
+        or (confirmation_id is not None and job.id != confirmation_id)
+    ):
+        raise conflict
+    return session, job, Recording.model_validate(job.payload["recording"])
+
+
+@router.get("/{session_id}/transcript")
+async def get_review_transcript(
+    session_id: UUID,
+    request: Request,
+    response: Response,
+    user: CurrentUser,
+    db: Database,
+) -> dict:
+    _, job, recording = await _pending_recording(db, user.id, session_id)
+    response.headers["Cache-Control"] = "private, no-store"
+    data = {
+        "session_id": str(session_id),
+        "job_id": str(job.id),
+        "reason": job.result["reason"],
+        "segments": [
+            {"id": i, **segment.model_dump(mode="json")}
+            for i, segment in enumerate(recording.segments, 1)
+        ],
+    }
+    return success_response(data, request_id=request.state.request_id)
+
+
+@router.post("/{session_id}/confirm-transcript", status_code=202)
+async def confirm_review_transcript(
+    session_id: UUID,
+    body: TranscriptConfirmation,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    user: CurrentUser,
+    db: Database,
+    job_executor: Annotated[ReviewJobExecutor, Depends(get_review_job_executor)],
+) -> dict:
+    session, previous, recording = await _pending_recording(
+        db, user.id, session_id, confirmation_id=body.job_id
+    )
+    try:
+        assemble(recording.segments, body.assignments)
+    except ValueError as exc:
+        raise APIError(422, 42201, str(exc)) from exc
+
+    recording.confirmed = body.assignments
+    previous.payload = {k: v for k, v in previous.payload.items() if k != "recording"}
+    previous.result = {"session_id": str(session_id), "needs_confirmation": False}
+    session.blueprint_json = {
+        k: v for k, v in session.blueprint_json.items() if k != "needs_confirmation"
+    }
+    session.status = "evaluating"
+    job = AsyncJob(
+        user_id=user.id,
+        job_type="asr_transcribe",
+        status="pending",
+        progress=0,
+        payload={**previous.payload, "recording": recording.model_dump(mode="json")},
+    )
+    db.add(job)
+    await db.flush()
+    data = AudioReviewUploadResponse(session_id=session_id, job_id=job.id)
+    await db.commit()
+    background_tasks.add_task(job_executor, data.job_id)
     return success_response(data.model_dump(mode="json"), request_id=request.state.request_id)

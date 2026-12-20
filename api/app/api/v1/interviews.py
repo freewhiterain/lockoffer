@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 from datetime import UTC, datetime
+from time import monotonic
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -373,6 +374,7 @@ async def submit_interview_answer(
     user: CurrentUser,
     db: Database,
 ) -> StreamingResponse:
+    started = monotonic()
     result = await answer_turn(
         db,
         session_id=session_id,
@@ -404,7 +406,11 @@ async def submit_interview_answer(
             },
         )
     )
-    return StreamingResponse(iter(events), media_type="text/event-stream")
+    return StreamingResponse(
+        iter(events),
+        media_type="text/event-stream",
+        headers={"Server-Timing": f"turn;dur={round(1000 * (monotonic() - started))}"},
+    )
 
 
 @router.post("/sessions/{session_id}/turns/{turn_id}/skip")

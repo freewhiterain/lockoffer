@@ -218,7 +218,10 @@ class QuestionAudio(StreamingResponse):
         target: PromptKey | None = None,
         *,
         prepare_dictation: bool = False,
+        started: float | None = None,
     ):
+        self.started = started if started is not None else monotonic()
+        self.preparation_ms = 0
         self.uid = uid
         self.prompt = prompt
         self.target = target
@@ -230,7 +233,9 @@ class QuestionAudio(StreamingResponse):
         )
 
     async def _audio(self):
+        waiting = monotonic()
         prepared = await prepared_readers.take(self.uid, self.target) if self.target else None
+        self.preparation_ms = round(1000 * (monotonic() - waiting))
         try:
             async with aclosing((prepared or _provider()).read_aloud(self.prompt)) as audio:
                 async for chunk in audio:
@@ -252,6 +257,10 @@ class QuestionAudio(StreamingResponse):
                     first = await anext(audio)
                 except (StopAsyncIteration, SpeechStreamError, TimeoutError):
                     raise APIError(503, 50301, "千问朗读暂不可用，请查看文字题目") from None
+                first_ms = round(1000 * (monotonic() - self.started))
+                self.headers["Server-Timing"] = (
+                    f"audio_first;dur={first_ms}, preconnect_wait;dur={self.preparation_ms}"
+                )
                 await send(
                     {"type": "http.response.start", "status": 200, "headers": self.raw_headers}
                 )
@@ -274,11 +283,16 @@ class QuestionAudio(StreamingResponse):
 async def read_aloud(
     session_id: UUID, turn_id: UUID, body: PlaybackRequest, user: CurrentUser, db: Database
 ) -> StreamingResponse:
+    started = monotonic()
     uid = user.id
     prepare = body.prepare_dictation and resolve_user_speech_config(user)["qwen_dictation"]
     prompt = await current_prompt(
         db, user, session_id, turn_id, body.expected_followup_index, "qwen_read_aloud"
     )
     return QuestionAudio(
-        uid, prompt, (session_id, turn_id, body.expected_followup_index), prepare_dictation=prepare
+        uid,
+        prompt,
+        (session_id, turn_id, body.expected_followup_index),
+        prepare_dictation=prepare,
+        started=started,
     )

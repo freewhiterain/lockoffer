@@ -434,6 +434,9 @@ async def test_read_aloud_uses_only_the_persisted_prompt_and_has_no_side_effect(
     assert response.status_code == 200 and response.content == b"aabb"
     assert response.headers["content-type"] == "audio/pcm"
     assert response.headers["cache-control"] == "no-store"
+    first, wait = response.headers["server-timing"].split(", ")
+    assert first.startswith("audio_first;dur=") and wait.startswith("preconnect_wait;dur=")
+    assert int(first.split("=")[1]) >= int(wait.split("=")[1]) >= 0
     assert practice.provider.closed
     assert practice.provider.prompts == [practice.initial["turns"][0]["question_text"]]
     assert (await client.get(practice.base)).json()["data"] == practice.initial
@@ -445,6 +448,8 @@ async def test_read_aloud_uses_only_the_persisted_prompt_and_has_no_side_effect(
 async def test_reader_follows_the_versioned_followup_without_replaying_the_base(client, practice):
     answer = await client.post(practice.turn + "/answer", json={**STEP, "answer_text": "查日志"})
     assert answer.status_code == 200
+    assert answer.headers["server-timing"].startswith("turn;dur=")
+    assert answer.headers["server-timing"].removeprefix("turn;dur=").isdigit()
     current = (await client.get(practice.base)).json()["data"]
     followup = current["turns"][0]["followups"][0]["question"]
     path = practice.turn + "/read-aloud"

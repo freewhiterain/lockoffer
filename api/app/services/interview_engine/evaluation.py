@@ -287,6 +287,11 @@ async def evaluate_answer_with_llm(
             "missing_point 仅写最短缺口词组或null。附加项只影响采分，不写入缺口或追问。"
             "保留引文内原有的空格和标点。"
         )
+        if not criteria and not exchanges:
+            messages[0]["content"] += (
+                "\n若关键结论全部说反且没有正确步骤，直接按颠倒档结算。"
+                "追问只核对缺口，不纠正、不提供正确公式。"
+            )
     decision = await asyncio.wait_for(
         llm_provider.complete_structured(
             messages,

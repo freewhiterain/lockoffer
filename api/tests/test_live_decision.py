@@ -90,7 +90,17 @@ async def test_only_official_flash_live_structured_call_can_skip_thinking(url, m
             assert first["reasoning_effort"] == effort
 
 
-async def test_compact_voice_instruction_preserves_schema_and_verbatim_evidence(monkeypatch):
+@pytest.mark.parametrize(
+    ("options", "opening"),
+    [
+        ({}, True),
+        ({"followups": [{"question": "验证什么？", "answer": "看延迟。"}]}, False),
+        ({"rubric": [{"point": "核对耗时", "weight": 1}]}, False),
+    ],
+)
+async def test_compact_voice_instruction_preserves_schema_and_verbatim_evidence(
+    monkeypatch, options, opening
+):
     requests = []
     quote = "对比 SQL 耗时。"
     monkeypatch.setattr(get_settings(), "llm_model_fast", "deepseek-flash")
@@ -100,7 +110,7 @@ async def test_compact_voice_instruction_preserves_schema_and_verbatim_evidence(
         result = dict(
             needs_followup=False,
             followup_question=None,
-            score="完整",
+            score=["全"] if "rubric" in options else "完整",
             evidence=[dict(quote=quote, comment="核对耗时")],
             improvements=[],
         )
@@ -115,11 +125,14 @@ async def test_compact_voice_instruction_preserves_schema_and_verbatim_evidence(
         )
         for provider in (client.for_live_turn(), client):
             result = await evaluate_answer_with_llm(
-                llm_provider=provider, question_text="如何验证？", answer_text=quote
+                llm_provider=provider, question_text="如何验证？", answer_text=quote, **options
             )
-            assert result.score == 90 and result.strength_quotes == [quote]
+            assert result.score == (100 if "rubric" in options else 90)
+            assert result.strength_quotes == [quote]
     live, normal = requests
     assert "单行紧凑JSON" in live[0]["content"] and "单行紧凑JSON" not in normal[0]["content"]
+    assert ("直接按颠倒档结算" in live[0]["content"]) is opening
+    assert "直接按颠倒档结算" not in normal[0]["content"]
     assert (
         live[0]["content"].split("JSON schema:")[-1]
         == normal[0]["content"].split("JSON schema:")[-1]

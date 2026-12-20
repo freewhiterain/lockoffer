@@ -336,6 +336,16 @@ class QwenStream:
         finally:
             self._preparing = False
 
+    def reserve_for_playback(self) -> bool:
+        """Only the credential handshake is shared. A started task can never switch models."""
+        if self._closed or self._prepared is None:
+            return False
+        socket, elapsed, model = self._prepared
+        if model != ASR_MODEL or socket.close_code is not None:
+            return False
+        self._prepared = socket, elapsed, TTS_MODEL
+        return True
+
     async def aclose(self) -> None:
         """Release an unused connection. A stream that claimed it owns its cleanup."""
         self._closed = True

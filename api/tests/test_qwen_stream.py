@@ -10,6 +10,7 @@ import pytest
 
 from app.api.v1 import interview_media as media
 from app.providers import qwen_stream as qwen
+from app.services.interview_engine.prepared_audio import PreparedStreams
 
 
 def event(name, output=None, usage=None):
@@ -234,6 +235,120 @@ async def test_asr_handshake_does_not_start_a_task_or_send_audio_before_consumpt
     assert updates[-1].final and updates[-1].text == "短句"
     assert socket.opens == socket.closes == 1
     assert socket.sent[0]["payload"]["model"] == qwen.ASR_MODEL
+
+
+async def test_typed_reply_transfers_only_the_ready_handshake_to_the_committed_question(socket):
+    mic = PreparedStreams(model=qwen.ASR_MODEL, lifetime=15)
+    playback = PreparedStreams(dictations=mic)
+    uid, sid, tid = uuid4(), uuid4(), uuid4()
+    source, target = (sid, tid, 1), (sid, uuid4(), 0)
+    provider = qwen.QwenStream("test-only")
+    try:
+        idle = mic.start(uid, lambda: provider)
+        idle.target = source
+        await asyncio.wait_for(idle.ready.wait(), 1)
+        slot = playback.start(uid, lambda: pytest.fail("unexpected handshake"), resume=source)
+        await asyncio.wait_for(slot.ready.wait(), 1)
+        assert not socket.sent
+        assert await mic.take(uid, source) is None
+        assert await playback.take(uid, target) is None
+        slot.target = target
+        assert await playback.take(uid, source) is None
+        assert await playback.take(uid, target) is provider
+        assert await playback.take(uid, target) is None
+        await mic.close()
+        assert not socket.closed
+        socket.queue(event("task-started"), b"aa", event("task-finished"))
+        assert [frame async for frame in provider.read_aloud("新题")] == [b"aa"]
+        assert socket.opens == socket.closes == 1
+        assert socket.sent[0]["payload"]["model"] == qwen.TTS_MODEL
+        assert socket.sent[1]["payload"]["input"] == {"text": "新题"}
+        assert not provider.reserve_for_playback()
+    finally:
+        await mic.close()
+        await playback.close()
+        await provider.aclose()
+
+
+@pytest.mark.parametrize("reason", ["account", "question", "step", "expiry", "peer", "cancel"])
+async def test_unavailable_dictation_is_not_adopted(socket, reason):
+    uid, sid, tid = uuid4(), uuid4(), uuid4()
+    key = (sid, tid, 0)
+    mic = PreparedStreams(model=qwen.ASR_MODEL, lifetime=2 if reason == "expiry" else 15)
+    playback = PreparedStreams(dictations=mic)
+    provider = qwen.QwenStream("test-only")
+    try:
+        idle = mic.start(uid, lambda: provider)
+        idle.target = key
+        await asyncio.wait_for(idle.ready.wait(), 1)
+        if reason == "peer":
+            socket.close_code = 1000
+        if reason == "cancel":
+            idle.cancel()
+        user = uuid4() if reason == "account" else uid
+        prompt = (sid, uuid4() if reason == "question" else tid, int(reason == "step"))
+        assert await playback._unused_dictation(user, prompt) is None
+        if reason not in ("peer", "cancel"):
+            assert idle.reader is provider
+    finally:
+        await playback.close()
+        await mic.close()
+    assert socket.opens == socket.closes == 1 and not socket.sent
+
+
+@pytest.mark.parametrize("claim_mic", [False, True])
+async def test_inflight_handshake_has_only_one_owner(socket, monkeypatch, claim_mic):
+    uid, key = uuid4(), (uuid4(), uuid4(), 0)
+    mic = PreparedStreams(model=qwen.ASR_MODEL, lifetime=15)
+    playback = PreparedStreams(dictations=mic)
+    provider = qwen.QwenStream("test-only")
+    gate = asyncio.Event()
+    connect = provider.preconnect
+
+    async def handshake(model):
+        await gate.wait()
+        await connect(model)
+
+    monkeypatch.setattr(provider, "preconnect", handshake)
+    try:
+        idle = mic.start(uid, lambda: provider)
+        idle.target = key
+        if claim_mic:
+            waiter = asyncio.create_task(mic.take(uid, key))
+            await asyncio.sleep(0)
+        task = asyncio.create_task(playback._unused_dictation(uid, key))
+        await asyncio.sleep(0)
+        gate.set()
+        if claim_mic:
+            assert await waiter is provider
+            assert await task is None
+        else:
+            assert await task is provider
+            assert await mic.take(uid, key) is None
+    finally:
+        await playback.close()
+        await mic.close()
+        await provider.aclose()
+    assert socket.opens == socket.closes == 1 and not socket.sent
+
+
+@pytest.mark.parametrize("early", [True, False])
+async def test_cancelled_evaluation_closes_idle_socket_once_before_or_after_transfer(socket, early):
+    uid, key = uuid4(), (uuid4(), uuid4(), 0)
+    mic = PreparedStreams(model=qwen.ASR_MODEL, lifetime=15)
+    playback = PreparedStreams(dictations=mic)
+    try:
+        idle = mic.start(uid, lambda: qwen.QwenStream("test-only"))
+        idle.target = key
+        await asyncio.wait_for(idle.ready.wait(), 1)
+        slot = playback.start(uid, lambda: pytest.fail("unexpected handshake"), resume=key)
+        if not early:
+            await asyncio.wait_for(slot.ready.wait(), 1)
+        slot.cancel()
+    finally:
+        await playback.close()
+        await mic.close()
+    assert socket.opens == socket.closes == 1 and not socket.sent
 
 
 async def test_expired_idle_socket_is_replaced_before_the_only_task(socket, monkeypatch):

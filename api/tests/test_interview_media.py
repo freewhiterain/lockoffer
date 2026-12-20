@@ -179,6 +179,23 @@ async def test_preconnect_is_private_bounded_and_single_use():
     await reader.aclose()
 
 
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_retired_preparation_cannot_be_claimed_before_timer_runs(cancel):
+    pool = PreparedStreams()
+    uid = uuid4()
+    reader = FakeProvider(SimpleNamespace(in_transaction=lambda: False))
+    slot = pool.start(uid, lambda: reader)
+    slot.target = uuid4(), uuid4(), 0
+    await asyncio.wait_for(slot.ready.wait(), timeout=1)
+    if cancel:
+        slot.cancel()
+    else:
+        slot.expires_at = asyncio.get_running_loop().time() - 1
+    assert await pool.take(uid, slot.target) is None
+    await pool.close()
+    assert reader.closed and not reader.prompts
+
+
 async def test_abandoned_preparation_expires_without_synthesis():
     pool = PreparedStreams(lifetime=0.01)
     uid = uuid4()

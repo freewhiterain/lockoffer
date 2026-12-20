@@ -3,10 +3,12 @@
 import asyncio
 import json
 import logging
-from uuid import UUID
+from unittest.mock import Mock
+from uuid import UUID, uuid4
 
 import pytest
 
+from app.api.v1 import interview_media as media
 from app.providers import qwen_stream as qwen
 
 
@@ -377,6 +379,54 @@ async def test_interrupting_playback_does_not_wait_for_task_finished(socket, cap
     assert socket.closed
     assert caplog.records[-1].speech["status"] == "cancelled"
     assert caplog.records[-1].speech["usage"] is None
+
+
+async def test_interrupted_reader_releases_slot_despite_stalled_close(socket, monkeypatch):
+    uid = uuid4()
+    started = asyncio.Event()
+    socket.transport = Mock()
+    socket.queue(event("task-started"), b"aa")
+
+    async def stalled_close():
+        await asyncio.Future()
+
+    async def disconnect():
+        await started.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.body":
+            started.set()
+
+    monkeypatch.setattr(socket, "close", stalled_close)
+    monkeypatch.setattr(media, "_provider", lambda: qwen.QwenStream("test-only"))
+    response = media.QuestionAudio(uid, "第一题")
+    async with asyncio.timeout(0.6):
+        await response({"type": "http"}, disconnect, send)
+    socket.transport.abort.assert_called_once()
+    assert [frame["header"]["action"] for frame in socket.sent].count("run-task") == 1
+    with media.slots.acquire(uid, "qwen_read_aloud"):
+        assert (uid, "qwen_read_aloud") in media.slots.active
+
+
+async def test_cancellation_during_close_aborts_transport_and_propagates(socket, monkeypatch):
+    closing = asyncio.Event()
+    socket.transport = Mock()
+
+    async def stalled_close():
+        closing.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(socket, "close", stalled_close)
+    provider = qwen.QwenStream("test-only")
+    await provider.preconnect()
+    release = asyncio.create_task(provider.aclose())
+    await closing.wait()
+    release.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await release
+    socket.transport.abort.assert_called_once()
+    assert not socket.sent
 
 
 async def test_cancelled_receive_closes_without_retry_or_finish(socket):

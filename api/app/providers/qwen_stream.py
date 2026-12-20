@@ -7,7 +7,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal, TypeVar
 from uuid import uuid4
@@ -285,9 +285,17 @@ def _split_pcm(audio: bytes, *, first: bool) -> tuple[bytes, bytes]:
     return audio[:size], audio[size:]
 
 
-async def _close_socket(socket: ClientConnection) -> None:
-    with suppress(OSError, WebSocketException):
-        await socket.close()
+async def _close_socket(socket: ClientConnection, *, interrupted: bool = False) -> None:
+    # A cancelled task still owns its slot. Bound the whole closing handshake,
+    # including a blocked write, before the next prompt can claim that slot.
+    try:
+        async with asyncio.timeout(0.1 if interrupted else 1.2):
+            await socket.close()
+    except asyncio.CancelledError:
+        socket.transport.abort()
+        raise
+    except (OSError, WebSocketException):
+        socket.transport.abort()
 
 
 class QwenStream:
@@ -365,7 +373,7 @@ class QwenStream:
         finally:
             metrics.report()
             if socket is not None:
-                await _close_socket(socket)
+                await _close_socket(socket, interrupted=metrics.status == "cancelled")
 
     @asynccontextmanager
     async def dictation(self) -> AsyncIterator[Dictation]:

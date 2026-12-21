@@ -120,6 +120,15 @@ class DisplayedVote:
     feedback: str | None
 
 
+def _require_current_vote(row: QuestionCandidate, displayed: DisplayedVote | None) -> None:
+    if row.feedback is None:
+        raise APIError(409, 40901, "请先评价这道联网候选题")
+    if displayed is None:
+        raise APIError(400, 40001, "请核对题目、来源和评价后再贡献")
+    if displayed != DisplayedVote(row.question_text, row.source_url, row.feedback):
+        raise APIError(409, 40901, "题目、来源或评价已变化，请重新查题并确认评价")
+
+
 async def set_contribution(
     db: AsyncSession,
     *,
@@ -147,13 +156,8 @@ async def set_contribution(
     )
     if row is None:
         raise APIError(404, 40401, "候选题不存在")
-    if enabled and row.feedback is None:
-        raise APIError(409, 40901, "请先评价这道联网候选题")
     if enabled:
-        if displayed and displayed != DisplayedVote(
-            row.question_text, row.source_url, row.feedback
-        ):
-            raise APIError(409, 40901, "题目、来源或评价已变化，请重新查题并确认评价")
+        _require_current_vote(row, displayed)
         reviewed = await db.scalar(
             select(QuestionReview.id)
             .where(

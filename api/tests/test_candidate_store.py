@@ -5,9 +5,11 @@ from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.responses import APIError
 from app.models import User
 from app.providers.question_search import WebQuestion
 from app.services.interview_engine.candidate_store import (
+    DisplayedVote,
     draw_useful,
     last_fetch,
     list_candidates,
@@ -120,9 +122,38 @@ async def test_draw_rotates_unique_prompts_across_roles_but_keeps_role_specific_
         assert count == 2 and row.fingerprint == _question(index).fingerprint
 
 
-async def test_consent_is_explicit_scoped_and_revoked_on_changed_feedback(db_session):
-    from app.core.responses import APIError
+async def test_unconfirmed_contribution_cannot_replace_another_roles_vote(db_session):
+    db = db_session
+    user = await _owner(db)
+    q = _question(1)
+    rows = []
+    for role, feedback in [(ROLE, "useful"), ("硬件", "incorrect")]:
+        scope = dict(user_id=user.id, role_key=role)
+        await save_candidates(db, **scope, candidates=[q], now=NOW)
+        [item] = await list_candidates(db, **scope, now=NOW)
+        await set_feedback(db, user_id=user.id, candidate_id=item.id, feedback=feedback)
+        rows.append(item)
+    first, second = rows
+    displayed = DisplayedVote(q.question_text, q.source_url, "useful")
+    await set_contribution(
+        db, user_id=user.id, candidate_id=first.id, enabled=True, displayed=displayed
+    )
+    shared = first.shared_at
+    assert shared is not None
+    target = dict(user_id=user.id, candidate_id=second.id)
+    with pytest.raises(APIError) as missing:
+        await set_contribution(db, **target, enabled=True)
+    assert missing.value.status_code == 400
+    with pytest.raises(APIError) as stale:
+        await set_contribution(db, **target, enabled=True, displayed=displayed)
+    assert stale.value.status_code == 409
+    await db.refresh(first)
+    await db.refresh(second)
+    assert first.shared_at == shared and first.feedback == "useful"
+    assert second.shared_at is None and second.feedback == "incorrect"
 
+
+async def test_consent_is_explicit_scoped_and_revoked_on_changed_feedback(db_session):
     db = db_session
     user = await _owner(db)
     other = await _owner(db, "other")
@@ -131,45 +162,52 @@ async def test_consent_is_explicit_scoped_and_revoked_on_changed_feedback(db_ses
     await save_candidates(db, **scope, candidates=[q], now=NOW)
     [item] = await list_candidates(db, **scope, now=NOW)
     target = dict(user_id=user.id, candidate_id=item.id)
+    displayed = DisplayedVote(q.question_text, q.source_url, None)
     with pytest.raises(APIError) as ex:
-        await set_contribution(db, **target, enabled=True)
+        await set_contribution(db, **target, enabled=True, displayed=displayed)
     assert ex.value.status_code == 409
     await set_feedback(db, **target, feedback="useful")
     assert item.shared_at is None
+    displayed = DisplayedVote(q.question_text, q.source_url, "useful")
     with pytest.raises(APIError) as ex:
-        await set_contribution(db, user_id=other.id, candidate_id=item.id, enabled=True)
+        await set_contribution(
+            db, user_id=other.id, candidate_id=item.id, enabled=True, displayed=displayed
+        )
     assert ex.value.status_code == 404
-    shared = (await set_contribution(db, **target, enabled=True)).shared_at
+    shared = (await set_contribution(db, **target, enabled=True, displayed=displayed)).shared_at
     assert shared is not None
     await set_feedback(db, **target, feedback="useful")
-    assert (await set_contribution(db, **target, enabled=True)).shared_at == shared
+    repeated = await set_contribution(db, **target, enabled=True, displayed=displayed)
+    assert repeated.shared_at == shared
     replacement = WebQuestion(q.question_text, "其他来源", "https://other.example.org/q")
     await save_candidates(db, **scope, candidates=[replacement], now=NOW + timedelta(days=2))
     [latest] = await list_candidates(db, **scope, now=NOW + timedelta(days=2))
     assert latest.source_url == q.source_url and latest.shared_at == shared
     await set_feedback(db, **target, feedback="incorrect")
     assert item.shared_at is None
-    await set_contribution(db, **target, enabled=True)
+    displayed = DisplayedVote(q.question_text, q.source_url, "incorrect")
+    await set_contribution(db, **target, enabled=True, displayed=displayed)
     await set_contribution(db, **target, enabled=False)
     assert item.shared_at is None and item.feedback == "incorrect"
-    await set_contribution(db, **target, enabled=True)
+    await set_contribution(db, **target, enabled=True, displayed=displayed)
     await set_feedback(db, **target, feedback=None)
     assert item.shared_at is None
 
 
 async def test_one_vote_across_roles_and_demo_cannot_contribute(db_session):
-    from app.core.responses import APIError
-
     db = db_session
     user = await _owner(db)
+    q = _question(1)
+    displayed = DisplayedVote(q.question_text, q.source_url, "useful")
     rows = []
     for role in ("验证", "硬件"):
         scope = dict(user_id=user.id, role_key=role)
-        await save_candidates(db, **scope, candidates=[_question(1)], now=NOW)
+        await save_candidates(db, **scope, candidates=[q], now=NOW)
         [item] = await list_candidates(db, **scope, now=NOW)
         rows.append(item)
-        await set_feedback(db, user_id=user.id, candidate_id=item.id, feedback="useful")
-        await set_contribution(db, user_id=user.id, candidate_id=item.id, enabled=True)
+        target = dict(user_id=user.id, candidate_id=item.id)
+        await set_feedback(db, **target, feedback="useful")
+        await set_contribution(db, **target, enabled=True, displayed=displayed)
     await db.refresh(rows[0])
     assert rows[0].shared_at is None and rows[1].shared_at is not None
     assert rows[0].feedback == "useful"
@@ -179,5 +217,7 @@ async def test_one_vote_across_roles_and_demo_cannot_contribute(db_session):
     user.email = "demo@lockoffer.ai"
     await db.flush()
     with pytest.raises(APIError) as ex:
-        await set_contribution(db, user_id=user.id, candidate_id=rows[0].id, enabled=True)
+        await set_contribution(
+            db, user_id=user.id, candidate_id=rows[0].id, enabled=True, displayed=displayed
+        )
     assert ex.value.status_code == 403

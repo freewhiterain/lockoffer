@@ -14,6 +14,7 @@ from app.providers.embedding import MockEmbeddingProvider
 from app.providers.question_search import WebQuestion, fingerprint
 from app.schemas.question_review import review_request
 from app.services.interview_engine.candidate_store import (
+    DisplayedVote,
     save_candidates,
     set_contribution,
     set_feedback,
@@ -23,6 +24,14 @@ from app.services.interview_engine.question_editor import ReviewConflict, apply_
 from app.services.interview_engine.question_pool import pending_questions
 
 PROMPT = "如何选择 Redis 的持久化模式？"
+
+
+def _contribution_target(item: QuestionCandidate) -> dict:
+    return {
+        "user_id": item.user_id,
+        "candidate_id": item.id,
+        "displayed": DisplayedVote(item.question_text, item.source_url, item.feedback),
+    }
 
 
 async def vote(db, feedback="useful", question=PROMPT, *, share=True):
@@ -37,8 +46,8 @@ async def vote(db, feedback="useful", question=PROMPT, *, share=True):
         candidates=[WebQuestion(question, "面试记录", "https://qa.example.org/secret?user=7")],
     )
     item = await db.scalar(select(QuestionCandidate).where(QuestionCandidate.user_id == user.id))
-    target = dict(user_id=user.id, candidate_id=item.id)
-    await set_feedback(db, **target, feedback=feedback)
+    await set_feedback(db, user_id=user.id, candidate_id=item.id, feedback=feedback)
+    target = _contribution_target(item)
     if share:
         await set_contribution(db, **target, enabled=True)
     return target
@@ -195,7 +204,7 @@ async def test_contribution_waits_for_in_progress_review_and_rechecks_decision(t
             )
             seed.add(other)
             await seed.flush()
-            late = dict(user_id=other.user_id, candidate_id=other.id)
+            late = _contribution_target(other)
         else:
             question = APPROVAL["question_text"] if source == "rewrite" else PROMPT
             late = await vote(seed, "incorrect", question, share=False)

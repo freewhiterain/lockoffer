@@ -12,6 +12,11 @@ from app.core.config import get_settings
 from app.providers.llm import LLMProvider
 from app.schemas.reviews import AudioReviewAssessment, AudioReviewTurnReport, AudioTurnAssessment
 from app.services.interview_engine.reporting import ABILITY_DIMENSIONS
+from app.services.interview_engine.story_clarity import (
+    CLARITY_INSTRUCTION,
+    clarity_pair,
+    verified_clarity,
+)
 from app.services.interview_engine.transcript import RecordedTurn, has_omission
 from app.services.memory_engine.quotes import verify_quote
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
@@ -47,6 +52,7 @@ def _assessment_messages(turns: Sequence[RecordedTurn]) -> list[dict[str, str]]:
                 "回答不足四字时保留短原文，无法提供引文时填空字符串。"
                 "禁止拼接、改标点或引用问题。不得虚构指标或经历。输出亮点、盲区、参考答法以及六维能力分。"
                 f"能力分依次为{'、'.join(ABILITY_DIMENSIONS)}。"
+                f"{CLARITY_INSTRUCTION if any(t['followups'] for t in turns) else ''}\n"
                 "严格遵守 JSON Schema。\n受控 topic_key：\n" + allowed_topics
             ),
         },
@@ -86,7 +92,7 @@ def _verified_grades(
 
 
 def _report_row(
-    index: int, turn: RecordedTurn, grade: AudioTurnAssessment | None
+    index: int, turn: RecordedTurn, grade: AudioTurnAssessment | None, *, is_demo: bool
 ) -> AudioReviewTurnReport:
     answer = "\n".join(turn["replies"])
     if grade:
@@ -117,11 +123,16 @@ def _report_row(
         quote=quote,
         quote_verified=quote is not None,
         used_fallback=grade is None,
+        followup_clarity=verified_clarity(
+            grade.followup_clarity, replies=turn["replies"], questions=turn["followups"]
+        )
+        if grade and not is_demo
+        else [],
     )
 
 
 async def assess_recording(
-    turns: Sequence[RecordedTurn], provider: LLMProvider
+    turns: Sequence[RecordedTurn], provider: LLMProvider, *, is_demo: bool = False
 ) -> tuple[list[AudioReviewTurnReport], list[int] | None]:
     messages = _assessment_messages(turns)
     try:
@@ -135,7 +146,9 @@ async def assess_recording(
     except Exception:
         result = None
     verified = _verified_grades(turns, result) if result else {}
-    rows = [_report_row(i, turn, verified.get(i)) for i, turn in enumerate(turns, 1)]
+    rows = [
+        _report_row(i, turn, verified.get(i), is_demo=is_demo) for i, turn in enumerate(turns, 1)
+    ]
     complete = result and len(verified) == len(turns) == len(result.turns)
     return rows, result.ability_scores if complete else None
 
@@ -161,6 +174,7 @@ def memory_evidence(rows: Sequence[AudioReviewTurnReport]) -> list[dict[str, Any
             "difficulty_level": 2,
             "weight_fraction": 1.0 / counts[row.topic_key],
             "quote": row.quote,
+            **clarity_pair(row.followup_clarity, count=len(row.followups)),
         }
         for row in eligible
     ]

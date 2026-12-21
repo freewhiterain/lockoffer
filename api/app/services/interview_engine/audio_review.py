@@ -103,9 +103,12 @@ def _apply_scores(
     for row, item in zip(turns, scores, strict=True):
         row.topic_key = item.topic_key
         row.score = item.score
-        row.evaluation_json = item.model_dump(
+        evaluation = item.model_dump(
             exclude={"turn_index", "topic_label", "question_text", "followups", "answer_text"}
         )
+        if item.followup_clarity:
+            evaluation["followup_clarity"] = [grade.model_dump() for grade in item.followup_clarity]
+        row.evaluation_json = evaluation
         radar.append(
             TopicRadarItem(
                 turn_index=item.turn_index,
@@ -273,7 +276,9 @@ async def process_audio_review(
     await db.flush()
     await report_progress(70)
 
-    report_turns, ability_scores = await assess_recording(transcript.turns, llm_provider)
+    report_turns, ability_scores = await assess_recording(
+        transcript.turns, llm_provider, is_demo=is_demo
+    )
     radar = _apply_scores(turns, report_turns)
     memory_observations = memory_evidence(report_turns)
 

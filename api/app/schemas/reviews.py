@@ -4,6 +4,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.services.interview_engine.story_clarity import ClarityGrades, FollowupClarity
+
 
 class ReviewModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -56,6 +58,7 @@ class AudioTurnAssessment(ReviewModel):
     reference_answer: str = Field(min_length=4, max_length=3000)
     # A short answer may have no usable quote. Validate evidence per turn.
     quote: str = Field(max_length=2000)
+    followup_clarity: ClarityGrades = Field(default_factory=list)
 
 
 class AudioReviewAssessment(ReviewModel):
@@ -125,6 +128,8 @@ class AudioReviewTurnReport(ReviewModel):
     blindspots: list[str] = Field(default_factory=list, max_length=6)
     reference_answer: str = Field(min_length=1, max_length=3000)
     used_fallback: bool
+    # Internal evidence for turn storage and memory. Keep the public report unchanged.
+    followup_clarity: list[FollowupClarity] = Field(default_factory=list, exclude=True)
 
 
 class AudioReviewReport(ReviewModel):

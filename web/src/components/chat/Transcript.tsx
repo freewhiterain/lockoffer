@@ -9,7 +9,7 @@ import { loadAuthSession } from "@/lib/auth";
 import { type Citation, type Message, type useChat } from "./useChat";
 import s from "./chat.module.css";
 
-function Reference({ citation: c, index }: { citation: Citation; index: number }) {
+function Reference({ citation: c }: { citation: Citation }) {
   const query = new URLSearchParams();
   if (c.document_id) query.set("document_id", c.document_id);
   if (c.chunk_id) query.set("chunk_id", c.chunk_id);
@@ -17,18 +17,16 @@ function Reference({ citation: c, index }: { citation: Citation; index: number }
   return (
     <details className={s.source}>
       <summary>
-        [{c.index ?? index + 1}] {c.title || "参考资料"} {c.heading_path}
+        {c.index != null && `[${c.index}] `}
+        {c.title || "参考资料"} {c.heading_path}
+        {c.source_available === false && "（原文已不可用）"}
       </summary>
       {c.quote && <blockquote>{c.quote}</blockquote>}
-      {c.document_id ? (
-        c.source_available === false ? (
-          <small>原文已不可用，保留引用时的片段。</small>
-        ) : (
-          <Link className={s.link} href={"/library?" + query}>
-            定位原文
-            <ArrowUpRight size={15} />
-          </Link>
-        )
+      {c.source_available === false ? null : c.document_id ? (
+        <Link className={s.link} href={"/library?" + query}>
+          定位原文
+          <ArrowUpRight size={15} />
+        </Link>
       ) : external ? (
         <a className={s.link} href={external} target="_blank" rel="noopener noreferrer">
           打开来源
@@ -44,6 +42,10 @@ function Reference({ citation: c, index }: { citation: Citation; index: number }
 }
 const Reply = memo(function Reply({ message }: { message: Message }) {
   const [copy, setCopy] = useState("");
+  // Numbers belong to the answer, not to the document or its position in this list.
+  const sources = new Map(
+    message.citations_json?.map((item, i) => [item.index ?? `legacy-${i}`, item]),
+  );
   function copyAnswer() {
     void (async () => {
       try {
@@ -74,11 +76,11 @@ const Reply = memo(function Reply({ message }: { message: Message }) {
         </span>
       )}
       {message.interrupted && <small className={s.warning}>回答未完成</small>}
-      {!!message.citations_json?.length && (
+      {sources.size > 0 && (
         <div className={s.references}>
           <h3>引用来源</h3>
-          {message.citations_json.map((item, i) => (
-            <Reference key={i} citation={item} index={i} />
+          {Array.from(sources, ([key, item]) => (
+            <Reference key={key} citation={item} />
           ))}
         </div>
       )}
@@ -177,7 +179,7 @@ export default function Transcript({
                     {!!row.referenced_doc_ids?.length && (
                       <small>
                         <Paperclip size={13} />
-                        已引用 {row.referenced_doc_ids.length} 份资料
+                        已选 {new Set(row.referenced_doc_ids).size} 份资料
                       </small>
                     )}
                   </div>

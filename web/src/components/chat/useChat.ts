@@ -203,8 +203,11 @@ export function useChat() {
             };
             if (event === "error") throw new Error(value.message || "回答中断，请稍后重试。");
             if (event === "delta") text += value.content ?? value.delta ?? "";
-            else if (event === "citation") citations.push(data as Citation);
-            else if (event === "done") {
+            else if (event === "citation") {
+              // Publish the sources together with the final answer, never a partial stream.
+              citations.push(data as Citation);
+              return;
+            } else if (event === "done") {
               text = value.content ?? text;
               done = true;
             } else return;
@@ -212,7 +215,7 @@ export function useChat() {
             const next = {
               ...reply,
               content: text,
-              citations_json: [...citations],
+              citations_json: done ? citations : undefined,
               id: done && text.trim() && value.message_id ? value.message_id : reply.id,
             };
             setMessages((previous) => previous.map((row) => (row.id === reply.id ? next : row)));

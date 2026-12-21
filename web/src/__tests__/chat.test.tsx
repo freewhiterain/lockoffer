@@ -112,7 +112,7 @@ describe("求职助手", () => {
         submitted(JSON.parse(String(init.body)));
         return stream(
           ["delta", { content: "使用 **互斥**" }],
-          ["delta", { content: " 确保一致。" }],
+          ["delta", { content: " 确保一致。[1]" }],
           [
             "citation",
             {
@@ -143,6 +143,7 @@ describe("求职助手", () => {
       "如何防止重复提交？{Enter}",
     );
     expect((await screen.findByText("互斥")).tagName).toBe("STRONG");
+    expect(screen.getByText("已选 1 份资料")).toBeVisible();
     expect(submitted).toHaveBeenCalledWith({
       content: "如何防止重复提交？",
       profile_id: "mine",
@@ -155,6 +156,104 @@ describe("求职助手", () => {
     expect(screen.getByRole("link", { name: "定位原文" })).toHaveAttribute(
       "href",
       "/library?document_id=doc&chunk_id=chunk",
+    );
+  });
+  it("选择多份资料只限定检索范围，无依据的回答不显示引用", async () => {
+    const { user } = setup((url, init) => {
+      if (url.includes("/library/documents?"))
+        return ok({
+          items: [
+            { id: "a", title: "风帆手册", parse_status: "indexed" },
+            { id: "b", title: "海图", parse_status: "completed" },
+          ],
+          total: 2,
+          page: 1,
+          page_size: 10,
+        });
+      if (init.method === "POST")
+        return stream(["delta", { content: "资料未说明" }], ["done", { message_id: "reply" }]);
+    });
+    await screen.findByText("已有回答");
+    await user.click(screen.getByRole("button", { name: "引用资料" }));
+    await user.click(await screen.findByRole("checkbox", { name: /风帆手册/ }));
+    await user.click(screen.getByRole("checkbox", { name: /海图/ }));
+    await user.click(screen.getByText("确认选择"));
+    await user.type(screen.getByLabelText("描述你的问题"), "仓库的安全温度是多少？{Enter}");
+    expect(await screen.findByText("资料未说明")).toBeVisible();
+    expect(screen.getByText("已选 2 份资料")).toBeVisible();
+    expect(screen.queryByText(/已引用/)).toBeNull();
+    expect(screen.queryByText("引用来源")).toBeNull();
+  });
+  it("流式回答与同步后的历史均保留稀疏编号，去重时区分同一文档的不同片段", async () => {
+    const color = { index: 2, document_id: "a", title: "海图", chunk_id: "tide", quote: "蓝色" };
+    const depth = { ...color, index: 5, chunk_id: "depth", quote: "米" };
+    const content = "以蓝色标注潮位[2]，深度单位为米[5]。";
+    let sent = false;
+    const { user } = setup((url, init) => {
+      if (init.method === "POST") {
+        sent = true;
+        return stream(
+          ["delta", { content: "草稿" }],
+          ["citation", color],
+          ["citation", color],
+          ["citation", depth],
+          ["done", { content, message_id: "reply" }],
+        );
+      }
+      if (sent && url.includes("/messages?"))
+        return ok({
+          items: [
+            {
+              id: "reply",
+              role: "assistant",
+              content,
+              citations_json: [color, color, { ...depth, source_available: false }],
+            },
+          ],
+        });
+    });
+    await screen.findByText("已有回答");
+    await user.type(screen.getByLabelText("描述你的问题"), "如何读图？{Enter}");
+    expect(await screen.findByText(content)).toBeVisible();
+    expect(screen.getByText("[2] 海图")).toBeVisible();
+    const summary = screen.getByText("[5] 海图");
+    await user.click(summary);
+    const card = within(summary.closest("details")!);
+    expect(card.getByText("米")).toBeVisible();
+    expect(card.getByRole("link", { name: "定位原文" })).toHaveAttribute(
+      "href",
+      "/library?document_id=a&chunk_id=depth",
+    );
+    await user.click(screen.getByRole("button", { name: "同步对话记录" }));
+    expect(await screen.findByText(/\[5\] 海图.*原文已不可用/)).toBeVisible();
+    expect(screen.getByText(content)).toBeVisible();
+    await user.click(screen.getByText("[2] 海图"));
+    expect(screen.getByRole("link", { name: "定位原文" })).toHaveAttribute(
+      "href",
+      "/library?document_id=a&chunk_id=tide",
+    );
+  });
+  it("找题回复保留题号，以及考点和联网来源各自的链接", async () => {
+    const { user } = setup((_url, init) => {
+      if (init.method === "POST")
+        return stream(
+          ["delta", { content: "本地题 [1]，联网题 [2]" }],
+          ["citation", { index: 1, title: "题库", source_type: "question_bank", topic_key: "db" }],
+          ["citation", { index: 2, title: "联网", source_type: "web", url: "https://example.org/q" }],
+          ["done", { message_id: "questions" }],
+        );
+    });
+    await screen.findByText("已有回答");
+    await user.type(screen.getByLabelText("描述你的问题"), "/联网找题 后端研发{Enter}");
+    await user.click(await screen.findByText("[1] 题库"));
+    expect(screen.getByRole("link", { name: "查看考点" })).toHaveAttribute(
+      "href",
+      "/question-bank?focus=db",
+    );
+    await user.click(screen.getByText("[2] 联网"));
+    expect(screen.getByRole("link", { name: "打开来源" })).toHaveAttribute(
+      "href",
+      "https://example.org/q",
     );
   });
   it("按游标向前加载，并在关联岗位的新对话间保留各自草稿", async () => {
@@ -190,10 +289,14 @@ describe("求职助手", () => {
   });
   it.each(["error", "eof"])("异常回复 %s 不重复提交，已收内容和草稿可以恢复", async (mode) => {
     const { user, fetchMock } = setup((_url, init) => {
-      if (init.method === "POST")
-        return mode === "error"
-          ? stream(["delta", { content: "先看日志" }], ["error", { message: "模型未完成回答" }])
-          : stream(["delta", { content: "先看日志" }]);
+      if (init.method === "POST") {
+        const events: [string, unknown][] = [
+          ["delta", { content: "先看日志" }],
+          ["citation", { index: 2, title: "未确认的引用" }],
+        ];
+        if (mode === "error") events.push(["error", { message: "模型未完成回答" }]);
+        return stream(...events);
+      }
     });
     await screen.findByText("已有回答");
     const input = screen.getByRole("textbox", { name: "描述你的问题" });
@@ -201,6 +304,7 @@ describe("求职助手", () => {
     await user.type(input, "排查故障{Enter}");
     expect(await screen.findByText("回答未完成")).toBeVisible();
     expect(screen.getByText("先看日志")).toBeVisible();
+    expect(screen.queryByText("引用来源")).toBeNull();
     expect(input).toHaveValue("排查故障");
     await user.click(screen.getByRole("button", { name: "同步记录" }));
     await waitFor(() => expect(screen.queryByText("回答未完成")).toBeNull());
@@ -286,7 +390,10 @@ it("历史引用失效时保留原始摘录，不显示错误的跳转链接", a
         ],
       });
   });
-  await user.click(await screen.findByText(/旧笔记/));
+  const summary = await screen.findByText(/旧笔记/);
+  expect(summary).toHaveTextContent("原文已不可用");
+  expect(summary).not.toHaveTextContent("[1]");
+  await user.click(summary);
   expect(screen.getByText("保留的文字")).toBeVisible();
   expect(screen.queryByRole("link", { name: "定位原文" })).toBeNull();
 });

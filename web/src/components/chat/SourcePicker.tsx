@@ -131,7 +131,9 @@ export default function SourcePicker({
           </div>
         )}
         <div className="between">
-          <span className="muted">已选 {chosen.length} / 10 份。指定资料后只检索所选文档。</span>
+          <span className="muted">
+            已选 {chosen.length} / 10 份。选定后只检索这些资料，实际引用见回答下方。
+          </span>
           <button className="button" onClick={() => onApply(chosen)}>
             确认选择
           </button>

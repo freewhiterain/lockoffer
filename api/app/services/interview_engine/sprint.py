@@ -10,8 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.responses import APIError
 from app.models import (
     Application,
-    InterviewSession,
-    InterviewTurn,
     JobDescription,
     KnowledgeState,
     MemoryIssue,
@@ -28,7 +26,9 @@ from app.services.interview_engine.blueprint import (
     plan_blueprint,
 )
 from app.services.interview_engine.directions import resolve_direction
+from app.services.interview_engine.review_signals import REVIEW_THRESHOLD, TopicMiss, recent_misses
 from app.services.interview_engine.sprint_evidence import extract_resume_metrics
+from app.services.job_intake import requirement_topics
 from app.services.memory_engine.current import current_states
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
 
@@ -73,11 +73,9 @@ def _required_topics(job: JobDescription) -> dict[str, dict[str, Any]]:
     for item in job.parsed_requirements:
         if not isinstance(item, dict):
             continue
-        topic = normalize_topic(str(item.get("skill_tag", ""))) or normalize_topic(
-            str(item.get("text", ""))
-        )
-        if topic and (topic.topic_key not in required or item.get("must_have")):
-            required[topic.topic_key] = item
+        for topic in requirement_topics(item):
+            if topic.topic_key not in required or item.get("must_have"):
+                required[topic.topic_key] = item
     return required
 
 
@@ -103,34 +101,6 @@ async def _memory_gaps(
         ).all()
     )
     return states, {issue.topic_key: issue for issue in issues}
-
-
-async def _recent_misses(
-    db: AsyncSession, *, user_id: UUID, application_id: UUID, relevant: set[str]
-) -> list[InterviewTurn]:
-    return list(
-        (
-            await db.scalars(
-                select(InterviewTurn)
-                .join(InterviewSession, InterviewTurn.session_id == InterviewSession.id)
-                .where(
-                    InterviewSession.user_id == user_id,
-                    InterviewSession.application_id == application_id,
-                    InterviewSession.status == "completed",
-                    InterviewSession.report_json["is_demo"].as_boolean().is_not(True),
-                    InterviewTurn.topic_key.in_(relevant),
-                    InterviewTurn.answer_text.is_not(None),
-                    InterviewTurn.evaluation_json["skipped"].as_boolean().is_not(True),
-                    InterviewTurn.score.is_not(None),
-                    InterviewTurn.score < 75,
-                )
-                .order_by(
-                    InterviewSession.completed_at.desc().nullslast(), InterviewTurn.turn_index
-                )
-                .limit(20)
-            )
-        ).all()
-    )
 
 
 class _SprintTopics:
@@ -168,25 +138,22 @@ class _SprintTopics:
                 "resume_excerpt": "",
             }
 
-    def add_gaps(
-        self, states: list[KnowledgeState], issue_by_topic: dict[str, MemoryIssue]
-    ) -> None:
+    def add_gaps(self, states: list[KnowledgeState]) -> None:
         for state in states:
-            issue = issue_by_topic.get(state.topic_key)
             self._add(
                 state.topic_key,
                 priority=100 if state.status == "gap" else 80,
                 source="memory",
-                weakness=issue.title if issue else state.status,
+                weakness=state.status,
             )
 
-    def add_recent_misses(self, recent_turns: list[InterviewTurn]) -> None:
+    def add_recent_misses(self, recent_turns: list[TopicMiss]) -> None:
         for turn in recent_turns:
             self._add(
                 turn.topic_key,
-                priority=60 + (75 - (turn.score or 0)) / 10,
+                priority=60 + (REVIEW_THRESHOLD - turn.score) / 10,
                 source="memory",
-                weakness=f"最近面试得分 {turn.score}，建议换场景复测。",
+                weakness="recent_miss",
             )
 
     def add_requirements(self, required: dict[str, dict[str, Any]]) -> None:
@@ -288,8 +255,8 @@ async def _build_content(
     }
     states, issue_by_topic = await _memory_gaps(db, user_id=user_id, relevant=relevant, as_of=now)
     topics = _SprintTopics(job.employment_type)
-    topics.add_gaps(states, issue_by_topic)
-    recent_turns = await _recent_misses(
+    topics.add_gaps(states)
+    recent_turns = await recent_misses(
         db, user_id=user_id, application_id=application.id, relevant=relevant
     )
     topics.add_recent_misses(recent_turns)

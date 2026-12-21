@@ -101,3 +101,16 @@ def verified_clarity(
     if len({item.project for item in supported}) != 1:
         return []
     return sorted(supported, key=lambda item: item.followup_index)
+
+
+def clarity_pair(grades: object, *, count: int) -> dict[str, list[dict]]:
+    """Attach only the most recent *actual* pair, never bridge a missing grade."""
+    if count < 2:
+        return {}
+    pair = sorted(_parsed_grades(grades), key=lambda item: item.followup_index)[-2:]
+    if [item.followup_index for item in pair] != [count - 1, count]:
+        return {}
+    left, right = pair
+    if left.project != right.project or compact(left.quote) == compact(right.quote):
+        return {}
+    return {"followup_clarity": [item.model_dump() for item in pair]}

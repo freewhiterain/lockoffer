@@ -14,6 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.models import MemoryObservation, MemorySource
 from app.providers.llm import LLMProvider, create_llm_provider
+from app.services.interview_engine.story_clarity import ClarityGrades, clarity_pair
+from app.services.memory_engine.projector import FOLLOWUP_STRIDE
 from app.services.memory_engine.quotes import verify_quote
 from app.services.memory_engine.schemas import MemoryObservationBatch, MemoryObservationDraft
 from app.services.memory_engine.source import RELIABILITY_WEIGHTS
@@ -27,8 +29,8 @@ from app.services.memory_engine.taxonomy import (
 
 OBSERVER_VERSION = "v1.0"
 _SOURCE_OBSERVATION_TYPE = {
-    "real_interview": {"answer_eval", "experience_clarity"},
-    "mock_interview": {"answer_eval", "experience_clarity"},
+    "real_interview": {"answer_eval"},
+    "mock_interview": {"answer_eval"},
     "resume_claim": {"resume_claim"},
     "self_check": {"answer_eval"},
     "jd_target": {"jd_requirement"},
@@ -50,6 +52,7 @@ class _StoredTurn(MemoryObservationDraft):
     # Older mock sessions start at zero. Leave room for both attempts in an INTEGER.
     turn_index: int = Field(ge=0, le=2**30 - 1, strict=True)
     attempt: Literal["initial", "retry"]
+    followup_clarity: ClarityGrades = Field(default_factory=list)
     retry_submitted_at: AwareDatetime | None = None
 
     @property
@@ -207,6 +210,31 @@ def _rule_based_candidates(source: MemorySource) -> list[MemoryObservationDraft]
     return candidates
 
 
+def _clarity_rows(candidate: MemoryObservationDraft, source: MemorySource):
+    # The pair was confirmed against the individual replies at grading time.
+    # Generic model outputs and re-attempts may not mint additional story evidence.
+    if not isinstance(candidate, _StoredTurn) or candidate.attempt != "initial":
+        return
+    grades = candidate.followup_clarity
+    if len(grades) != 2 or candidate.turn_index > 1_000_000:
+        return
+    if not clarity_pair(grades, count=max(item.followup_index for item in grades)):
+        return
+    if not all(verify_quote(item.quote, source.content_text) for item in grades):
+        return
+    for item in grades:
+        evidence = MemoryObservationDraft(
+            topic_key=item.topic_key,
+            observation_type="experience_clarity",
+            score_normalized=item.score / 100,
+            difficulty_level=2,
+            weight_fraction=1.0,
+            quote=item.quote,
+        )
+        order = candidate.turn_index * FOLLOWUP_STRIDE + item.followup_index
+        yield evidence, TAXONOMY[item.topic_key], source.occurred_at, order
+
+
 def _validate_candidates(
     candidates: list[MemoryObservationDraft], source: MemorySource, batch: _InterviewBatch | None
 ) -> list[tuple[MemoryObservationDraft, Topic, datetime, int | None]]:
@@ -242,6 +270,7 @@ def _validate_candidates(
             continue
         seen.add(identity)
         validated.append((candidate, topic, observed_at, order))
+        validated.extend(_clarity_rows(candidate, source))
     if batch and batch.marked:
         validated.sort(key=lambda row: row[3] or 0)
     return validated

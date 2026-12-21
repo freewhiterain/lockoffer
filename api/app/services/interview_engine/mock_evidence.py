@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import InterviewSession, InterviewTurn, MemorySource
+from app.services.interview_engine.story_clarity import clarity_pair, verified_clarity
 from app.services.memory_engine.quotes import verify_quote
 from app.services.memory_engine.source import upsert_source
 from app.services.memory_recalculation import request_memory_recalculation
@@ -52,6 +53,26 @@ def provisional_retry(turn: InterviewTurn) -> bool:
     return (retry.get("same_scale") or {}).get("method") != "model"
 
 
+def _clarity_evidence(turn: InterviewTurn) -> dict[str, list[dict]]:
+    grades = (turn.evaluation_json or {}).get("followup_clarity")
+    followups = turn.followups_json or []
+    if not grades or len(followups) < 2 or not all(isinstance(f, dict) for f in followups):
+        return {}
+    answers = [f.get("answer") for f in followups]
+    if not all(isinstance(answer, str) and answer for answer in answers):
+        return {}
+    suffix = "".join("\n" + text for text in answers)
+    full = turn.answer_text or ""
+    if not full.endswith(suffix):
+        return {}
+    verified = verified_clarity(
+        grades,
+        replies=[full.removesuffix(suffix), *answers],
+        questions=[f.get("question") for f in followups],
+    )
+    return clarity_pair(verified, count=len(followups))
+
+
 def _turn_observations(turn: InterviewTurn, weight: float) -> list[dict[str, Any]]:
     initial = _initial_quote(turn)
     retry = None
@@ -69,6 +90,7 @@ def _turn_observations(turn: InterviewTurn, weight: float) -> list[dict[str, Any
             {
                 **common,
                 "attempt": "initial",
+                **_clarity_evidence(turn),
                 "score_normalized": (turn.score or 0) / 100,
                 # Only split evidence with a retry that can itself be verified.
                 "weight_fraction": weight / 2 if retry else weight,

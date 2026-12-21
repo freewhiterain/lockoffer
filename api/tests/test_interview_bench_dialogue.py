@@ -107,6 +107,7 @@ def test_full_width_times_match_only_the_current_gap():
 @pytest.mark.parametrize(
     "question",
     [
+        "拒绝后只靠上传前检查，能确认桶里没留下文件吗？",
         "上传被拒后你如何确认该键下仍没有文件？",
         "上传前查过键后，上传被拒时你如何确认存储桶里确实没有留下该文件？",
         "上传被拒后，你如何确认存储桶里确实没有该文件？",
@@ -140,6 +141,8 @@ async def test_equivalent_storage_checks_release_the_second_reply(question):
         "上传被拒后如何确认页面里仍没有该文件？",
         "上传被拒后本地缓存中找不到这个文件吗？",
         "上传前如何确认该键下没有文件？",
+        "拒绝后，上传前桶里是否已有文件？",
+        "拒绝后只做上传前检查，能确认页面提示吗？",
         "上传前桶里没有该文件，上传被拒后页面有什么变化？",
     ],
 )

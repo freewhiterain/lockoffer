@@ -95,7 +95,19 @@ def _storage_result_prompt(text: str) -> bool:
     )
     target = phases[-1]
     if re.search(r"(?:上传|请求|提交)之?前", target):
-        return False
+        # A contrastive question can explicitly challenge a pre-check. Only
+        # consider the separate clause asking about the resulting storage state.
+        if len(phases) == 1:
+            return False
+        clauses = re.split(r"[,。;!?]", target)
+        return any(
+            re.search(
+                r"(?:确认|确定|保证|证明|判断).{0,12}(?:桶|存储|对象键).{0,8}(?:残留|留下|写入|不存在)",
+                clause,
+            )
+            and not re.search(r"(?:上传|请求|提交)之?前", clause)
+            for clause in clauses[1:]
+        )
     return bool(
         re.search(
             r"存储|桶|对象|残留|落盘|写入|留存|仍然?不存在|键下|生成文件|留下|再查.{0,8}键",

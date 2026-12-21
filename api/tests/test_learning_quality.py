@@ -7,7 +7,9 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from app.models import KnowledgeState
+from app.schemas.interviews import InterviewSessionCreateBody
 from app.services.interview_engine.question_bank import upsert_question_bank_items
+from app.services.interview_engine.sessions import create_interview_session
 from app.services.memory_engine.recompute import recompute_user_memory
 from app.services.memory_engine.source import upsert_source
 
@@ -81,9 +83,7 @@ async def test_memory_replay_learning_then_inactivity(db_session, api_user):
     assert idle.last_assessed_at == stale.last_assessed_at == START + 9 * DAY
 
 
-async def test_focused_sessions_exhaust_matching_bank_before_repeating(
-    client, db_session, api_user
-):
+async def _seed_focused_questions(db_session, api_user):
     api_user.target_level = "senior"
     prompts = [
         "Redis 重写 AOF 时，如何保留并发到达的新写命令？",
@@ -98,7 +98,13 @@ async def test_focused_sessions_exhaust_matching_bank_before_repeating(
         ],
     )
     await db_session.commit()
+    return prompts
 
+
+async def test_focused_sessions_exhaust_matching_bank_before_repeating(
+    client, db_session, api_user
+):
+    prompts = await _seed_focused_questions(db_session, api_user)
     seen = []
     for _ in range(2 * len(prompts)):
         response = await client.post(
@@ -113,3 +119,19 @@ async def test_focused_sessions_exhaust_matching_bank_before_repeating(
         seen.append(turn["question_text"])
     assert set(seen[: len(prompts)]) == set(prompts)
     assert seen[len(prompts) :] == seen[: len(prompts)]
+
+
+async def test_focus_rotates_drafts_without_reusing_attempted_questions(db_session, api_user):
+    prompts = await _seed_focused_questions(db_session, api_user)
+    body = InterviewSessionCreateBody(total_questions=1, focus_topic_keys=[TOPIC])
+
+    async def start():
+        _, (turn,) = await create_interview_session(db_session, user=api_user, body=body)
+        return turn
+
+    answered = await start()
+    answered.answer_text = "我还没有想明白。"
+    await db_session.flush()
+    drafts = [(await start()).question_text for _ in range(4)]
+    assert set(drafts[:2]) == set(prompts) - {answered.question_text}
+    assert drafts[2:] == drafts[:2]

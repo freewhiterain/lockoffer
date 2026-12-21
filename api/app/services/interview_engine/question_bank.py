@@ -197,6 +197,7 @@ async def pick_bank_questions_for_slots(
     slots: Sequence[BlueprintSlot],
     *,
     recent_questions: Sequence[str] = (),
+    attempted_questions: Sequence[str] | None = None,
 ) -> dict[int, QuestionBankItem]:
     """Select best matching active QuestionBankItem for each blueprint slot."""
     if not slots:
@@ -222,12 +223,14 @@ async def pick_bank_questions_for_slots(
         by_topic.setdefault(item.topic_key, []).append(item)
 
     recency = question_recency(recent_questions)
+    attempted = recency if attempted_questions is None else question_recency(attempted_questions)
     chosen_ids: set[Any] = set()
     picked: dict[int, QuestionBankItem] = {}
 
     for slot in slots:
-        # A focused session may follow a single miss, before memory assigns a review angle.
-        needs_fresh_prompt = slot.is_focus or bool(slot.review_angle)
+        # Draft sessions influence rotation but don't exhaust a focused practice pool.
+        # A review angle always calls for a new prompt, even across drafts.
+        excluded = recency if slot.review_angle else attempted if slot.is_focus else ()
         # A missing level should use a generated prompt at the requested level.
         pool = [
             item
@@ -235,7 +238,7 @@ async def pick_bank_questions_for_slots(
             if item.id not in chosen_ids
             and item.difficulty_level == slot.difficulty_level
             and not contains_answer_hint(item.question_text)
-            and not (needs_fresh_prompt and normalize_term(item.question_text) in recency)
+            and normalize_term(item.question_text) not in excluded
         ]
         if not pool:
             continue

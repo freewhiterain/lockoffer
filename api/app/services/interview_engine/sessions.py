@@ -257,14 +257,27 @@ async def _load_session_context(
     return _SessionContext(application, job, resume, days_until, direction)
 
 
+@dataclass(frozen=True)
+class _RecentQuestions:
+    prompts: list[str]
+    attempted: list[str]
+
+
 async def _session_plan(
     db: AsyncSession, user: User, body: InterviewSessionCreateBody, context: _SessionContext
-) -> tuple[InterviewBlueprint, list[str]]:
+) -> tuple[InterviewBlueprint, _RecentQuestions]:
     role_category = context.direction.category
     job = context.job
     recent = (
         await db.execute(
-            select(InterviewTurn.topic_key, InterviewTurn.question_text)
+            select(
+                InterviewTurn.topic_key,
+                InterviewTurn.question_text,
+                (
+                    InterviewTurn.answer_text.is_not(None)
+                    | InterviewTurn.evaluation_json.is_not(None)
+                ).label("attempted"),
+            )
             .join(InterviewSession, InterviewTurn.session_id == InterviewSession.id)
             .where(
                 InterviewSession.user_id == user.id,
@@ -299,16 +312,20 @@ async def _session_plan(
         focus_topic_keys=body.focus_topic_keys,
         role_category=role_category,
     )
-    return plan, [item.question_text for item in recent]
+    return plan, _RecentQuestions(
+        prompts=[item.question_text for item in recent],
+        attempted=[item.question_text for item in recent if item.attempted],
+    )
 
 
 async def _question_slots(
-    db: AsyncSession, user: User, plan: InterviewBlueprint, recent_questions: list[str]
+    db: AsyncSession, user: User, plan: InterviewBlueprint, recent_questions: _RecentQuestions
 ) -> tuple[list[dict[str, Any]], int]:
     bank_by_order = await pick_bank_questions_for_slots(
         db,
         plan.slots,
-        recent_questions=recent_questions,
+        recent_questions=recent_questions.prompts,
+        attempted_questions=recent_questions.attempted,
     )
     unmatched_slots = [slot for slot in plan.slots if slot.order not in bank_by_order]
     has_custom_profile = _has_active_custom_profile(user)
@@ -316,7 +333,7 @@ async def _question_slots(
     generated = (
         await generate_questions(
             unmatched_slots,
-            recent_questions=recent_questions,
+            recent_questions=recent_questions.prompts,
             provider=(
                 ProfiledLLMProvider(resolved_llm, get_settings())
                 if resolved_llm is not None

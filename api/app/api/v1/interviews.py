@@ -272,6 +272,11 @@ async def get_interview_session_report(
             ),
             "report": report.model_dump(mode="json", exclude_unset=True),
             "post_checklist": session.post_checklist,
+            **(
+                {"checklist_topics": {key: topic.topic_label for key, topic in TAXONOMY.items()}}
+                if session.session_kind == "real_audio_review" and not report.is_demo
+                else {}
+            ),
         },
     )
 

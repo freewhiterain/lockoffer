@@ -735,6 +735,53 @@ const audioReport = {
   },
 };
 describe("面试报告", () => {
+  it("只提交词表内的考点，支持手动补充未识别的问题", async () => {
+    const user = userEvent.setup();
+    const save = vi.fn();
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/post-checklist")) {
+        save(JSON.parse(String(init?.body)));
+        return ok({});
+      }
+      return ok({
+        ...audioReport,
+        checklist_topics: { "spring.ioc": "控制反转" },
+        post_checklist: null,
+        report: {
+          ...audioReport.report,
+          turns: [{ ...audioReport.report.turns[0], topic_key: "unclassified", topic_label: "未知" }],
+        },
+      });
+    });
+    render(<InterviewReport />);
+    const select = await screen.findByRole("combobox", { name: /补充考点/ });
+    expect(screen.queryByRole("checkbox", { name: "未知" })).toBeNull();
+    await user.selectOptions(select, "spring.ioc");
+    await user.click(screen.getByText("保存面后记录"));
+    await waitFor(() => expect(save).toHaveBeenCalledWith({asked_topics:["spring.ioc"], notes:""}));
+  });
+  it.each([true, false])("跳过和估分不作为正式低分，全部跳过为 %s", async (allSkipped) => {
+    const user = userEvent.setup();
+    vi.stubGlobal("fetch", async () => ok({
+      ...audioReport,
+      session: { ...audioReport.session, session_kind: "mock" },
+      report: {
+        ...audioReport.report,
+        answered_count: allSkipped ? 0 : 1,
+        turns: [
+          { ...audioReport.report.turns[0], skipped: true, score: 0 },
+          { ...audioReport.report.turns[1], skipped: allSkipped, provisional: !allSkipped, score: 34 },
+        ],
+      },
+    }));
+    render(<InterviewReport />);
+    expect(await screen.findByText(allSkipped ? "未作答" : "估分 34 分")).toBeVisible();
+    expect(screen.queryByText(/较上次/)).toBeNull();
+    expect(screen.queryByText("0 分")).toBeNull();
+    await user.click(screen.getByText("仅看低于 75 分"));
+    expect(screen.queryByText("索引为何失效？")).toBeNull();
+    expect(screen.queryByText("如何看执行计划？")).toBeNull();
+  });
   it("按考点定位，保留真实追问和空值，面后清单用考点键提交", async () => {
     const user = userEvent.setup();
     const save = vi.fn();

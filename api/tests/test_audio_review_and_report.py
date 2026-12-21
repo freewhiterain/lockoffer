@@ -1035,6 +1035,9 @@ async def test_post_checklist_persists_and_updates_memory(
     )
     assert visible_report.status_code == 200
     assert visible_report.json()["data"]["report"] == report_json
+    choices = visible_report.json()["data"]["checklist_topics"]
+    assert "mysql.index" in choices and "spring.ioc" in choices
+    assert "unclassified" not in choices
     assert visible_report.json()["data"]["post_checklist"]["asked_topics"] == [
         "redis.persistence",
         "mysql.index",

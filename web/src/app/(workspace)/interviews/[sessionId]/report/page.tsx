@@ -33,8 +33,11 @@ type Turn = {
   quote?: string;
   quote_verified?: boolean;
   used_fallback?: boolean;
+  skipped?: boolean;
+  provisional?: boolean;
 };
 type Payload = Omit<InterviewReportPayload, "report" | "turns"> & {
+  checklist_topics?: Record<string, string>;
   report: Breakdown & {
     overall_score: number;
     previous_score?: number | null;
@@ -47,21 +50,29 @@ type Payload = Omit<InterviewReportPayload, "report" | "turns"> & {
       unavailable_reason?: string;
     };
     memory_updates?: Array<{ topic_key: string; topic_label: string; delta_text: string }>;
-    answered_count?: number;
+    answered_count?: number | null;
+    has_provisional_grades?: boolean;
     turns: Turn[];
   };
 };
 
 function Checklist({ data }: { data: Payload }) {
   const initial = data.post_checklist;
-  const [topics, setTopics] = useState(initial?.asked_topics ?? []);
+  const available = data.checklist_topics;
+  const valid = (key: string) =>
+    key !== "unclassified" && (!available || Object.hasOwn(available, key));
+  const [topics, setTopics] = useState(() => (initial?.asked_topics ?? []).filter(valid));
   const [notes, setNotes] = useState(initial?.notes ?? "");
   const [saved, setSaved] = useState(Boolean(initial));
   const { busy, error, run } = useTask();
-  const labels = new Map(data.report.turns.map((t) => [t.topic_key, t.topic_label]));
-  for (const key of initial?.asked_topics ?? [])
-    if (!labels.has(key)) labels.set(key, topicLabel(key));
-  if (!labels.size) return null;
+  const labels = new Map(
+    data.report.turns.filter((turn) => valid(turn.topic_key)).map((t) => [t.topic_key, t.topic_label]),
+  );
+  for (const key of [...(initial?.asked_topics ?? []), ...topics]) {
+    if (valid(key) && !labels.has(key)) labels.set(key, available?.[key] ?? topicLabel(key));
+  }
+  const options = Object.entries(available ?? {}).filter(([key]) => valid(key) && !labels.has(key));
+  if (!labels.size && !options.length) return null;
   return (
     <form
       className="panel stack"
@@ -104,6 +115,24 @@ function Checklist({ data }: { data: Payload }) {
             </label>
           ))}
         </div>
+        {options.length > 0 && (
+          <label className="field">
+            补充考点
+            <select
+              value=""
+              onChange={(event) => {
+                if (!event.target.value) return;
+                setTopics([...topics, event.target.value]);
+                setSaved(false);
+              }}
+            >
+              <option value="">从其他考点中选择</option>
+              {options.map(([key, label]) => (
+                <option key={key} value={key}>{label}</option>
+              ))}
+            </select>
+          </label>
+        )}
       </fieldset>
       <label className="field">
         面试补充记录
@@ -201,8 +230,20 @@ function Report({ data }: { data: Payload }) {
   const [expanded, setExpanded] = useState<number[]>([]);
   const prompts = useRef(new Map<number, HTMLButtonElement>());
   const turns = report.turns ?? [];
-  const filtered = turns.filter((t) => !weak || t.score < 75);
-  const delta = report.previous_score == null ? null : report.overall_score - report.previous_score;
+  const skipped = (t: Turn) => t.skipped ?? (!audio && t.answer_text === "本题未作答。");
+  const estimate = (t: Turn) => t.provisional || (audio && t.used_fallback);
+  const unanswered = !audio && report.answered_count === 0;
+  const tentative = report.has_provisional_grades || turns.some(estimate);
+  const filtered = turns.filter((t) => !weak || (!skipped(t) && !estimate(t) && t.score < 75));
+  const comparable = !unanswered && !tentative;
+  const delta =
+    comparable && report.previous_score != null ? report.overall_score - report.previous_score : null;
+  const excluded = new Set(turns.filter((t) => skipped(t) || estimate(t)).map((t) => t.turn_index));
+  const charts = {
+    ...report,
+    topic_radar: report.topic_radar?.filter((row) => !excluded.has(row.turn_index)),
+    mastery_trend: comparable ? report.mastery_trend : [],
+  };
   const speech = report.speech_stats;
   function select(index: number) {
     setWeak(false);
@@ -243,10 +284,14 @@ function Report({ data }: { data: Payload }) {
       )}
       <section className={"panel " + s.summary}>
         <div>
-          <small className="muted">综合得分</small>
-          <div className={s.bigScore}>
-            <b>{report.overall_score}</b> / 100
-          </div>
+          <small className="muted">{unanswered ? "作答情况" : tentative ? "综合估分" : "综合得分"}</small>
+          {unanswered ? (
+            <h2>未作答</h2>
+          ) : (
+            <div className={s.bigScore}>
+              <b>{report.overall_score}</b> / 100
+            </div>
+          )}
           {delta != null && (
             <small className={s.stamp}>
               较上次 {delta > 0 ? "+" : ""}
@@ -261,7 +306,13 @@ function Report({ data }: { data: Payload }) {
               <span>来源可信度 {Math.round(data.source_reliability * 100)}%</span>
             )}
           </div>
-          <h2>{report.verdict_label}</h2>
+          <h2>
+            {unanswered
+              ? "本场全部跳过，可从下方原题重新练习。"
+              : tentative
+                ? "本场含估分，仅供参考，不参与成绩对比。"
+                : report.verdict_label}
+          </h2>
           <div className="row">
             <span className={s.stamp}>
               <MessagesSquare size={16} />
@@ -278,7 +329,7 @@ function Report({ data }: { data: Payload }) {
           </div>
         </div>
       </section>
-      <ReportCharts report={report} onSelect={select} />
+      <ReportCharts report={charts} onSelect={select} />
       <section className="panel stack">
         <div className="between">
           <h2>逐题复盘</h2>
@@ -315,7 +366,9 @@ function Report({ data }: { data: Payload }) {
                     <small className="muted">{turn.topic_label}</small>
                     <strong>{turn.question_text}</strong>
                   </span>
-                  <span className={turn.score >= 65 ? s.score : s.warn}>{turn.score} 分</span>
+                  <span className={turn.score >= 75 && !estimate(turn) ? s.score : s.warn}>
+                    {skipped(turn) ? "已跳过" : (estimate(turn) ? "估分 " : "") + turn.score + " 分"}
+                  </span>
                   <ChevronDown size={16} />
                 </button>
                 {open && <Feedback turn={turn} />}
@@ -324,7 +377,7 @@ function Report({ data }: { data: Payload }) {
           })}
         </div>
         {!filtered.length && (
-          <p className="empty">{weak ? "本场没有低于 75 分的题目。" : "没有可回看的回答。"}</p>
+          <p className="empty">{weak ? "本场没有低于 75 分的正式评分。" : "没有可回看的回答。"}</p>
         )}
       </section>
       {!!report.memory_updates?.length && (

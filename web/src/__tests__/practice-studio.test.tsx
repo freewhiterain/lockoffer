@@ -350,7 +350,7 @@ describe("模拟面试", () => {
       expect.objectContaining({ expected_followup_index })));
     expect(reads).toEqual([expect.stringMatching(/sessions\/abc$/), expect.stringMatching(/settings\/speech$/)]);
   });
-  it.each(["题目不一致", "序号不一致", "重复结果"])("语音回执%s时只重新读取进度", async (reason) => {
+  it.each(["未推进", "题目不一致", "序号不一致", "重复结果"])("语音回执%s时只重新读取进度", async (reason) => {
     const user = userEvent.setup();
     let snapshots = 0;
     let answers = 0;
@@ -362,7 +362,7 @@ describe("模拟面试", () => {
         const result = { ...ack, event: "followup", turn_id: "a", question_text: "错误追问",
           followup_index: reason === "序号不一致" ? 2 : 1 };
         const block = "event: followup\ndata: " + JSON.stringify(result) + "\n\n";
-        if (reason === "题目不一致") ack.current_turn_id = "b";
+        if (reason === "题目不一致" || reason === "未推进") ack.current_turn_id = "b";
         return new Response(block.repeat(reason === "重复结果" ? 2 : 1) +
           "event: done\ndata: " + JSON.stringify(ack) + "\n\n");
       }
@@ -371,13 +371,17 @@ describe("模拟面试", () => {
         session: { status: "active", interview_type: "tech_1", blueprint: { mode: "voice" } },
         current_turn_id: "a",
         turns: [{ id: "a", turn_index: 1, status: "active", topic_key: "beh.conflict",
-          question_text: "问题", followups: snapshots === 1 ? [] : [{ question: "最新追问" }] }],
+          question_text: "问题", followups: snapshots === 1 || reason === "未推进" ? [] : [{ question: "最新追问" }] }],
       });
     });
     render(<Session />);
     await user.type(await screen.findByRole("textbox", { name: "你的回答" }), "提交一次");
     await user.click(screen.getByRole("button", { name: "提交回答" }));
-    await screen.findByText("最新追问");
+    if (reason === "未推进") {
+      expect(await screen.findByRole("textbox", { name: "你的回答" })).toHaveValue("提交一次");
+    } else {
+      await screen.findByText("最新追问");
+    }
     expect(snapshots).toBe(2);
     expect(answers).toBe(1);
   });

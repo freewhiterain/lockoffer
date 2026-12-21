@@ -113,9 +113,10 @@ function InterviewSession({ sessionId }: { sessionId: string }) {
           (event) => events.push(event),
         );
         if (events.at(-1)?.event !== "done") throw new Error("未收到提交确认");
-        const progress = voiceMode && confirmedProgress(data, text.trim(), events);
-        setAnswer("");
-        if (progress) replace(progress);
+        const progress = confirmedProgress(data, text.trim(), events);
+        // A terminal event alone cannot confirm which answer was stored.
+        if (progress) setAnswer("");
+        if (voiceMode && progress) replace(progress);
         else reload();
       } catch (e) {
         reconcile(e);

@@ -118,7 +118,8 @@ async function recognizeInBrowser(capture: Capture, silenceMs = 2000): Promise<T
       };
       recognition.onerror = () => {
         ended = true;
-        reject(new Error("语音识别中断，请检查麦克风权限。"));
+        if (finalText.trim()) resolve(transcript(true));
+        else reject(new Error("语音识别中断，请检查麦克风权限。"));
       };
       recognition.onend = () => {
         ended = true;

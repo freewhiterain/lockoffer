@@ -311,12 +311,26 @@ describe("浏览器实时字幕", () => {
     expect(view.submit).not.toHaveBeenCalled();
   });
 
+  it("识别中断时保留定稿，丢弃临时词并等待用户核对", async () => {
+    const sessions = installRecognition();
+    const view = mount();
+    await start();
+    await act(async () => {
+      sessions[0].result("已经确认", "没说完");
+      sessions[0].onerror?.();
+      sessions[0].onend?.();
+    });
+    expect(view.setDraft).toHaveBeenCalledExactlyOnceWith("先说明背景\n已经确认");
+    expect(screen.getByText(/手动提交/)).toBeVisible();
+    expect(view.submit).not.toHaveBeenCalled();
+  });
+
   it("识别错误或主动取消后，旧回调不影响下一次录音", async () => {
     const sessions = installRecognition();
     const view = mount();
     await start();
     await act(async () => {
-      sessions[0].result("意外中断");
+      sessions[0].result("", "意外中断");
       sessions[0].onerror?.();
       sessions[0].onend?.();
     });

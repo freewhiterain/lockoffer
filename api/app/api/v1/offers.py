@@ -6,13 +6,14 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import CurrentUser, Database
 from app.core.config import get_settings
 from app.core.responses import APIError, success_response
+from app.models import Application
 from app.models.users import Offer, User
 from app.providers.llm import resolve_user_llm
 
@@ -20,7 +21,7 @@ router = APIRouter()
 
 
 class OfferItemInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     company: str = Field(min_length=1, max_length=100)
     role: str = Field(min_length=1, max_length=100)
@@ -34,6 +35,40 @@ class OfferItemInput(BaseModel):
     team_score: int = Field(default=80, ge=0, le=100)
     brand_score: int = Field(default=80, ge=0, le=100)
     notes: str = Field(default="", max_length=500)
+
+
+class OfferCreate(OfferItemInput):
+    application_id: UUID | None = None
+
+
+class OfferPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_updated_at: AwareDatetime | None = None
+    application_id: UUID | None = None
+    company: str | None = None
+    role: str | None = None
+    city: str | None = None
+    base_monthly_k: float | None = None
+    months: float | None = None
+    sign_on_k: float | None = None
+    equity_annual_k: float | None = None
+    growth_score: int | None = None
+    wlb_score: int | None = None
+    team_score: int | None = None
+    brand_score: int | None = None
+    notes: str | None = None
+
+    def apply_to(self, details: dict[str, Any]) -> dict[str, Any]:
+        changes = self.model_dump(
+            exclude_unset=True, exclude={"expected_updated_at", "application_id"}
+        )
+        if not changes and "application_id" not in self.model_fields_set:
+            raise APIError(400, 40001, "请提供要修改的内容")
+        try:
+            return OfferItemInput.model_validate(details | changes).model_dump()
+        except ValidationError as exc:
+            raise APIError(400, 40001, "请检查 Offer 内容和评分范围") from exc
 
 
 class OfferWeights(BaseModel):
@@ -174,20 +209,57 @@ async def list_offers(request: Request, user: CurrentUser, db: Database) -> dict
     )
 
 
+async def _check_link(db: AsyncSession, user: User, application_id: UUID | None) -> None:
+    if application_id is None:
+        return
+    owned = await db.scalar(
+        select(Application.id)
+        .where(Application.user_id == user.id, Application.id == application_id)
+        .with_for_update(read=True, key_share=True)
+    )
+    if owned is None:
+        raise APIError(404, 40401, "关联的投递记录不存在")
+
+
+async def _save(db: AsyncSession, user: User, offer: Offer) -> dict[str, Any]:
+    await db.flush()
+    enriched = _enrich_offers(await _items(db, user), _weights(user))
+    result = next(row for row in enriched if row["id"] == str(offer.id))
+    await db.commit()
+    return result
+
+
 @router.post("", status_code=201)
 async def create_offer(
-    body: OfferItemInput,
+    body: OfferCreate,
     request: Request,
     user: CurrentUser,
     db: Database,
 ) -> dict[str, Any]:
-    offer = Offer(user_id=user.id, details=body.model_dump())
+    await _check_link(db, user, body.application_id)
+    offer = Offer(
+        user_id=user.id,
+        application_id=body.application_id,
+        details=body.model_dump(exclude={"application_id"}),
+    )
     db.add(offer)
-    await db.flush()
-    enriched = _enrich_offers(await _items(db, user), _weights(user))
-    created = next(row for row in enriched if row["id"] == str(offer.id))
-    await db.commit()
-    return success_response(created, request_id=request.state.request_id)
+    return success_response(await _save(db, user, offer), request_id=request.state.request_id)
+
+
+@router.patch("/{offer_id}")
+async def update_offer(
+    offer_id: str, body: OfferPatch, request: Request, user: CurrentUser, db: Database
+) -> dict[str, Any]:
+    await _check_link(db, user, body.application_id)
+    offer = await _owned_offer(db, user, offer_id)
+    if body.expected_updated_at is not None and offer.updated_at != body.expected_updated_at:
+        raise APIError(409, 40901, "这份 Offer 已更新，请刷新后重新编辑")
+    offer.details = body.apply_to(offer.details)
+    if "application_id" in body.model_fields_set:
+        offer.application_id = body.application_id
+    # now() is transaction time and can predate a concurrent edit we waited for.
+    offer.updated_at = func.clock_timestamp()
+    return success_response(await _save(db, user, offer), request_id=request.state.request_id)
 
 
 @router.put("/weights")

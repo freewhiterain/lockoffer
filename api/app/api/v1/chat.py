@@ -27,6 +27,7 @@ from app.services import chat_context
 from app.services.interview_engine.chat_questions import QuestionReply, question_reply
 from app.services.rag.chunker import DEFAULT_CHUNK_CHARS
 from app.services.rag.citations import answer_citations
+from app.services.rag.history import prompt_history
 from app.services.rag.retriever import embed_query, hybrid_search_chunks
 from app.services.rag.sources import available_references
 
@@ -295,6 +296,7 @@ async def _stream_reply(
     model: str,
     messages: list[dict[str, str]],
     candidates: list[dict[str, str | int]],
+    context_sources: dict[str, str],
 ) -> AsyncIterator[str]:
     parts: list[str] = []
     try:
@@ -317,6 +319,7 @@ async def _stream_reply(
             content=content,
             referenced_doc_ids=user_message.referenced_doc_ids,
             citations_json=citations,
+            context_sources=context_sources,
             created_at=assistant_created_at,
         )
         thread.updated_at = assistant_created_at
@@ -375,20 +378,10 @@ async def send_chat_message(
 
     await db.flush()
     context = await chat_context.memory_context(db, user=user, thread=thread)
-    history = list(
-        (
-            await db.scalars(
-                select(ChatMessage)
-                .where(ChatMessage.thread_id == thread.id, ChatMessage.id != user_message.id)
-                .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
-                .limit(12)
-            )
-        ).all()
-    )
-    history.reverse()
+    history = await prompt_history(db, thread, user_message, candidates)
     messages = chat_context.prompt_messages(
         context=context,
-        history=history,
+        history=history.messages,
         user_content=body.content,
         candidates=candidates,
     )
@@ -396,5 +389,5 @@ async def send_chat_message(
     # Once streaming begins, keep the user's input even if the model is interrupted.
     await db.commit()
     return _event_response(
-        _stream_reply(db, thread, user_message, llm, model, messages, candidates)
+        _stream_reply(db, thread, user_message, llm, model, messages, candidates, history.sources)
     )

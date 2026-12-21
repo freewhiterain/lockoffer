@@ -1,6 +1,7 @@
 """What the user can replay and what we send to the provider have different lifetimes."""
 
 import json
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
@@ -9,6 +10,7 @@ from sqlalchemy import func
 from app.api.v1.chat import get_chat_embedding, get_chat_llm
 from app.main import app
 from app.models import ChatMessage, LibraryChunk, LibraryDocument
+from app.providers.llm import MockLLMProvider
 
 VECTOR = [1.0] + [0.0] * 1023
 
@@ -127,3 +129,65 @@ async def test_a_live_document_does_not_imply_a_live_quote(dialogue, client, db_
     await db_session.commit()
     [reply] = (await client.get(path)).json()["data"]["items"]
     assert reply["citations_json"] == [{**citation, "source_available": False}]
+
+
+@pytest.mark.parametrize("cited", [True, False])
+async def test_deleted_material_cannot_return_through_a_paraphrase(
+    dialogue, client, db_session, monkeypatch, cited
+):
+    path, doc, _ = dialogue
+    first = "MICA472 静置 37 分钟" + (" [1]" if cited else "")
+    alias = "旧代号的另一种写法是 MICA-472。"
+    llm = MockLLMProvider([first, alias, "资料未说明", "知道了"])
+    monkeypatch.setitem(app.dependency_overrides, get_chat_llm, lambda: llm)
+    refs = references(await client.post(path, json={"content": "仓库代号", "auto_retrieve": True}))
+    assert len(refs) == int(cited)
+    assert not references(await client.post(path, json={"content": "换个写法"}))
+    assert first in [m["content"] for m in llm.requests[1]]
+    await db_session.delete(doc)
+    await db_session.commit()
+    for question in ["刚才的代号是什么？", "谢谢"]:
+        assert not references(await client.post(path, json={"content": question}))
+        prompt = " ".join(m["content"] for m in llm.requests[-1])
+        assert "MICA" not in prompt and "37 分钟" not in prompt
+        assert "换个写法" in prompt
+    assert "资料未说明" in [m["content"] for m in llm.requests[-1]]
+    items = (await client.get(path)).json()["data"]["items"]
+    assert [r["content"] for r in items if r["role"] == "assistant"] == [
+        first,
+        alias,
+        "资料未说明",
+        "知道了",
+    ]
+    assert all("context_sources" not in row for row in items)
+
+
+async def test_legacy_paraphrase_outside_prompt_window_is_not_reintroduced(
+    dialogue, client, db_session, monkeypatch
+):
+    path, doc, chunk = dialogue
+    llm = MockLLMProvider(["资料未说明"])
+    monkeypatch.setitem(app.dependency_overrides, get_chat_llm, lambda: llm)
+    thread = UUID(path.split("/")[-2])
+    citation = {
+        "index": 1,
+        "source_type": "library_doc",
+        "document_id": str(doc.id),
+        "chunk_id": str(chunk.id),
+    }
+
+    start = datetime.now(UTC) - timedelta(hours=1)
+    for i in range(16):
+        db_session.add(
+            ChatMessage(
+                thread_id=thread,
+                role="assistant",
+                content=f"MICA472 改写 {i}",
+                citations_json=[citation] if i == 0 else [],
+                created_at=start + timedelta(seconds=i),
+            )
+        )
+    await db_session.delete(doc)
+    await db_session.commit()
+    references(await client.post(path, json={"content": "代号？"}))
+    assert "MICA" not in " ".join(m["content"] for m in llm.requests[-1])

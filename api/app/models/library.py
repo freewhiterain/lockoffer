@@ -88,3 +88,6 @@ class ChatMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     citations_json: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
     )
+    # Internal chunk -> document dependency set, never returned to clients.
+    # NULL marks older replies whose dependencies were not explicitly tracked.
+    context_sources: Mapped[dict[str, str] | None] = mapped_column(JSONB(none_as_null=True))

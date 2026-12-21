@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -18,9 +19,13 @@ from app.services.memory_engine.corrections import (
 )
 from app.services.memory_engine.gate import GateResult, GateStatus
 from app.services.memory_engine.inferencer import InferenceState
-from app.services.memory_engine.taxonomy import TAXONOMY
+from app.services.memory_engine.taxonomy import TAXONOMY, topic_mentions
 
-_HIGH_CLAIM_TERMS = ("精通", "熟练", "深入掌握", "专家级")
+_CLAUSE = re.compile(r"[\n\r，,。；;！!？?]|但是?|而非|不过|仅仅?|只是|了解|接触过")
+_PROFICIENCY = re.compile(r"精通|熟练|深入掌握|专家级")
+_QUALIFIED = re.compile(
+    r"不(?!仅|但)|未|无(?:法|需)|非(?!常)|没|欠缺|尚缺|缺乏|希望|计划|目标|期望|争取|努力|学习|有待|需要|想要"
+)
 _ISSUE_STATUS_ACTIVE = frozenset({"open", "recurred"})
 
 
@@ -84,6 +89,16 @@ def _candidate(
     )
 
 
+def _high_claim(quote: str, topic_key: str) -> bool:
+    """Require an explicit, unqualified claim in the skill's own clause."""
+    for clause in _CLAUSE.split(quote):
+        if not _PROFICIENCY.search(clause) or _QUALIFIED.search(clause):
+            continue
+        if any(m.topic.topic_key == topic_key for m in topic_mentions(clause)):
+            return True
+    return False
+
+
 def _topic_issues(
     *,
     user_id: UUID,
@@ -131,7 +146,7 @@ def _topic_issues(
         for item in evidence
         if item.source_type == "resume_claim"
         and item.observation_type == "resume_claim"
-        and any(term in item.quote for term in _HIGH_CLAIM_TERMS)
+        and _high_claim(item.quote, topic_key)
     ]
     if claims:
         yield _candidate(
@@ -235,6 +250,24 @@ def _build_edges(
     ]
 
 
+def state_values(topic_key: str, projection: TopicProjection) -> dict[str, object]:
+    topic = TAXONOMY[topic_key]
+    return {
+        "topic_label": topic.topic_label,
+        "domain_group": topic.domain_group,
+        "mu": projection.state.mu,
+        "variance": projection.state.variance,
+        "stability_days": projection.state.stability_days,
+        "mastery_score": projection.state.mastery_score,
+        "status": projection.gate.status,
+        "prob_below_threshold": projection.gate.probability_below_threshold,
+        "direct_question_count_180d": projection.gate.direct_weight,
+        "spans_multiple_days": projection.gate.distinct_days >= 2,
+        "last_assessed_at": projection.state.last_assessed_at,
+        "next_review_at": projection.gate.next_review_at,
+    }
+
+
 async def _reconcile_states(
     db: AsyncSession, user_id: UUID, topics: Mapping[str, TopicProjection]
 ) -> None:
@@ -245,21 +278,7 @@ async def _reconcile_states(
     for topic_key in set(states_by_topic) - set(topics):
         await db.delete(states_by_topic[topic_key])
     for topic_key, projection in topics.items():
-        topic = TAXONOMY[topic_key]
-        values = {
-            "topic_label": topic.topic_label,
-            "domain_group": topic.domain_group,
-            "mu": projection.state.mu,
-            "variance": projection.state.variance,
-            "stability_days": projection.state.stability_days,
-            "mastery_score": projection.state.mastery_score,
-            "status": projection.gate.status,
-            "prob_below_threshold": projection.gate.probability_below_threshold,
-            "direct_question_count_180d": projection.gate.direct_weight,
-            "spans_multiple_days": projection.gate.distinct_days >= 2,
-            "last_assessed_at": projection.state.last_assessed_at,
-            "next_review_at": projection.gate.next_review_at,
-        }
+        values = state_values(topic_key, projection)
         row = states_by_topic.get(topic_key)
         if row is None:
             db.add(KnowledgeState(user_id=user_id, topic_key=topic_key, **values))

@@ -58,6 +58,7 @@ def _turn_observations(turn: InterviewTurn, weight: float) -> list[dict[str, Any
     if turn.retry_score is not None and not provisional_retry(turn):
         retry = memory_quote(turn.retry_answer_text or "")
     common = {
+        "turn_index": turn.turn_index,
         "topic_key": turn.topic_key,
         "observation_type": "answer_eval",
         "difficulty_level": turn.difficulty_level,
@@ -67,6 +68,7 @@ def _turn_observations(turn: InterviewTurn, weight: float) -> list[dict[str, Any
         observations.append(
             {
                 **common,
+                "attempt": "initial",
                 "score_normalized": (turn.score or 0) / 100,
                 # Only split evidence with a retry that can itself be verified.
                 "weight_fraction": weight / 2 if retry else weight,
@@ -76,6 +78,7 @@ def _turn_observations(turn: InterviewTurn, weight: float) -> list[dict[str, Any
     if retry and turn.retry_score is not None:
         evidence = {
             **common,
+            "attempt": "retry",
             "score_normalized": turn.retry_score / 100,
             "weight_fraction": weight / 2,
             "quote": retry,

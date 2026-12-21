@@ -153,6 +153,8 @@ def memory_evidence(rows: Sequence[AudioReviewTurnReport]) -> list[dict[str, Any
     counts = Counter(row.topic_key for row in eligible)
     return [
         {
+            "turn_index": row.turn_index,
+            "attempt": "initial",
             "topic_key": row.topic_key,
             "observation_type": "answer_eval",
             "score_normalized": row.score / 100,

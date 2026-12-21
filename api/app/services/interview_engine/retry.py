@@ -142,6 +142,8 @@ async def _record_retry(
         "retry_score": turn.retry_score,
         "observations": [
             {
+                "turn_index": turn.turn_index,
+                "attempt": "retry",
                 "topic_key": turn.topic_key,
                 "observation_type": "answer_eval",
                 "score_normalized": turn.retry_score / 100,

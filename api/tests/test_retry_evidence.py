@@ -1,12 +1,24 @@
 import json
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from uuid import uuid4
 
 import pytest
 from fastapi import BackgroundTasks
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
-from app.models import InterviewSession, InterviewTurn, KnowledgeState, MemorySource, User
+from app.models import (
+    InterviewSession,
+    InterviewTurn,
+    KnowledgeState,
+    MemoryObservation,
+    MemorySource,
+    User,
+)
+from app.providers.llm import MockLLMProvider
+from app.schemas.reviews import AudioReviewTurnReport
+from app.services.interview_engine.audio_assessment import memory_evidence
+from app.services.interview_engine.audio_review import _update_memory
 from app.services.interview_engine.mock_evidence import persist_mock_interview_memory
 from app.services.memory_engine.observer import observe_source
 from app.services.memory_engine.recompute import recompute_user_memory
@@ -94,6 +106,8 @@ async def test_each_recording_retry_is_new_mock_evidence_only(client, db_session
         assert "原始录音" not in source.content_text
         observed = await observe_source(db_session, source)
         assert [row.quote for row in observed] == [answer]
+        turn = next(t for t in turns if t.id == source.ref_id)
+        assert observed[0].source_order == turn.turn_index * 2 + 1
     assert (
         await client.delete(f"/api/v1/memory/sources/{retries[0].id}", headers=headers)
     ).is_success
@@ -153,6 +167,170 @@ async def _states(db, user_id):
     await recompute_user_memory(db, user_id=user_id)
     rows = await db.scalars(select(KnowledgeState).where(KnowledgeState.user_id == user_id))
     return {row.topic_key: row for row in rows if row.direct_question_count_180d}
+
+
+@pytest.mark.parametrize("scenario", ["audio", "mock", "retry", "unstamped_retry"])
+async def test_repeated_quotes_survive_caching_and_rebuild(db_session, review, scenario):
+    _, session, turns = review
+    first, second = turns
+    second.answer_text = first.answer_text
+    second.topic_key = first.topic_key
+    orders = [2, 4]
+    weights = [0.5, 0.5]
+    if scenario == "audio":
+        reports = [
+            AudioReviewTurnReport(
+                turn_index=t.turn_index,
+                topic_key=t.topic_key,
+                topic_label="Redis 持久化",
+                score=t.score,
+                question_text=t.question_text,
+                answer_text=t.answer_text,
+                quote=t.answer_text,
+                quote_verified=True,
+                reference_answer="列举故障恢复步骤。",
+                used_fallback=False,
+            )
+            for t in reversed(turns)
+        ]
+        await _update_memory(db_session, session, [], memory_evidence(reports))
+    else:
+        if scenario.endswith("retry"):
+            first.retry_answer_text = first.answer_text
+            first.retry_score = first.score
+            if scenario == "retry":
+                first.evaluation_json = {"retry_submitted_at": session.completed_at.isoformat()}
+            second.score = 90
+            orders = [2, 3, 4]
+            weights = [0.25, 0.25, 0.5]
+        await _save_mock(db_session, session, list(reversed(turns)))
+
+    source = (await db_session.scalars(select(MemorySource))).one()
+    initial = await observe_source(db_session, source)
+    assert [row.source_order for row in initial] == orders
+    assert [row.weight_fraction for row in initial] == weights
+    assert all(row.observed_at == source.occurred_at for row in initial)
+    cached = await observe_source(db_session, source)
+    assert [row.id for row in cached] == [row.id for row in initial]
+
+    async def snapshot():
+        await recompute_user_memory(db_session, user_id=session.user_id, as_of=source.occurred_at)
+        state = await db_session.scalar(
+            select(KnowledgeState).where(KnowledgeState.topic_key == first.topic_key)
+        )
+        assert state.direct_question_count_180d == pytest.approx(source.reliability)
+        assert state.last_assessed_at == source.occurred_at and not state.spans_multiple_days
+        # Two misses reach the 30-day floor before a later success grows stability.
+        assert state.stability_days == (43.5 if scenario.endswith("retry") else 30)
+        return state.mu, state.variance, state.status, state.next_review_at
+
+    original = await snapshot()
+    await db_session.execute(
+        delete(MemoryObservation).where(MemoryObservation.source_id == source.id)
+    )
+    assert await snapshot() == original
+
+
+async def test_legacy_audio_recovers_distinct_grades_without_reobserving_plain_text(
+    db_session, review
+):
+    _, session, turns = review
+    item = {
+        "topic_key": turns[0].topic_key,
+        "observation_type": "answer_eval",
+        "score_normalized": 0.2,
+        "weight_fraction": 0.5,
+        "quote": turns[0].answer_text,
+    }
+    answers = [item, {**item, "score_normalized": 0.9}, item]
+    structured = json.dumps(
+        {"session_id": str(session.id), "transcript_hash": "a" * 64, "observations": answers},
+        ensure_ascii=False,
+    )
+    plain = item["quote"]
+    provider = MockLLMProvider([json.dumps({"observations": answers})])
+    for text in (plain, json.dumps({"observations": answers}, ensure_ascii=False), structured):
+        source = await upsert_source(
+            db_session,
+            user_id=session.user_id,
+            source_type="real_interview",
+            ref_id=session.id if text == structured else uuid4(),
+            version=1,
+            occurred_at=session.completed_at,
+            content_text=text,
+        )
+        if text == structured:
+            # Simulate a v1.0 cache that discarded the second question.
+            db_session.add(
+                MemoryObservation(
+                    **item,
+                    user_id=session.user_id,
+                    source_id=source.id,
+                    topic_label="Redis 持久化",
+                    domain_group="缓存",
+                    observer_version="v1.0",
+                    input_hash=sha256((text + "v1.0").encode()).hexdigest(),
+                    observed_at=source.occurred_at,
+                )
+            )
+            await db_session.flush()
+        rows = await observe_source(db_session, source, provider=provider)
+        if text == structured:
+            assert [r.score_normalized for r in rows] == [0.2, 0.9]
+            assert [r.source_order for r in rows] == [0, 1]
+            persisted = select(MemoryObservation.id).where(MemoryObservation.source_id == source.id)
+            assert set(await db_session.scalars(persisted)) == {r.id for r in rows}
+        else:
+            assert len(rows) == 1 and rows[0].source_order is None
+            assert rows[0].observer_version == "v1.0"
+    await recompute_user_memory(db_session, user_id=session.user_id, provider=provider)
+    assert len(provider.requests) == 1
+
+
+@pytest.mark.parametrize("kind", ["mock_interview", "real_interview"])
+async def test_only_bound_and_valid_turns_can_disambiguate_quotes(db_session, review, kind):
+    _, session, turns = review
+    item = {
+        "turn_index": 1,
+        "attempt": "initial",
+        "topic_key": turns[0].topic_key,
+        "score_normalized": 0.2,
+        "quote": turns[0].answer_text,
+    }
+    invalid = [
+        {"quote": "同题同轮的另一条引文。", "score_normalized": 0.9},
+        {"turn_index": True, "attempt": "retry"},
+        {"turn_index": "2"},
+        {"turn_index": -1},
+        {"turn_index": 2**30},
+        {"turn_index": 2, "quote": ""},
+        {"turn_index": 3, "attempt": "another"},
+        {"turn_index": 4, "retry_submitted_at": session.completed_at.isoformat()},
+        {"turn_index": 5, "attempt": "retry", "retry_submitted_at": "2000-01-01T00:00:00Z"},
+    ]
+    if kind == "real_interview":
+        invalid.extend([{"turn_index": 0}, {"attempt": "retry"}])
+    payload = {
+        "session_id": str(session.id),
+        "observations": [item, *(item | change for change in invalid)],
+    }
+    if kind == "real_interview":
+        payload["transcript_hash"] = "a" * 64
+    provider = MockLLMProvider([])
+    for ref_id in (session.id, uuid4()):
+        source = await upsert_source(
+            db_session,
+            user_id=session.user_id,
+            source_type=kind,
+            ref_id=ref_id,
+            version=1,
+            occurred_at=session.completed_at,
+            content_text=json.dumps(payload, ensure_ascii=False),
+        )
+        rows = await observe_source(db_session, source, provider=provider)
+        expected = [(2, 0.2)] if ref_id == session.id else []
+        assert [(r.source_order, r.score_normalized) for r in rows] == expected
+    assert not provider.requests
 
 
 async def test_retry_after_deleting_latest_revision_only_records_new_answer(

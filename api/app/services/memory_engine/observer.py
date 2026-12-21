@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import re
+from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
+from typing import Literal
 
-from pydantic import AwareDatetime
+from pydantic import AwareDatetime, Field
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,6 +42,28 @@ class _StoredMockRetry(MemoryObservationDraft):
     retry_submitted_at: AwareDatetime
 
 
+class _StoredTurn(MemoryObservationDraft):
+    """Turn metadata belongs to stored assessments, never to the model schema."""
+
+    observation_type: Literal["answer_eval"] = "answer_eval"
+    score_normalized: float = Field(ge=0, le=1, strict=True)
+    # Older mock sessions start at zero. Leave room for both attempts in an INTEGER.
+    turn_index: int = Field(ge=0, le=2**30 - 1, strict=True)
+    attempt: Literal["initial", "retry"]
+    retry_submitted_at: AwareDatetime | None = None
+
+    @property
+    def source_order(self) -> int:
+        return self.turn_index * 2 + int(self.attempt == "retry")
+
+
+@dataclass(frozen=True)
+class _InterviewBatch:
+    items: list[object]
+    kind: Literal["mock", "audio", "retry"] | None = None
+    marked: bool = False
+
+
 def _escape_untrusted(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
@@ -70,9 +95,9 @@ def build_observer_messages(source: MemorySource) -> list[dict[str, str]]:
     ]
 
 
-def observer_version(source_type: str) -> str:
+def observer_version(source_type: str, *, stored_interview: bool = False) -> str:
     # Only invalidate cached rule matches, never re-run unrelated model calls.
-    if source_type in {"resume_claim", "self_check", "jd_target"}:
+    if stored_interview or source_type in {"resume_claim", "self_check", "jd_target"}:
         return "v1.1"
     return OBSERVER_VERSION
 
@@ -82,20 +107,10 @@ def _quote_for_topic(mention: Mention, source_text: str) -> str | None:
     return quote if len(quote) <= 2000 and verify_quote(quote, source_text) else None
 
 
-def _interview_draft(
-    item: dict[str, object], *, mock_session: bool, source_text: str
-) -> MemoryObservationDraft:
-    candidate = dict(item)
-    candidate.setdefault("observation_type", "answer_eval")
-    if mock_session and "retry_submitted_at" in candidate:
-        return _StoredMockRetry.model_validate(candidate)
-    if not candidate.get("quote"):
-        candidate["quote"] = source_text
-    return MemoryObservationDraft.model_validate(candidate)
-
-
-def _interview_candidates(source: MemorySource) -> list[MemoryObservationDraft] | None:
+def _interview_batch(source: MemorySource) -> _InterviewBatch | None:
     """Only unstructured input falls back to the model, even when all drafts are invalid."""
+    if source.source_type not in {"real_interview", "mock_interview"}:
+        return None
     try:
         payload = json.loads(source.content_text)
     except json.JSONDecodeError:
@@ -108,19 +123,58 @@ def _interview_candidates(source: MemorySource) -> list[MemoryObservationDraft] 
     if not isinstance(raw_items, list):
         return None
 
-    mock_session = (
-        source.source_type == "mock_interview"
-        and payload.get("session_id") == str(source.ref_id)
-        and not payload.get("retry_only")
+    marked = any(
+        isinstance(item, dict) and ("turn_index" in item or "attempt" in item) for item in raw_items
     )
+    matches_session = payload.get("session_id") == str(source.ref_id)
+    if payload.get("retry_only"):
+        # After deletion, a standalone retry can be keyed by session or by turn.
+        if (
+            source.source_type == "mock_interview"
+            and payload["retry_only"] is True
+            and len(raw_items) == 1
+            and (matches_session or payload.get("turn_id") == str(source.ref_id))
+        ):
+            return _InterviewBatch(raw_items, "retry", marked)
+    elif matches_session and source.source_type == "mock_interview":
+        return _InterviewBatch(raw_items, "mock", marked)
+    elif matches_session and re.fullmatch("[0-9a-f]{64}", str(payload.get("transcript_hash"))):
+        return _InterviewBatch(raw_items, "audio", marked)
+    return _InterviewBatch(raw_items)
+
+
+def _interview_draft(
+    item: dict[str, object], batch: _InterviewBatch, source_text: str
+) -> MemoryObservationDraft:
+    if batch.marked:
+        turn = _StoredTurn.model_validate(item)
+        if batch.kind == "audio" and (turn.turn_index == 0 or turn.attempt != "initial"):
+            raise ValueError("invalid recording turn")
+        if batch.kind == "retry" and turn.attempt != "retry":
+            raise ValueError("expected a standalone retry")
+        if "retry_submitted_at" in item and (
+            batch.kind != "mock" or turn.attempt != "retry" or turn.retry_submitted_at is None
+        ):
+            raise ValueError("only a mock session retry can have its own date")
+        return turn
+    candidate = dict(item)
+    candidate.setdefault("observation_type", "answer_eval")
+    if batch.kind == "mock" and "retry_submitted_at" in candidate:
+        return _StoredMockRetry.model_validate(candidate)
+    if not batch.kind and not candidate.get("quote"):
+        candidate["quote"] = source_text
+    return MemoryObservationDraft.model_validate(candidate)
+
+
+def _interview_candidates(
+    source: MemorySource, batch: _InterviewBatch
+) -> list[MemoryObservationDraft]:
     candidates: list[MemoryObservationDraft] = []
-    for item in raw_items:
+    for item in batch.items:
         if not isinstance(item, dict):
             continue
         try:
-            draft = _interview_draft(
-                item, mock_session=mock_session, source_text=source.content_text
-            )
+            draft = _interview_draft(item, batch, source.content_text)
         except ValueError:
             continue
         candidates.append(draft)
@@ -128,8 +182,6 @@ def _interview_candidates(source: MemorySource) -> list[MemoryObservationDraft] 
 
 
 def _rule_based_candidates(source: MemorySource) -> list[MemoryObservationDraft] | None:
-    if source.source_type in {"real_interview", "mock_interview"}:
-        return _interview_candidates(source)
     if source.source_type not in {"resume_claim", "self_check", "jd_target"}:
         return [] if source.source_type == "library_doc" else None
     observation_type = {
@@ -156,27 +208,42 @@ def _rule_based_candidates(source: MemorySource) -> list[MemoryObservationDraft]
 
 
 def _validate_candidates(
-    candidates: list[MemoryObservationDraft], source: MemorySource
-) -> list[tuple[MemoryObservationDraft, Topic, datetime]]:
+    candidates: list[MemoryObservationDraft], source: MemorySource, batch: _InterviewBatch | None
+) -> list[tuple[MemoryObservationDraft, Topic, datetime, int | None]]:
     allowed_types = _SOURCE_OBSERVATION_TYPE.get(source.source_type, set())
-    validated: list[tuple[MemoryObservationDraft, Topic, datetime]] = []
-    seen: set[tuple[str, str, str, datetime]] = set()
-    for candidate in candidates:
+    validated: list[tuple[MemoryObservationDraft, Topic, datetime, int | None]] = []
+    seen: set[tuple[object, ...]] = set()
+    for index, candidate in enumerate(candidates):
         if candidate.observation_type not in allowed_types:
             continue
         topic = normalize_topic(candidate.topic_key)
         if topic is None or not verify_quote(candidate.quote, source.content_text):
             continue
         observed_at = source.occurred_at
-        if isinstance(candidate, _StoredMockRetry):
-            observed_at = candidate.retry_submitted_at
+        if isinstance(candidate, (_StoredMockRetry, _StoredTurn)):
+            observed_at = candidate.retry_submitted_at or observed_at
             if observed_at < source.occurred_at or candidate.observation_type != "answer_eval":
                 continue
-        identity = (topic.topic_key, candidate.observation_type, candidate.quote, observed_at)
+        order = index if batch and batch.kind else None
+        identity: tuple[object, ...] = (
+            topic.topic_key,
+            candidate.observation_type,
+            candidate.quote,
+            observed_at,
+        )
+        if isinstance(candidate, _StoredTurn):
+            order = candidate.source_order
+            identity = (order,)
+        elif batch and batch.kind == "audio" and candidate.observation_type == "answer_eval":
+            # Legacy recordings had one grade per question. Identical grades and
+            # excerpts are ambiguous without turn numbers, so keep just one.
+            identity += (candidate.score_normalized,)
         if identity in seen:
             continue
         seen.add(identity)
-        validated.append((candidate, topic, observed_at))
+        validated.append((candidate, topic, observed_at, order))
+    if batch and batch.marked:
+        validated.sort(key=lambda row: row[3] or 0)
     return validated
 
 
@@ -197,7 +264,10 @@ async def observe_source(
     if locked_source.source_type not in RELIABILITY_WEIGHTS:
         raise ValueError("unsupported memory source type")
 
-    version = observer_version(locked_source.source_type)
+    batch = _interview_batch(locked_source)
+    version = observer_version(
+        locked_source.source_type, stored_interview=bool(batch and batch.kind)
+    )
     input_hash = sha256((locked_source.content_text + version).encode("utf-8")).hexdigest()
     cached = list(
         (
@@ -209,14 +279,22 @@ async def observe_source(
                     MemoryObservation.input_hash == input_hash,
                     MemoryObservation.observer_version == version,
                 )
-                .order_by(MemoryObservation.topic_key, MemoryObservation.id)
+                .order_by(
+                    MemoryObservation.source_order,
+                    MemoryObservation.topic_key,
+                    MemoryObservation.id,
+                )
             )
         ).all()
     )
     if cached:
         return cached
 
-    candidates = _rule_based_candidates(locked_source)
+    candidates = (
+        _interview_candidates(locked_source, batch)
+        if batch
+        else _rule_based_candidates(locked_source)
+    )
     if candidates is None:
         model_provider = provider or create_llm_provider(get_settings())
         result = await model_provider.complete_structured(
@@ -236,10 +314,13 @@ async def observe_source(
         )
     )
     rows: list[MemoryObservation] = []
-    for candidate, topic, observed_at in _validate_candidates(candidates, locked_source):
+    for candidate, topic, observed_at, order in _validate_candidates(
+        candidates, locked_source, batch
+    ):
         row = MemoryObservation(
             user_id=locked_source.user_id,
             source_id=locked_source.id,
+            source_order=order,
             input_hash=input_hash,
             observer_version=version,
             topic_key=topic.topic_key,

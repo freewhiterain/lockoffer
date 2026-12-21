@@ -12,6 +12,9 @@ import BoardPage from "@/app/(workspace)/board/page";
 import Dashboard from "@/app/(workspace)/dashboard/page";
 import { apiRequest } from "@/lib/api";
 vi.mock("@/lib/api", () => ({ apiRequest: vi.fn() }));
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(window.location.search),
+}));
 vi.mock("next/link", () => ({
   default: ({
     href,
@@ -26,6 +29,7 @@ vi.mock("next/link", () => ({
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
+  window.history.replaceState(null, "", "/");
 });
 const node = {
   id: "r",
@@ -74,6 +78,24 @@ function setup(urgent: unknown = null, nodes: (typeof node)[] = []) {
           },
   );
 }
+it("搜索可直达考点，同页切换或返回时更换详情，关闭只清除考点参数", async () => {
+  setup();
+  const first = "/dashboard?mode=list&topic=redis.persistence#skills";
+  window.history.replaceState(null, "", first);
+  const view = render(<Dashboard />);
+  const link = () => screen.findByRole("link", { name: "专项练习" });
+  expect(await link()).toHaveAttribute("href", "/interviews?focus=redis.persistence");
+  window.history.pushState(null, "", "/dashboard?topic=queue");
+  view.rerender(<Dashboard />);
+  expect(await link()).toHaveAttribute("href", "/interviews?focus=queue");
+  window.history.replaceState(null, "", first);
+  view.rerender(<Dashboard />);
+  expect(await link()).toHaveAttribute("href", "/interviews?focus=redis.persistence");
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(window.location.search + window.location.hash).toBe("?mode=list#skills");
+});
+
 it("uses live urgency and opens evidence from filtered knowledge topics", async () => {
   setup(
     {

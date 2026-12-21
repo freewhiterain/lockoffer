@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { ChevronLeft, ChevronRight, Plus, Trash2 } from "lucide-react";
 import { ApiError } from "@/lib/api";
 import { formatShortDate } from "@/lib/format";
@@ -252,6 +253,17 @@ function Editor({
 }
 
 export default function SchedulePage() {
+  return (
+    <Suspense fallback={<Loading />}>
+      <Calendar />
+    </Suspense>
+  );
+}
+
+function Calendar() {
+  const query = useSearchParams();
+  const eventId = query.get("event_id");
+  const applicationId = query.get("application_id");
   const [cursor, setCursor] = useState(() => new Date());
   const [week, setWeek] = useState(false);
   const [draft, setDraft] = useState<Draft>();
@@ -270,7 +282,8 @@ export default function SchedulePage() {
   const target = useResource<Meeting>(
     targetId && /^[\w-]+$/.test(targetId) ? "/schedules/" + targetId : null,
   );
-  const linkedEvent = target.data?.id === targetId ? target.data : undefined;
+  const linkedEvent = !target.pending && targetId === eventId && target.data?.id === targetId
+    ? target.data : undefined;
   const locating = target.pending || !!linkedEvent;
   const events = useResource<Meeting[]>(now && !locating ? "/schedules?" + params : null);
   const within = (day: Date) =>
@@ -289,12 +302,12 @@ export default function SchedulePage() {
   const visible = selected ? within(cursor) : upcoming;
   useEffect(() => {
     setNow(new Date());
-    const query = new URLSearchParams(window.location.search);
-    const eventId = query.get("event_id");
-    const applicationId = query.get("application_id");
-    if (eventId !== null) setTargetId(eventId);
-    else if (applicationId) setDraft(blank(new Date(), applicationId));
-  }, []);
+    setRemoving(undefined);
+    setDraft(eventId === null && applicationId ? blank(new Date(), applicationId) : undefined);
+    setTargetId(eventId ?? undefined);
+    if (eventId !== null || applicationId) setStatus("");
+    if (eventId !== null) target.reload();
+  }, [eventId, applicationId]);
   useEffect(() => {
     if (!linkedEvent) return;
     setCursor(new Date(linkedEvent.start_at));
@@ -302,6 +315,20 @@ export default function SchedulePage() {
     setDraft(editDraft(linkedEvent));
     setTargetId(undefined);
   }, [linkedEvent]);
+  function closeEditor() {
+    const url = new URL(window.location.href);
+    // A save can finish after the user has navigated to a different event.
+    if (url.searchParams.get("event_id") !== eventId ||
+        url.searchParams.get("application_id") !== applicationId) return false;
+    if (eventId !== null || applicationId !== null) {
+      url.searchParams.delete("event_id");
+      url.searchParams.delete("application_id");
+      window.history.replaceState(null, "", url);
+    }
+    setDraft(undefined);
+    setRemoving(undefined);
+    return true;
+  }
   function shift(delta: number) {
     setSelected(false);
     setCursor(
@@ -486,14 +513,15 @@ export default function SchedulePage() {
       )}
       {draft && board.data && (
         <Editor
+          key={draft.id ?? "new"}
           initial={draft}
           cards={cards}
-          close={() => setDraft(undefined)}
+          close={closeEditor}
           remove={setRemoving}
           updated={(startDate) => {
+            if (!closeEditor()) return;
             setCursor(startDate);
             setSelected(true);
-            setDraft(undefined);
             setStatus("日程已保存");
             events.reload();
           }}
@@ -507,8 +535,7 @@ export default function SchedulePage() {
           close={() => setRemoving(undefined)}
           remove={async () => {
             await save("/schedules/" + removing, "DELETE");
-            setDraft(undefined);
-            setRemoving(undefined);
+            if (!closeEditor()) return;
             events.reload();
             setStatus("日程已删除");
           }}

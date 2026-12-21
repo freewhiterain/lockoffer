@@ -22,6 +22,7 @@ vi.mock("next/link", () => ({
 }));
 vi.mock("next/navigation", () => ({
   useParams: () => ({ applicationId: "app1" }),
+  useSearchParams: () => new URLSearchParams(window.location.search),
 }));
 afterEach(() => {
   cleanup();
@@ -81,6 +82,49 @@ const click = (name: string) =>
   fireEvent.click(screen.getByRole("button", { name }));
 const fill = (label: string | RegExp, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+const targetJob = { ...job, id: "b1afb043-dbca-46f9-8277-fae078deff90", title: "后台开发" };
+function setupJobLink(detail: () => Response) {
+  window.history.replaceState(null, "", "/jobs?source=search&job_id=" + targetJob.id);
+  return mockApi((path) => {
+    if (path === "/applications/board") return response(board);
+    if (path === "/jobs/" + targetJob.id) return detail();
+    if (path.startsWith("/jobs?")) return response({ items: [job], total: 20 });
+    throw new Error(path);
+  });
+}
+
+it("搜索直达其他页的岗位，同页切换到当前页岗位时只选中目标", async () => {
+  const requests = setupJobLink(() => response(targetJob));
+  const view = render(<JobsPage />);
+  expect(await screen.findByRole("heading", { name: targetJob.title })).toBeVisible();
+  expect(screen.getByRole("button", { name: /后台开发/ })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByText("定制简历")).toHaveAttribute("href", "/resumes?job_id=" + targetJob.id);
+  window.history.pushState(null, "", "/jobs?job_id=job1");
+  view.rerender(<JobsPage />);
+  expect(screen.getByRole("heading", { name: job.title })).toBeVisible();
+  expect(screen.queryByText(targetJob.title)).not.toBeInTheDocument();
+  expect(requests.filter((r) => r.path.startsWith("/jobs/"))).toEqual([
+    { method: "GET", path: "/jobs/" + targetJob.id, data: undefined },
+  ]);
+});
+
+it.each([
+  ["岗位已删除", () => response(null, 404, 40401, "岗位已删除")],
+  ["后台任务", () => response({ id: targetJob.id, job_type: "resume", status: "running" })],
+  ["结果编号不一致", () => response(job)],
+] as const)("搜索链接遇到%s时，不回退到列表首项或显示其操作", async (_, detail) => {
+  setupJobLink(detail);
+  const view = render(<JobsPage />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("岗位");
+  expect(screen.queryByRole("heading", { name: job.title })).not.toBeInTheDocument();
+  expect(screen.queryByText("定制简历")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("删除岗位")).not.toBeInTheDocument();
+  click("返回全部岗位");
+  expect(window.location.search).toBe("?source=search");
+  view.rerender(<JobsPage />);
+  expect(await screen.findByRole("heading", { name: job.title })).toBeVisible();
+});
 
 it("新增岗位，保存要求并把对应岗位加入看板", async () => {
   let added = false;
@@ -445,6 +489,7 @@ it.each([true, false])(
       click("保存日程");
     }
     await screen.findByText("日程已保存");
+    expect(window.location.search).toBe("");
     const writes = requests.filter((r) => r.method === "POST");
     expect(writes).toHaveLength(2);
     expect(writes[0].data).toMatchObject({

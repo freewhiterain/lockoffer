@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
-import { useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useState } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -135,13 +136,31 @@ function Practice({
 }
 
 export default function Dashboard() {
+  return (
+    <Suspense fallback={<Loading />}>
+      <Overview />
+    </Suspense>
+  );
+}
+
+function Overview() {
   const {
     data: overview,
     error,
     retry,
   } = useResource<DashboardOverview>("/dashboard/overview");
   const graph = useResource<KnowledgeGraph>("/dashboard/graph");
-  const [selected, open] = useState("");
+  const topic = useSearchParams().get("topic") ?? "";
+  const [selected, setSelected] = useState(topic);
+  useEffect(() => setSelected(topic), [topic]);
+  function open(next: string) {
+    setSelected(next);
+    if (!topic) return;
+    const url = new URL(window.location.href);
+    if (next) url.searchParams.set("topic", next);
+    else url.searchParams.delete("topic");
+    window.history.replaceState(null, "", url);
+  }
   const now = new Date();
   const user = loadAuthSession()?.user;
   if (error) return <Notice retry={retry}>{error}</Notice>;

@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { ArrowUpRight, Building2, ChevronRight, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { ROLE_OPTIONS } from "@/lib/format";
 import type { ApplicationBoard, ApplicationCard } from "@/lib/types";
@@ -21,9 +22,26 @@ import {
 import css from "@/components/career/career.module.css";
 
 type Page = { items: Job[]; total: number; page_size: number };
+type AsyncJob = { id: string; job_type: string };
 const empty = { q: "", role_category: "", employment_type: "" };
 
 export default function JobsPage() {
+  return (
+    <Suspense fallback={<Loading />}>
+      <Jobs />
+    </Suspense>
+  );
+}
+
+function clearJobLink() {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("job_id")) return;
+  url.searchParams.delete("job_id");
+  window.history.replaceState(null, "", url);
+}
+
+function Jobs() {
+  const jobId = useSearchParams().get("job_id");
   const [filters, setFilters] = useState(empty);
   const [term, setTerm] = useState("");
   const [page, setPage] = useState(1);
@@ -38,8 +56,17 @@ export default function JobsPage() {
   const jobs = useResource<Page>("/jobs?" + params);
   const board = useResource<ApplicationBoard>("/applications/board");
   const results = jobs.data?.items ?? [];
-  const items = pinned && !results.some((item) => item.id === pinned.id) ? [pinned, ...results] : results;
-  const job = items.find((item) => item.id === selected) ?? items[0];
+  const onPage = results.find((item) => item.id === jobId);
+  const detail = useResource<Job | AsyncJob>(
+    jobId && /^[\w-]+$/.test(jobId) && jobs.data && !onPage ? "/jobs/" + jobId : null,
+  );
+  // The same endpoint can return a background task instead of a saved job.
+  const linked = detail.data?.id === jobId && !("job_type" in detail.data) &&
+    typeof detail.data.company === "string" && typeof detail.data.title === "string" &&
+    Array.isArray(detail.data.parsed_requirements) ? detail.data : undefined;
+  const extra = jobId !== null ? linked : pinned;
+  const items = extra && !results.some((item) => item.id === extra.id) ? [extra, ...results] : results;
+  const job = jobId !== null ? onPage ?? linked : items.find((item) => item.id === selected) ?? items[0];
   const application =
     allCards(board.data).find((item) => item.job_id === job?.id) ??
     (fresh && fresh.job_id === job?.id ? fresh : null);
@@ -49,6 +76,7 @@ export default function JobsPage() {
     if (dialog) return;
     const timer = setTimeout(() => {
       if (term.trim() !== filters.q) {
+        clearJobLink();
         setPinned(undefined);
         setStatus("");
         setPage(1);
@@ -59,6 +87,7 @@ export default function JobsPage() {
   }, [term, filters.q, dialog]);
 
   function filter(values: Partial<typeof empty>) {
+    clearJobLink();
     setFilters({ ...filters, ...values });
     setPinned(undefined);
     setPage(1);
@@ -69,7 +98,8 @@ export default function JobsPage() {
       setTerm("");
       filter(empty);
       if (saved.cached) setPinned(saved);
-    } else if (pinned && pinned.id === saved.id) setPinned(saved);
+    } else if (linked) detail.reload();
+    else if (pinned && pinned.id === saved.id) setPinned(saved);
     setSelected(saved.id);
     action.clear();
     setDialog(undefined);
@@ -144,7 +174,16 @@ export default function JobsPage() {
       {board.error && <Notice retry={board.reload}>{board.error}</Notice>}
       {action.error && <Notice>{action.error}</Notice>}
       {jobs.pending && !jobs.data && <Loading />}
-      {jobs.data &&
+      {jobs.data && jobId !== null && !job ? (
+        detail.pending ? <Loading /> : (
+          <div className="stack">
+            <Notice retry={detail.error ? detail.reload : undefined}>
+              {detail.error || "岗位链接无效，无法打开这个岗位。"}
+            </Notice>
+            <button className="button secondary" onClick={clearJobLink}>返回全部岗位</button>
+          </div>
+        )
+      ) : jobs.data &&
         (!job ? (
           <div className={"panel empty " + css.empty}>
             {Object.values(filters).some(Boolean) || page > 1 ? (
@@ -177,7 +216,7 @@ export default function JobsPage() {
               <div className="row between">
                 <strong>全部岗位 · {jobs.data.total}</strong>
                 <span className="muted">
-                  {items !== results ? "已置顶重复收录的岗位" : "最新收录优先"}
+                  {linked ? "已置顶搜索结果" : items !== results ? "已置顶重复收录的岗位" : "最新收录优先"}
                 </span>
               </div>
               <div className={css.mail} aria-label="岗位列表">
@@ -186,6 +225,7 @@ export default function JobsPage() {
                     key={item.id}
                     aria-pressed={job.id === item.id}
                     onClick={() => {
+                      if (item.id !== jobId) clearJobLink();
                       setSelected(item.id);
                       setStatus("");
                       action.clear();
@@ -206,6 +246,7 @@ export default function JobsPage() {
                 page={page}
                 pages={pages}
                 go={(next) => {
+                  clearJobLink();
                   setPinned(undefined);
                   setPage(next);
                   setStatus("");
@@ -320,6 +361,7 @@ export default function JobsPage() {
           close={() => setDialog(undefined)}
           remove={async () => {
             await save("/jobs/" + dialog.job.id, "DELETE");
+            if (dialog.job.id === jobId) clearJobLink();
             if (dialog.job.id === pinned?.id) setPinned(undefined);
             if (page > 1 && items.length === 1) setPage(page - 1);
             jobs.reload();

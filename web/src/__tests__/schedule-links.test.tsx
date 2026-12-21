@@ -7,6 +7,9 @@ import BoardPage from "@/app/(workspace)/board/page";
 import Dashboard from "@/app/(workspace)/dashboard/page";
 import SchedulePage from "@/app/(workspace)/schedule/page";
 
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(window.location.search),
+}));
 vi.mock("next/link", () => ({
   default: ({ children, href }: { children: ReactNode; href: string }) => (
     <a href={href}>{children}</a>
@@ -63,6 +66,15 @@ function setup({ urgent = null, status = 200 }: { urgent?: unknown; status?: num
       if (status !== 200) return Response.json({ message: "日程不可用" }, { status });
       return ok(meeting);
     }
+    if (path === "/schedules/event-2") {
+      return ok({
+        ...meeting,
+        id: "event-2",
+        title: "终面",
+        start_at: new Date(2032, 5, 10, 8).toISOString(),
+        end_at: new Date(2032, 5, 10, 9).toISOString(),
+      });
+    }
     if (path.startsWith("/schedules?")) return ok([meeting]);
     throw new Error(path);
   });
@@ -116,7 +128,56 @@ it("跨月链接定位到面试当天，只请求目标月份并修改原日程"
   fireEvent.change(screen.getByLabelText("标题"), { target: { value: "产品终面" } });
   fireEvent.click(screen.getByRole("button", { name: "保存日程" }));
   await screen.findByText("日程已保存");
+  expect(window.location.search).toBe("");
   expect(requests.filter((request) => !request.startsWith("GET "))).toEqual(["PATCH /schedules/event-1"]);
+});
+
+it("同页切换面试和浏览器前进后退均重读目标，退出后刷新不再弹窗", async () => {
+  const requests = setup();
+  window.history.replaceState(null, "", href);
+  const view = render(<SchedulePage />);
+  async function travel(direction: "back" | "forward") {
+    await new Promise<void>((resolve) => {
+      window.addEventListener("popstate", () => resolve(), { once: true });
+      window.history[direction]();
+    });
+    view.rerender(<SchedulePage />);
+  }
+  await screen.findByDisplayValue(meeting.title);
+  fireEvent.change(screen.getByLabelText("标题"), { target: { value: "正在编辑" } });
+  fireEvent.click(screen.getByRole("button", { name: "删除日程" }));
+  window.history.pushState(null, "", "/schedule?event_id=event-2&source=search#agenda");
+  view.rerender(<SchedulePage />);
+  expect(await screen.findByDisplayValue("终面")).toBeVisible();
+  expect(screen.getByText("2032 年 6 月")).toBeVisible();
+  expect(screen.queryByText("确认删除")).not.toBeInTheDocument();
+  await travel("back");
+  expect(await screen.findByDisplayValue(meeting.title)).toBeVisible();
+  await travel("forward");
+  expect(await screen.findByDisplayValue("终面")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+  expect(window.location.search + window.location.hash).toBe("?source=search#agenda");
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  view.unmount();
+  render(<SchedulePage />);
+  await screen.findByRole("button", { name: "今天" });
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(requests.filter((request) => request.startsWith("GET /schedules/"))).toEqual([
+    "GET /schedules/event-1", "GET /schedules/event-2",
+    "GET /schedules/event-1", "GET /schedules/event-2",
+  ]);
+});
+
+it("删除成功后清理直达参数，避免刷新后重新编辑或误建日程", async () => {
+  const requests = setup();
+  window.history.replaceState(null, "", href + "&application_id=app1&ref=board");
+  render(<SchedulePage />);
+  fireEvent.click(await screen.findByRole("button", { name: "删除日程" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+  expect(await screen.findByText("日程已删除")).toBeVisible();
+  expect(window.location.search).toBe("?ref=board");
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(requests.filter((request) => request.startsWith("DELETE"))).toEqual(["DELETE /schedules/event-1"]);
 });
 
 it.each([403, 404])("面试链接返回 %i 时不回退到新建日程", async (status) => {

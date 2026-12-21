@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Application, InterviewSchedule, JobDescription, KnowledgeState
 from app.schemas.interviews import InterviewSessionCreateBody
+from app.services.memory_engine.current import current_states
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
 
 # These weights only order practice suggestions. They never update ability scores.
@@ -109,24 +110,19 @@ async def build_review_queue(
     as_of: datetime | None = None,
 ) -> dict[str, Any]:
     now = as_of or datetime.now(UTC)
-    states = (
-        await db.scalars(
-            select(KnowledgeState).where(
-                KnowledgeState.user_id == user_id,
-                KnowledgeState.status.in_(tuple(_PRIORITIES)),
-                # Exclude JD mentions, resume-only claims, and inferred sibling topics.
-                KnowledgeState.direct_question_count_180d > 0,
-                KnowledgeState.last_assessed_at.between(now - timedelta(days=180), now),
-            )
-        )
-    ).all()
-    matches = await _upcoming_matches(db, user_id, now) if states else {}
-    items = [
-        _review_item(state, matches.get(state.topic_key), now)
-        for state in states
+    cutoff = now - timedelta(days=180)
+    states = [
+        state
+        for state in await current_states(db, user_id=user_id, as_of=now)
         if state.topic_key in TAXONOMY
+        and state.status in _PRIORITIES
+        and state.direct_question_count_180d > 0
+        and state.last_assessed_at is not None
+        and cutoff <= state.last_assessed_at <= now
         and (state.status not in {"proficient", "mastered"} or state.next_review_at is not None)
     ]
+    matches = await _upcoming_matches(db, user_id, now) if states else {}
+    items = [_review_item(state, matches.get(state.topic_key), now) for state in states]
     items.sort(key=lambda i: (not i["due"], -i["priority"], i["review_at"], i["topic_key"]))
     return {
         "total": len(items),

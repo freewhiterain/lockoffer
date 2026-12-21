@@ -1,0 +1,191 @@
+"""Exercise reads after the clock or active evidence changes without a projection job."""
+
+import json
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+from sqlalchemy import event, inspect, select
+
+from app.models import KnowledgeState, MemoryObservation, User
+from app.services.memory_engine.current import current_states
+from app.services.memory_engine.observer import observe_source
+from app.services.memory_engine.recompute import recompute_user_memory
+from app.services.memory_engine.review_queue import build_review_queue
+from app.services.memory_engine.source import upsert_source
+
+START = datetime(2026, 1, 1, 12, tzinfo=UTC)
+DAY = timedelta(days=1)
+TOPIC = "redis.persistence"
+
+
+async def _answer(db, user, day, *, score=0, ref_id=None, version=1):
+    return await upsert_source(
+        db,
+        user_id=user.id,
+        source_type="real_interview",
+        ref_id=ref_id or uuid4(),
+        version=version,
+        occurred_at=START + day * DAY,
+        content_text=json.dumps(
+            {
+                "topic_key": TOPIC,
+                "score_normalized": score,
+                "difficulty_level": 3 if score else 1,
+                "quote": "Redis 通过 AOF 日志重放写命令。",
+            },
+            ensure_ascii=False,
+        ),
+    )
+
+
+async def _queue(db, user, at):
+    return await build_review_queue(db, user_id=user.id, as_of=at, limit=6)
+
+
+async def test_queue_rechecks_each_answer_at_the_inclusive_180_day_boundary(db_session, api_user):
+    await _answer(db_session, api_user, 0)
+    await _answer(db_session, api_user, 179)
+    await recompute_user_memory(db_session, user_id=api_user.id, as_of=START + 179 * DAY)
+    boundary = START + 180 * DAY
+    (before,) = (await _queue(db_session, api_user, boundary))["items"]
+    assert (before["status"], before["direct_evidence_weight_180d"]) == ("gap", 2)
+    second = timedelta(seconds=1)
+    (after,) = (await _queue(db_session, api_user, boundary + second))["items"]
+    assert (after["status"], after["direct_evidence_weight_180d"]) == ("at_risk", 1)
+    assert after["review_at"] == before["review_at"] == boundary
+    assert (await _queue(db_session, api_user, boundary + 179 * DAY + second))["total"] == 0
+    assert not db_session.dirty
+    row = (
+        await db_session.execute(
+            select(KnowledgeState.status, KnowledgeState.direct_question_count_180d).where(
+                KnowledgeState.user_id == api_user.id, KnowledgeState.topic_key == TOPIC
+            )
+        )
+    ).one()
+    assert tuple(row) == ("gap", 2)
+
+
+async def test_queue_applies_forgetting_once_and_anchors_reviews_to_practice(db_session, api_user):
+    for day in (0, 1):
+        await _answer(db_session, api_user, day, score=1)
+    await recompute_user_memory(db_session, user_id=api_user.id, as_of=START + DAY)
+    (new,) = (await _queue(db_session, api_user, START + DAY))["items"]
+    (idle,) = (await _queue(db_session, api_user, START + 120 * DAY))["items"]
+    assert new["status"] == "proficient" and idle["status"] == "at_risk"
+    assert new["mastery_score"] > idle["mastery_score"] > 50
+    assert idle["review_at"] == new["review_at"] == START + 4 * DAY
+    assert (await _queue(db_session, api_user, START + 120 * DAY))["items"] == [idle]
+    assert (await _queue(db_session, api_user, START + DAY))["items"] == [new]
+
+
+async def test_queue_retracts_superseded_and_deleted_evidence_before_rebuild(db_session, api_user):
+    original = await _answer(db_session, api_user, 0)
+    await recompute_user_memory(db_session, user_id=api_user.id, as_of=START)
+    revised = await _answer(db_session, api_user, 1, ref_id=original.ref_id, version=2)
+    assert (await _queue(db_session, api_user, START + DAY))["total"] == 0
+
+    await observe_source(db_session, revised)
+    (item,) = (await _queue(db_session, api_user, START + DAY))["items"]
+    assert item["last_assessed_at"] == START + DAY
+    assert item["direct_evidence_weight_180d"] == 1
+
+    await db_session.delete(revised)
+    await db_session.flush()
+    assert (await _queue(db_session, api_user, START + DAY))["total"] == 0
+
+
+async def test_queue_reads_only_current_users_latest_batches_without_text(db_session, api_user):
+    other = User(name="他人", email="other@example.org", password_hash="unused")
+    db_session.add(other)
+    await db_session.flush()
+    for day in (0, 1):
+        source = await _answer(db_session, api_user, day)
+        (row,) = await observe_source(db_session, source)
+        # Preserve a previous cache generation and a mismatched owner to catch both joins.
+        foreign = await _answer(db_session, other, day)
+        for owner, origin, version, digest in [
+            (api_user, source, "old", row.input_hash),
+            (api_user, source, row.observer_version, "0" * 64),
+            (api_user, foreign, "old", "0" * 64),
+            (other, source, "old", "0" * 64),
+        ]:
+            db_session.add(
+                MemoryObservation(
+                    user_id=owner.id,
+                    source_id=origin.id,
+                    input_hash=digest,
+                    observer_version=version,
+                    topic_key=row.topic_key,
+                    topic_label=row.topic_label,
+                    domain_group=row.domain_group,
+                    observation_type="answer_eval",
+                    score_normalized=1,
+                    quote=row.quote,
+                    observed_at=row.observed_at,
+                    created_at=row.created_at - DAY,
+                )
+            )
+    await db_session.flush()
+    statements = []
+
+    def capture(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    connection = db_session.bind.sync_connection
+    event.listen(connection, "before_cursor_execute", capture)
+    try:
+        (item,) = (await _queue(db_session, api_user, START + DAY))["items"]
+    finally:
+        event.remove(connection, "before_cursor_execute", capture)
+    assert (item["status"], item["direct_evidence_weight_180d"]) == ("gap", 2)
+    assert len(statements) <= 3
+    assert all(sql.startswith("SELECT") for sql in statements)
+    assert all(
+        "content_text" not in sql and "memory_observations.quote" not in sql for sql in statements
+    )
+    assert (await _queue(db_session, other, START + DAY))["total"] == 0
+
+
+async def test_current_states_replay_every_turn_only_after_it_happens(db_session, api_user):
+    session_id = uuid4()
+    answer = {"topic_key": TOPIC, "score_normalized": 0, "quote": "Redis AOF"}
+    retry = {**answer, "retry_submitted_at": (START + DAY).isoformat()}
+    source = await upsert_source(
+        db_session,
+        user_id=api_user.id,
+        source_type="mock_interview",
+        ref_id=session_id,
+        version=1,
+        occurred_at=START,
+        content_text=json.dumps({"session_id": str(session_id), "observations": [answer, retry]}),
+    )
+    await observe_source(db_session, source)
+    assert await current_states(db_session, user_id=api_user.id, as_of=START - DAY) == []
+    (first,) = (await _queue(db_session, api_user, START))["items"]
+    assert first["direct_evidence_weight_180d"] == 0.8
+    states = await current_states(db_session, user_id=api_user.id, as_of=START + DAY)
+    assert all(inspect(state).transient for state in states)
+    topic = next(state for state in states if state.topic_key == TOPIC)
+    assert (topic.status, topic.direct_question_count_180d) == ("gap", 1.6)
+
+
+async def test_demo_states_are_returned_as_copies_without_replaying_seed_quotes(
+    db_session, api_user
+):
+    source = await _answer(db_session, api_user, 0)
+    (row,) = await observe_source(db_session, source)
+    row.observer_version = "demo-v1"
+    seed = KnowledgeState(
+        user_id=api_user.id,
+        topic_key=TOPIC,
+        topic_label=row.topic_label,
+        domain_group=row.domain_group,
+        status="mastered",
+        mastery_score=92,
+        prob_below_threshold=0.01,
+    )
+    db_session.add(seed)
+    await db_session.flush()
+    (state,) = await current_states(db_session, user_id=api_user.id, as_of=START)
+    assert inspect(state).transient and state is not seed
+    assert (state.status, state.mastery_score) == ("mastered", 92)

@@ -26,6 +26,7 @@ from app.models import (
 )
 from app.services.application_board import board_metrics
 from app.services.memory_engine.corrections import public_evidence_ids
+from app.services.memory_engine.current import current_observations, current_states
 from app.services.memory_engine.gate import STATUS_LABELS
 
 router = APIRouter()
@@ -58,15 +59,7 @@ def _hours_left(start_at: datetime, now: datetime) -> int:
 @router.get("/overview")
 async def get_overview(request: Request, user: CurrentUser, db: Database) -> dict[str, Any]:
     now = datetime.now(UTC)
-    states = list(
-        (
-            await db.scalars(
-                select(KnowledgeState)
-                .where(KnowledgeState.user_id == user.id)
-                .order_by(KnowledgeState.domain_group, KnowledgeState.topic_key)
-            )
-        ).all()
-    )
+    states = await current_states(db, user_id=user.id, as_of=now)
     issue_count = int(
         await db.scalar(
             select(func.count(MemoryIssue.id)).where(
@@ -283,15 +276,7 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
 
 @router.get("/graph")
 async def get_graph(request: Request, user: CurrentUser, db: Database) -> dict[str, Any]:
-    states = list(
-        (
-            await db.scalars(
-                select(KnowledgeState)
-                .where(KnowledgeState.user_id == user.id)
-                .order_by(KnowledgeState.domain_group, KnowledgeState.topic_key)
-            )
-        ).all()
-    )
+    states = await current_states(db, user_id=user.id, as_of=datetime.now(UTC))
     nodes = [
         {
             "id": state.topic_key,
@@ -343,12 +328,9 @@ async def get_graph_node(
     user: CurrentUser,
     db: Database,
 ) -> dict[str, Any]:
-    state = await db.scalar(
-        select(KnowledgeState).where(
-            KnowledgeState.user_id == user.id,
-            KnowledgeState.topic_key == topic_key,
-        )
-    )
+    now = datetime.now(UTC)
+    states = await current_states(db, user_id=user.id, as_of=now)
+    state = next((item for item in states if item.topic_key == topic_key), None)
     if state is None:
         raise APIError(404, 40401, "能力节点不存在")
 
@@ -365,27 +347,21 @@ async def get_graph_node(
             )
         ).all()
     )
-    observation_rows = list(
-        (
-            await db.execute(
-                select(MemoryObservation, MemorySource.reliability, MemorySource.source_type)
-                .join(
-                    MemorySource,
-                    and_(
-                        MemorySource.id == MemoryObservation.source_id,
-                        MemorySource.user_id == user.id,
-                    ),
-                )
-                .where(
-                    MemoryObservation.user_id == user.id,
-                    MemoryObservation.topic_key == topic_key,
-                    MemorySource.is_superseded.is_(False),
-                )
-                .order_by(desc(MemoryObservation.observed_at))
-                .limit(20)
+    evidence = current_observations(user.id, now).where(MemoryObservation.topic_key == topic_key)
+    observation_rows = (
+        await db.execute(
+            evidence.with_only_columns(
+                MemoryObservation, MemorySource.reliability, MemorySource.source_type
             )
-        ).all()
-    )
+            .order_by(
+                MemoryObservation.observed_at.desc(),
+                MemoryObservation.source_id,
+                MemoryObservation.source_order.desc().nulls_last(),
+                MemoryObservation.id,
+            )
+            .limit(20)
+        )
+    ).all()
     recent_observations = [
         {
             "id": str(observation.id),
@@ -403,35 +379,16 @@ async def get_graph_node(
         for observation, _, _ in reversed(observation_rows)
         if observation.score_normalized is not None
     ]
-    related_resumes = list(
-        (
-            await db.execute(
-                select(Resume.id, Resume.title, Resume.version)
-                .join(
-                    MemorySource,
-                    and_(
-                        MemorySource.ref_id == Resume.id,
-                        MemorySource.user_id == Resume.user_id,
-                        MemorySource.source_type == "resume_claim",
-                    ),
-                )
-                .where(
-                    Resume.user_id == user.id,
-                    MemorySource.user_id == user.id,
-                    MemorySource.is_superseded.is_(False),
-                    select(MemoryObservation.id)
-                    .where(
-                        MemoryObservation.source_id == MemorySource.id,
-                        MemoryObservation.user_id == user.id,
-                        MemoryObservation.topic_key == topic_key,
-                    )
-                    .exists(),
-                )
-                .distinct()
-                .order_by(Resume.title)
-            )
-        ).all()
+    resume_ids = evidence.with_only_columns(MemorySource.ref_id).where(
+        MemorySource.source_type == "resume_claim"
     )
+    related_resumes = (
+        await db.execute(
+            select(Resume.id, Resume.title, Resume.version)
+            .where(Resume.user_id == user.id, Resume.id.in_(resume_ids))
+            .order_by(Resume.title)
+        )
+    ).all()
     return _success(
         request,
         {

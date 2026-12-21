@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from sqlalchemy import event, inspect, select
 
-from app.models import KnowledgeState, MemoryObservation, User
+from app.models import KnowledgeState, MemoryObservation, Resume, User
 from app.services.memory_engine.current import current_states
 from app.services.memory_engine.observer import observe_source
 from app.services.memory_engine.recompute import recompute_user_memory
@@ -18,14 +18,14 @@ DAY = timedelta(days=1)
 TOPIC = "redis.persistence"
 
 
-async def _answer(db, user, day, *, score=0, ref_id=None, version=1):
+async def _answer(db, user, day, *, score=0, ref_id=None, version=1, start=START):
     return await upsert_source(
         db,
         user_id=user.id,
         source_type="real_interview",
         ref_id=ref_id or uuid4(),
         version=version,
-        occurred_at=START + day * DAY,
+        occurred_at=start + day * DAY,
         content_text=json.dumps(
             {
                 "topic_key": TOPIC,
@@ -189,3 +189,80 @@ async def test_demo_states_are_returned_as_copies_without_replaying_seed_quotes(
     (state,) = await current_states(db_session, user_id=api_user.id, as_of=START)
     assert inspect(state).transient and state is not seed
     assert (state.status, state.mastery_score) == ("mastered", 92)
+
+
+async def test_dashboard_and_interviews_agree_with_the_queue_without_a_rebuild(
+    db_session, api_user, client
+):
+    now = datetime.now(UTC)
+    start = now - 120 * DAY
+    sources = [await _answer(db_session, api_user, day, start=start, score=1) for day in (0, 1)]
+    await recompute_user_memory(db_session, user_id=api_user.id, as_of=start + DAY)
+    (item,) = (await _queue(db_session, api_user, now))["items"]
+    assert item["status"] == "at_risk"
+
+    async def get(path):
+        response = await client.get(f"/api/v1/{path}")
+        assert response.status_code == 200
+        return response.json()["data"]
+
+    graph = await get("dashboard/graph")
+    assert graph["summary"]["at_risk"] == 1
+    node = next(node["data"] for node in graph["nodes"] if node["id"] == TOPIC)
+    detail = (await get(f"dashboard/graph/node/{TOPIC}"))["state"]
+    assert node["status"] == detail["status"] == item["status"]
+    assert node["score"] == detail["mastery_score"] == item["mastery_score"]
+    assert node["confidence"] == detail["confidence"]
+    assert datetime.fromisoformat(detail["next_review_at"]) == item["review_at"]
+    overview = await get("dashboard/overview")
+    assert f"目前薄弱（{node['score']} 分）" in overview["headline"]["title"]
+    assert (await get("interviews"))["memory_summary"]["at_risk_topics"] == 1
+
+    for source in sources:
+        await db_session.delete(source)
+    await db_session.flush()
+    assert (await get("dashboard/graph"))["nodes"] == []
+    assert (await client.get(f"/api/v1/dashboard/graph/node/{TOPIC}")).status_code == 404
+    assert (await get("dashboard/overview"))["headline"]["primary_cta"]["href"] == "/interviews"
+    assert (await get("interviews"))["memory_summary"]["assessed_topics"] == 0
+
+
+async def test_graph_node_only_links_evidence_from_current_batches(db_session, api_user, client):
+    now = datetime.now(UTC)
+    resume = Resume(user_id=api_user.id, title="新版简历", content_json={}, style_config={})
+    db_session.add(resume)
+    await db_session.flush()
+    claim = await upsert_source(
+        db_session,
+        user_id=api_user.id,
+        source_type="resume_claim",
+        ref_id=resume.id,
+        version=1,
+        occurred_at=now,
+        content_text="熟悉 MySQL 索引与回表",
+    )
+    answer = await _answer(db_session, api_user, -1, start=now)
+    await recompute_user_memory(db_session, user_id=api_user.id, as_of=now)
+    (current,) = await observe_source(db_session, answer)
+    for origin in (answer, claim):
+        db_session.add(
+            MemoryObservation(
+                user_id=api_user.id,
+                source_id=origin.id,
+                input_hash="1" * 64,
+                observer_version="old",
+                topic_key=TOPIC,
+                topic_label=current.topic_label,
+                domain_group=current.domain_group,
+                observation_type="answer_eval" if origin is answer else "resume_claim",
+                score_normalized=1,
+                quote="过时的证据",
+                observed_at=now,
+                created_at=current.created_at - DAY,
+            )
+        )
+    await db_session.flush()
+    node = (await client.get(f"/api/v1/dashboard/graph/node/{TOPIC}")).json()["data"]
+    assert [row["id"] for row in node["recent_observations"]] == [str(current.id)]
+    assert [row["score"] for row in node["score_history"]] == [0]
+    assert node["related_resumes"] == []

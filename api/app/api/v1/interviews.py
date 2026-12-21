@@ -25,7 +25,6 @@ from app.core.responses import APIError, success_response
 from app.core.security import InvalidTokenError, decode_token
 from app.models import (
     InterviewSession,
-    KnowledgeState,
     MemoryIssue,
     MemorySource,
     User,
@@ -65,6 +64,7 @@ from app.services.interview_engine.sessions import (
     skip_turn,
 )
 from app.services.interview_engine.voice import VoiceAnswer, VoiceStep, first_voice_step
+from app.services.memory_engine.current import current_states
 from app.services.memory_engine.source import upsert_source
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
 from app.services.memory_recalculation import request_memory_recalculation
@@ -119,9 +119,7 @@ async def interview_home(
             )
         ).all()
     )
-    states = list(
-        (await db.scalars(select(KnowledgeState).where(KnowledgeState.user_id == user.id))).all()
-    )
+    states = await current_states(db, user_id=user.id, as_of=datetime.now(UTC))
     issues = list(
         (
             await db.scalars(

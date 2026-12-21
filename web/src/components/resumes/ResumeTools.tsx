@@ -31,12 +31,13 @@ export function ImportButton({
       <input
         hidden
         ref={picker}
+        disabled={disabled}
         type="file"
         accept=".pdf,.docx,.md,.txt"
         aria-label="选择简历文件"
         onChange={(event) => {
           const file = event.currentTarget.files?.[0];
-          if (file) onFile(file);
+          if (file && !disabled) onFile(file);
           event.currentTarget.value = "";
         }}
       />
@@ -52,10 +53,11 @@ export function ImportButton({
   );
 }
 
-export async function importFile(file: File) {
+export async function importFile(file: File, targetJobId?: string) {
   if (file.size > 10 * 1024 * 1024) throw new Error("请上传 10 MB 以内的简历。");
   const form = new FormData();
   form.append("file", file);
+  if (targetJobId) form.append("target_job_id", targetJobId);
   return apiRequest<DocumentRecord>("/resumes/import", { method: "POST", body: form });
 }
 

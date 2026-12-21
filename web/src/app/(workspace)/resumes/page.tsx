@@ -3,7 +3,7 @@
 import React, { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Copy, FilePlus2, LayoutTemplate, PencilLine, Trash2 } from "lucide-react";
+import { Copy, FilePlus2, LayoutTemplate, PencilLine, Star, Trash2 } from "lucide-react";
 
 import { Dialog, Loading, Notice } from "@/components/kit";
 import {
@@ -30,7 +30,8 @@ export default function ResumesPage() {
 function Documents() {
   const router = useRouter();
   const jobId = useSearchParams().get("job_id");
-  const [target, setTarget] = useState<Target>();
+  const [job, setJob] = useState<Target>();
+  const target = job?.id === jobId ? job : undefined;
   const [resumes, setResumes] = useState<DocumentRecord[]>();
   const [reload, setReload] = useState(0);
   const [query, setQuery] = useState("");
@@ -40,16 +41,20 @@ function Documents() {
   useEffect(() => {
     const controller = new AbortController();
     const options = { signal: controller.signal };
-    setTarget(undefined);
+    setJob(undefined);
     setError("");
     apiRequest<DocumentRecord[]>("/resumes", options)
-      .then(setResumes)
+      .then((items) => {
+        if (!controller.signal.aborted) setResumes(items);
+      })
       .catch((e) => {
         if (!controller.signal.aborted) setError(message(e));
       });
     if (jobId)
       apiRequest<Target>(`/jobs/${encodeURIComponent(jobId)}`, options)
-        .then(setTarget)
+        .then((item) => {
+          if (!controller.signal.aborted) setJob(item);
+        })
         .catch((e) => {
           if (!controller.signal.aborted) setError(message(e));
         });
@@ -67,6 +72,13 @@ function Documents() {
     } finally {
       setBusy("");
     }
+  }
+
+  async function makePrimary(id: string) {
+    const primary = await apiRequest<DocumentRecord>(`/resumes/${id}/primary`, { method: "PUT" });
+    setResumes((current) =>
+      current?.map((item) => ({ ...item, is_primary: item.id === primary.id })),
+    );
   }
 
   const filtered = resumes?.filter((record) =>
@@ -88,8 +100,10 @@ function Documents() {
             <LayoutTemplate size={16} /> 浏览模板
           </Link>
           <ImportButton
-            disabled={!!busy}
-            onFile={(file) => void act("正在导入", async () => (await importFile(file)).id)}
+            disabled={!!busy || (!!jobId && !target)}
+            onFile={(file) =>
+              void act("正在导入", async () => (await importFile(file, target?.id)).id)
+            }
           />
           <Link className="button" href={`/resumes/new${postfix}`}>
             <FilePlus2 size={16} /> 新建简历
@@ -102,14 +116,23 @@ function Documents() {
             <h2>
               {target.company} · {target.title}
             </h2>
-            <p>选一份简历创建岗位副本，原稿会保留。</p>
+            <p>导入的新简历会关联这个岗位。也可以创建定制副本，保留原稿。</p>
           </div>
           <Link className="button secondary" href="/resumes">
             退出定制
           </Link>
         </section>
       )}
-      {error && !remove && <Notice retry={() => setReload((n) => n + 1)}>{error}</Notice>}
+      {error && !remove && (
+        <Notice retry={() => setReload((n) => n + 1)}>
+          {error}
+          {jobId && !target && (
+            <Link className="button ghost" href="/resumes">
+              退出定制
+            </Link>
+          )}
+        </Notice>
+      )}
       {busy && <div role="status">{busy}…</div>}
       {resumes && resumes.length > 0 && (
         <div className="between">
@@ -164,9 +187,23 @@ function Documents() {
                 />
               </div>
               <div className={css.caption}>
-                <div className="row">
+                <div className="between">
                   <h2>{item.title}</h2>
-                  {item.is_primary && <span className="badge">主简历</span>}
+                  {item.is_primary ? (
+                    <span className="badge">
+                      <Star size={13} fill="currentColor" /> 主简历
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="button ghost"
+                      aria-label={`将${item.title}设为主简历`}
+                      disabled={!!busy}
+                      onClick={() => void act("正在切换主简历", () => makePrimary(item.id))}
+                    >
+                      <Star size={15} /> 设为主简历
+                    </button>
+                  )}
                 </div>
                 <p className="muted">
                   {template?.name} · v{item.version} · {formatShortDate(item.updated_at)}
@@ -263,6 +300,7 @@ function Documents() {
                     await apiRequest(`/resumes/${remove.id}`, { method: "DELETE" });
                     setResumes((current) => current?.filter((item) => item.id !== remove.id));
                     setRemove(undefined);
+                    if (remove.is_primary) setReload((n) => n + 1);
                   })
                 }
               >

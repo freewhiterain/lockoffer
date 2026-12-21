@@ -4,6 +4,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { canLeavePage } from "@/components/shell/useLeaveGuard";
 import { clearAuthSession, saveAuthSession } from "@/lib/auth";
 import QuestionBankPage from "@/app/(workspace)/question-bank/page";
 
@@ -473,7 +474,14 @@ describe("模拟面试", () => {
     await user.type(draft, "先厘清目标");
     await user.click(screen.getByRole("button", { name: "提交回答" }));
     expect(await screen.findByText("本题未提交，请稍后重试。")).toBeVisible();
+    const confirm = vi.fn().mockReturnValue(false);
+    vi.stubGlobal("confirm", confirm);
+    expect(canLeavePage()).toBe(false);
+    expect(confirm).toHaveBeenCalledOnce();
     expect(draft).toHaveValue("先厘清目标");
+    await user.clear(draft);
+    expect(canLeavePage()).toBe(true);
+    expect(confirm).toHaveBeenCalledOnce();
     expect(draft).toBeEnabled();
     expect(calls).toHaveLength(2);
   });

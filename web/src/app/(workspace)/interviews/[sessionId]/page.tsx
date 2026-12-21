@@ -10,6 +10,7 @@ import s from "@/components/interviews/practice.module.css";
 import VoiceAnswer, { type VoicePreferences } from "@/components/interviews/VoiceAnswer";
 import { apiStreamSse, ApiError, type SseEvent } from "@/lib/api";
 import { loadAuthSession } from "@/lib/auth";
+import { useLeaveGuard } from "@/components/shell/useLeaveGuard";
 import { confirmedProgress } from "@/lib/interviewProgress";
 import { formatClock, INTERVIEW_TYPE_LABELS, topicLabel } from "@/lib/format";
 import type { InterviewSessionPayload, SpeechSettings } from "@/lib/types";
@@ -47,6 +48,10 @@ function InterviewSession({ sessionId }: { sessionId: string }) {
   });
   const [confirm, setConfirm] = useState<"finish" | "skip" | null>(null);
   const task = useTask();
+  useLeaveGuard(
+    active || Object.values(drafts).some((draft) => draft.text.trim()),
+    active ? "语音录制仍在进行，确定离开面试？" : "还有未确认的回答，离开后将丢失当前草稿。确定离开？",
+  );
   const voiceMode = voice ?? data?.session.blueprint?.mode === "voice";
   const speechState = useData<SpeechSettings>(
     voiceMode && data?.current_turn_id ? "/settings/speech" : null,

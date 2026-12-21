@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-import re
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -31,13 +29,9 @@ from app.services.interview_engine.blueprint import (
 )
 from app.services.interview_engine.directions import resolve_direction
 from app.services.interview_engine.schedule import time_until_interview
+from app.services.interview_engine.sprint_evidence import extract_resume_metrics
 from app.services.memory_engine.current import current_states
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
-
-_METRIC_RE = re.compile(
-    r"\d+(?:\.\d+)?\s*(?:%|倍|万|亿|千|ms|秒|QPS|TPS|并发|人|天|小时)",
-    re.IGNORECASE,
-)
 
 
 def _job_revision():
@@ -73,22 +67,6 @@ async def _owned_application(db, *, application_id: UUID, user_id: UUID):
     if row is None:
         raise APIError(404, 40401, "岗位 JD 不存在")
     return application, row[0], row[1]
-
-
-def _extract_resume_metrics(resume: Resume | None) -> list[str]:
-    if resume is None:
-        return []
-    corpus = json.dumps(resume.content_json, ensure_ascii=False)
-    found: list[str] = []
-    seen: set[str] = set()
-    for match in _METRIC_RE.finditer(corpus):
-        metric = re.sub(r"\s+", "", match.group(0))
-        if metric not in seen:
-            seen.add(metric)
-            found.append(metric)
-        if len(found) == 20:
-            break
-    return found
 
 
 def _required_topics(job: JobDescription) -> dict[str, dict[str, Any]]:
@@ -323,7 +301,7 @@ async def _build_content(
     topics.add_requirements(required)
     top_questions = await _top_questions(topics.select(direction.category))
     rescue_cards = _rescue_cards(states, issue_by_topic)
-    resume_metrics = _extract_resume_metrics(resume)
+    resume_metrics = extract_resume_metrics(resume)
     reverse_questions = [
         f"{job.company} 的 {job.title} 团队目前最希望新同学在入职前三个月推动哪类结果？",
         f"{job.title} 团队当前最关注的可靠性或交付指标是什么，团队如何复盘它？",

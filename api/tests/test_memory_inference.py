@@ -1272,7 +1272,7 @@ async def test_dashboard_graph_and_node_detail_read_recomputed_projection(
     db_session,
 ) -> None:
     user = await _create_memory_user(db_session)
-    first_at = datetime(2026, 12, 1, tzinfo=UTC)
+    first_at = datetime.now(UTC) - timedelta(days=2)
     answer_text = (
         '{"observations":[{"topic_key":"redis.persistence",'
         '"observation_type":"answer_eval","score_normalized":0.0,'

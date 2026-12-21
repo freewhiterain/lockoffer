@@ -40,6 +40,7 @@ from app.services.interview_engine.audio_files import (
 )
 from app.services.interview_engine.reporting import ABILITY_DIMENSIONS, compare_sessions
 from app.services.interview_engine.transcript import Recording, resolve_transcript
+from app.services.memory_engine.current import current_states
 from app.services.memory_engine.gate import STATUS_LABELS
 from app.services.memory_engine.recompute import recompute_user_memory
 from app.services.memory_engine.source import upsert_source
@@ -129,10 +130,12 @@ async def _update_memory(
 ) -> list[MemoryUpdate]:
     user_id = session.user_id
     updated_topics = sorted({item["topic_key"] for item in memory_observations})
-    states = select(KnowledgeState.topic_key, KnowledgeState.status).where(
-        KnowledgeState.user_id == user_id, KnowledgeState.topic_key.in_(updated_topics)
-    )
-    before_states = dict((await db.execute(states)).all())
+    # Hold time fixed so forgetting is not reported as an effect of this interview.
+    now = datetime.now(UTC)
+    before_states = {
+        state.topic_key: state.status
+        for state in await current_states(db, user_id=user_id, as_of=now)
+    }
     content_text = json.dumps(
         {
             "observations": memory_observations,
@@ -152,7 +155,7 @@ async def _update_memory(
         .order_by(MemorySource.version.desc())
         .limit(1)
     )
-    occurred_at = session.created_at or datetime.now(UTC)
+    occurred_at = session.created_at or now
     version = 1
     if previous:
         changed = previous.content_text != content_text or previous.occurred_at != occurred_at
@@ -166,7 +169,10 @@ async def _update_memory(
         occurred_at=occurred_at,
         content_text=content_text,
     )
-    await recompute_user_memory(db, user_id=user_id)
+    await recompute_user_memory(db, user_id=user_id, as_of=now)
+    states = select(KnowledgeState.topic_key, KnowledgeState.status).where(
+        KnowledgeState.user_id == user_id, KnowledgeState.topic_key.in_(updated_topics)
+    )
     after_states = dict((await db.execute(states)).all())
     memory_updates = []
     for topic_key in updated_topics:

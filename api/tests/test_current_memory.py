@@ -6,7 +6,16 @@ from uuid import uuid4
 
 from sqlalchemy import event, inspect, select
 
-from app.models import KnowledgeState, MemoryObservation, Resume, User
+from app.models import (
+    Application,
+    InterviewSession,
+    JobDescription,
+    KnowledgeState,
+    MemoryObservation,
+    Resume,
+    User,
+)
+from app.services.interview_engine.audio_review import _update_memory
 from app.services.memory_engine.current import current_states
 from app.services.memory_engine.observer import observe_source
 from app.services.memory_engine.recompute import recompute_user_memory
@@ -266,3 +275,68 @@ async def test_graph_node_only_links_evidence_from_current_batches(db_session, a
     assert [row["id"] for row in node["recent_observations"]] == [str(current.id)]
     assert [row["score"] for row in node["score_history"]] == [0]
     assert node["related_resumes"] == []
+
+
+async def _old_gap(db, user):
+    start = datetime.now(UTC) - 183 * DAY
+    for day in (0, 1):
+        await _answer(db, user, day, start=start)
+    await recompute_user_memory(db, user_id=user.id, as_of=start + DAY)
+    assert (
+        await db.scalar(
+            select(KnowledgeState.status).where(
+                KnowledgeState.user_id == user.id, KnowledgeState.topic_key == TOPIC
+            )
+        )
+        == "gap"
+    )
+
+
+async def test_interview_and_sprint_drop_expired_gaps_and_pick_up_new_answers(
+    db_session, api_user, client
+):
+    await _old_gap(db_session, api_user)
+    job = JobDescription(
+        user_id=api_user.id,
+        title="后端工程师",
+        company="测试公司",
+        role_category="backend",
+        raw_text="后端工程师",
+        parsed_requirements=[],
+    )
+    db_session.add(job)
+    await db_session.flush()
+    application = Application(user_id=api_user.id, job_id=job.id, stage="interview_1")
+    db_session.add(application)
+    await db_session.flush()
+
+    async def generate():
+        practice = await client.post(
+            "/api/v1/interviews/sessions",
+            json={"application_id": str(application.id), "total_questions": 1},
+        )
+        assert practice.status_code == 201
+        (turn,) = practice.json()["data"]["turns"]
+        sprint = await client.post(f"/api/v1/sprint/{application.id}/generate")
+        assert sprint.status_code == 200
+        return turn, sprint.json()["data"]["content"]["rescue_cards"]
+
+    turn, cards = await generate()
+    assert turn["quota_type"] != "memory" and not cards
+    new = await _answer(db_session, api_user, -1, start=datetime.now(UTC))
+    await observe_source(db_session, new)
+    turn, (card,) = await generate()
+    assert (turn["quota_type"], turn["topic_key"]) == ("memory", TOPIC)
+    assert (card["topic_key"], card["status"]) == (TOPIC, "at_risk")
+
+
+async def test_recording_compares_against_current_status_before_rebuilding(db_session, api_user):
+    await _old_gap(db_session, api_user)
+    session = InterviewSession(
+        user_id=api_user.id, session_kind="real_audio_review", status="completed"
+    )
+    db_session.add(session)
+    await db_session.flush()
+    evidence = {"topic_key": TOPIC, "score_normalized": 0, "quote": "Redis 持久化"}
+    (change,) = await _update_memory(db_session, session, [], [evidence])
+    assert (change.before, change.after) == ("unassessed", "at_risk")

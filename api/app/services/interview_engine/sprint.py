@@ -31,6 +31,7 @@ from app.services.interview_engine.blueprint import (
 )
 from app.services.interview_engine.directions import resolve_direction
 from app.services.interview_engine.schedule import time_until_interview
+from app.services.memory_engine.current import current_states
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
 
 _METRIC_RE = re.compile(
@@ -88,25 +89,22 @@ def _required_topics(job: JobDescription) -> dict[str, dict[str, Any]]:
 
 
 async def _memory_gaps(
-    db: AsyncSession, *, user_id: UUID, relevant: set[str]
+    db: AsyncSession, *, user_id: UUID, relevant: set[str], as_of: datetime
 ) -> tuple[list[KnowledgeState], dict[str, MemoryIssue]]:
-    states = list(
-        (
-            await db.scalars(
-                select(KnowledgeState).where(
-                    KnowledgeState.user_id == user_id,
-                    KnowledgeState.topic_key.in_(relevant),
-                    KnowledgeState.status.in_(("gap", "at_risk")),
-                )
-            )
-        ).all()
-    )
+    states = [
+        state
+        for state in await current_states(db, user_id=user_id, as_of=as_of)
+        if state.topic_key in relevant and state.status in {"gap", "at_risk"}
+    ]
+    if not states:
+        return [], {}
     issues = list(
         (
             await db.scalars(
                 select(MemoryIssue).where(
                     MemoryIssue.user_id == user_id,
                     MemoryIssue.status.in_(("open", "recurred")),
+                    MemoryIssue.topic_key.in_([state.topic_key for state in states]),
                 )
             )
         ).all()
@@ -299,7 +297,7 @@ async def _build_content(
         for key, topic in TAXONOMY.items()
         if topic.role_category in {direction.category, "behavior"}
     }
-    states, issue_by_topic = await _memory_gaps(db, user_id=user_id, relevant=relevant)
+    states, issue_by_topic = await _memory_gaps(db, user_id=user_id, relevant=relevant, as_of=now)
     topics = _SprintTopics(job.employment_type)
     topics.add_gaps(states, issue_by_topic)
     recent_turns = await _recent_misses(

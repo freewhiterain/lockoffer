@@ -20,7 +20,6 @@ from app.models import (
     InterviewSession,
     InterviewTurn,
     JobDescription,
-    KnowledgeState,
     Resume,
     User,
 )
@@ -63,6 +62,7 @@ from app.services.interview_engine.turn_progress import (
     lock_step,
     require_idle,
 )
+from app.services.memory_engine.current import current_states
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic, topic_mentions
 
 
@@ -166,14 +166,8 @@ async def _candidate_pools(
     pools: dict[str, list[dict[str, Any]]] = defaultdict(list)
     # The memory engine has already applied the direct-evidence gate. A low
     # score on its own, a resume claim or an issue title cannot trigger review.
-    states = await db.execute(
-        select(KnowledgeState.topic_key, KnowledgeState.status).where(
-            KnowledgeState.user_id == user_id,
-            KnowledgeState.status.in_(("gap", "at_risk")),
-        )
-    )
-    for state in states:
-        if state.topic_key not in TAXONOMY:
+    for state in await current_states(db, user_id=user_id, as_of=datetime.now(UTC)):
+        if state.topic_key not in TAXONOMY or state.status not in {"gap", "at_risk"}:
             continue
         pools["memory"].append(
             {

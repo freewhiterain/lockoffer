@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 
 from app.core.config import get_settings
-from app.providers.llm import OpenAICompatibleProvider, create_llm_provider
+from app.providers.llm import GRADING_TIMEOUT_SECONDS, OpenAICompatibleProvider, create_llm_provider
 from scripts.interview_bench.grading import Observation, grade
 from scripts.interview_bench.metrics import check_repeatability, compare_answers, summarize
 from scripts.interview_bench.suite import ROOT, Group, fingerprint
@@ -131,7 +131,8 @@ async def run_live(
         )
     )
     async with httpx.AsyncClient(
-        timeout=12, event_hooks={"request": [calls.sent], "response": [calls.received]}
+        timeout=httpx.Timeout(GRADING_TIMEOUT_SECONDS, connect=8.0, pool=5.0),
+        event_hooks={"request": [calls.sent], "response": [calls.received]},
     ) as client:
         provider = create_llm_provider(settings, http_client=client)
         if not isinstance(provider, OpenAICompatibleProvider):

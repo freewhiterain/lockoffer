@@ -120,6 +120,55 @@ async def test_unresponsive_engines_keep_local_and_useful_only(
     assert saved.fetched_at == previous_fetch
 
 
+async def test_contribution_requires_reconfirmation_after_another_tab_votes(
+    client, db_session, api_user
+):
+    row = _candidate(api_user, "如何衡量玩家的留存率？", "useful")
+    db_session.add(row)
+    await db_session.commit()
+    url = f"{CANDIDATES}/{row.id}"
+
+    async def preview():
+        [item] = (await client.get(CANDIDATES)).json()["data"]["items"]
+        assert not item["shared"]
+        return {key: item[key] for key in ("question_text", "url", "feedback")}
+
+    displayed = await preview()
+    assert displayed["feedback"] == "useful"
+    await client.put(f"{url}/feedback", json={"feedback": "incorrect"})
+    share = f"{url}/contribution"
+    _assert_error(await client.put(share, json={"enabled": True}), 400, 40001)
+    stale = await client.put(share, json={"enabled": True, "displayed": displayed})
+    _assert_error(stale, 409, 40901)
+    latest = await preview()
+    assert latest["feedback"] == "incorrect"
+    confirmed = await client.put(share, json={"enabled": True, "displayed": latest})
+    assert confirmed.json()["data"]["shared"] is True
+
+
+@pytest.mark.parametrize(
+    ("attr", "replacement"),
+    [("question_text", "如何衡量玩家的留存率?"), ("source_url", "https://example.org/new")],
+)
+async def test_contribution_rechecks_exact_question_and_source(
+    client, db_session, api_user, attr, replacement
+):
+    row = _candidate(api_user, "如何衡量玩家的留存率？", "useful")
+    db_session.add(row)
+    await db_session.commit()
+    [item] = (await client.get(CANDIDATES)).json()["data"]["items"]
+    displayed = {key: item[key] for key in ("question_text", "url", "feedback")}
+    setattr(row, attr, replacement)
+    await db_session.commit()
+    rejected = await client.put(
+        f"{CANDIDATES}/{row.id}/contribution", json={"enabled": True, "displayed": displayed}
+    )
+    _assert_error(rejected, 409, 40901)
+    await db_session.refresh(row)
+    assert getattr(row, attr) == replacement
+    assert row.feedback == "useful" and row.shared_at is None
+
+
 async def test_rejected_feedback_and_reviewed_contribution_preserve_private_vote(
     client, db_session, api_user
 ):
@@ -132,8 +181,16 @@ async def test_rejected_feedback_and_reviewed_contribution_preserve_private_vote
     url = f"{CANDIDATES}/{row.id}"
     invalid = await client.put(f"{url}/feedback", json={"feedback": None, "shared": True})
     _assert_error(invalid, 400, 40001)
-    rejected = await client.put(f"{url}/contribution", json={"enabled": True})
+    displayed = {
+        "question_text": row.question_text,
+        "url": row.source_url,
+        "feedback": row.feedback,
+    }
+    rejected = await client.put(
+        f"{url}/contribution", json={"enabled": True, "displayed": displayed}
+    )
     _assert_error(rejected, 409, 40901)
+    assert "已完成审核" in rejected.json()["message"]
     await db_session.refresh(row)
     assert row.feedback == "useful" and row.shared_at is None
     inventory = await client.get(CANDIDATES, params={"shared_only": True})

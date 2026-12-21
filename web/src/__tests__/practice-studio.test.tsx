@@ -118,6 +118,72 @@ describe("面试题库", () => {
       ["/api/v1/interviews/question-bank/candidates/q/feedback", { feedback: "useful" }],
     ]);
   });
+  it("贡献只发送确认时所见的题目、来源和评价，撤回无需快照", async () => {
+    const user = userEvent.setup();
+    const displayed = {
+      question_text: "如何同步设备？", url: "https://example.org/device", feedback: "useful",
+    };
+    const writes: unknown[] = [];
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "PUT" && path.endsWith("/candidates/q/contribution")) {
+        const body = JSON.parse(String(init.body));
+        writes.push(body);
+        return ok({ shared: body.enabled });
+      }
+      return ok({
+        items: [{ source_id: "q", title: "原文", ...displayed, shared: writes.length === 1 }],
+        total: 1, page: 1, page_size: 10,
+      });
+    });
+    nav.params.set("tab", "personal");
+    render(<QuestionBankPage />);
+    await user.click(await screen.findByText("贡献到审核池"));
+    await user.click(screen.getByText("保留私有"));
+    expect(writes).toEqual([]);
+    await user.click(screen.getByText("贡献到审核池"));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent(displayed.question_text);
+    expect(dialog).toHaveTextContent("example.org");
+    expect(dialog).toHaveTextContent("有用");
+    await user.click(screen.getByText("确认贡献"));
+    await user.click(await screen.findByText("撤回贡献"));
+    await screen.findByText("贡献到审核池");
+    expect(writes).toEqual([{ enabled: true, displayed }, { enabled: false }]);
+  });
+  it("其他标签页更改评价后，刷新个人题库并重新确认才会贡献新内容", async () => {
+    const user = userEvent.setup();
+    const old = { question_text: "原题", url: "https://old.example.org/q", feedback: "useful" };
+    const latest = { question_text: "新题", url: "https://new.example.org/q", feedback: "incorrect" };
+    const writes: unknown[] = [];
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "PUT" && path.endsWith("/candidates/q/contribution")) {
+        writes.push(JSON.parse(String(init.body)));
+        return writes.length === 1
+          ? Response.json({ code: 40901, message: "题目、来源或评价已变化，请重新查题并确认评价" }, { status: 409 })
+          : ok({ shared: true });
+      }
+      return ok({
+        items: [{ source_id: "q", title: "原文", ...(writes.length ? latest : old), shared: writes.length === 2 }],
+        total: 1, page: 1, page_size: 10,
+      });
+    });
+    nav.params.set("tab", "personal");
+    render(<QuestionBankPage />);
+    await user.click(await screen.findByText("贡献到审核池"));
+    await user.click(screen.getByText("确认贡献"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("题目、来源或评价已变化");
+    expect(screen.queryByText("确认贡献")).toBeNull();
+    await user.click(screen.getByText("刷新个人题库"));
+    await user.click(await screen.findByText("贡献到审核池"));
+    expect(writes).toEqual([{ enabled: true, displayed: old }]);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("新题");
+    expect(dialog).toHaveTextContent("new.example.org");
+    expect(dialog).toHaveTextContent("有误");
+    await user.click(screen.getByText("确认贡献"));
+    await screen.findByText("撤回贡献");
+    expect(writes).toEqual([{ enabled: true, displayed: old }, { enabled: true, displayed: latest }]);
+  });
 });
 
 describe("模拟面试", () => {

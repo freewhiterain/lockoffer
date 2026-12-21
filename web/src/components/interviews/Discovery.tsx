@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { ExternalLink, Globe2, Search, ThumbsUp, Flag, EyeOff, RotateCcw } from "lucide-react";
-import { apiRequest } from "@/lib/api";
+import { ApiError, apiRequest } from "@/lib/api";
 import { formatShortDate } from "@/lib/format";
 import { Dialog, Loading, Notice } from "@/components/kit";
 import { Pager, post, useData, useTask, type Result } from "./shared";
@@ -18,6 +18,7 @@ const sources = {
   reviewed_practice: "审核练习",
 };
 type Vote = keyof typeof labels;
+type ContributionPreview = { question_text: string; url: string; feedback: Vote };
 type Question = {
   source_id: string;
   source_type?: keyof typeof sources;
@@ -40,9 +41,11 @@ const put = <T,>(id: string, action: string, body: unknown) =>
 function Candidate({ item, onChange }: { item: Question; onChange?: () => void }) {
   const [feedback, setFeedback] = useState(item.feedback);
   const [shared, setShared] = useState(!!item.shared);
-  const [confirm, setConfirm] = useState(false);
-  const { busy, error, run } = useTask();
+  const [displayed, setDisplayed] = useState<ContributionPreview>();
+  const [conflict, setConflict] = useState(false);
+  const { busy, error, run, clearError } = useTask();
   const id = item.source_id;
+  const url = item.url && /^https?:\/\//i.test(item.url) && URL.canParse(item.url) ? item.url : undefined;
   const vote = (value: Vote | null) =>
     run(async () => {
       const result = await put<{ feedback: Vote | null }>(id, "feedback", { feedback: value });
@@ -50,13 +53,24 @@ function Candidate({ item, onChange }: { item: Question; onChange?: () => void }
       setShared(false);
       onChange?.();
     });
-  const contribute = (enabled: boolean) =>
+  const contribute = (preview?: ContributionPreview) =>
     run(async () => {
-      const result = await put<{ shared: boolean }>(id, "contribution", { enabled });
-      setShared(result.shared);
-      setConfirm(false);
+      const body = preview ? { enabled: true, displayed: preview } : { enabled: false };
+      try {
+        const result = await put<{ shared: boolean }>(id, "contribution", body);
+        setShared(result.shared);
+      } catch (err) {
+        if (preview && err instanceof ApiError && err.status === 409) setConflict(true);
+        throw err;
+      }
+      setDisplayed(undefined);
       onChange?.();
     });
+  const closePreview = () => {
+    if (busy) return;
+    setDisplayed(undefined);
+    if (conflict) onChange?.();
+  };
   const web = !item.source_type || item.source_type === "web";
   return (
     <article className={s.item}>
@@ -65,8 +79,8 @@ function Candidate({ item, onChange }: { item: Question; onChange?: () => void }
         {item.fetched_at && <small className="muted">{formatShortDate(item.fetched_at)}</small>}
       </div>
       <h3>{item.question_text}</h3>
-      {item.url && /^https?:\/\//i.test(item.url) ? (
-        <a className={s.link} href={item.url} target="_blank" rel="noreferrer">
+      {url ? (
+        <a className={s.link} href={url} target="_blank" rel="noreferrer">
           {item.title || "原始来源"}
           <ExternalLink size={14} />
         </a>
@@ -104,35 +118,51 @@ function Candidate({ item, onChange }: { item: Question; onChange?: () => void }
               撤销评价
             </button>
           )}
-          {feedback && onChange && (
+          {onChange && (shared || (feedback && url)) && (
             <button
               className={s.link}
               disabled={busy}
-              onClick={() => (shared ? contribute(false) : setConfirm(true))}
+              onClick={() => {
+                if (shared) return contribute();
+                if (feedback && url) {
+                  clearError();
+                  setDisplayed({ question_text: item.question_text, url, feedback });
+                }
+              }}
             >
               {shared ? "撤回贡献" : "贡献到审核池"}
             </button>
           )}
         </div>
       )}
-      {error && !confirm && <Notice>{error}</Notice>}
-      {confirm && (
-        <Dialog title="确认贡献这道题？" onClose={() => !busy && setConfirm(false)}>
+      {error && !displayed && <Notice>{error}</Notice>}
+      {displayed && (
+        <Dialog title="确认贡献这道题？" onClose={closePreview}>
           <div className="stack">
-            <p>{item.question_text}</p>
+            <p>{displayed.question_text}</p>
+            <a className={s.link} href={displayed.url} target="_blank" rel="noreferrer">
+              {new URL(displayed.url).hostname}
+              <ExternalLink size={14} />
+            </a>
             <p className="muted">
-              共享题目、来源域名和当前评价「{feedback && labels[feedback]}
+              共享题目、来源域名和当前评价「{labels[displayed.feedback]}
               」供汇总审核。可以随时撤回，已独立编写的正式题会保留。
             </p>
             {error && <Notice>{error}</Notice>}
-            <div className="row">
-              <button className="button secondary" onClick={() => setConfirm(false)} disabled={busy}>
-                保留私有
+            {conflict ? (
+              <button className="button" onClick={closePreview} disabled={busy}>
+                刷新个人题库
               </button>
-              <button className="button" onClick={() => contribute(true)} disabled={busy}>
-                确认贡献
-              </button>
-            </div>
+            ) : (
+              <div className="row">
+                <button className="button secondary" onClick={closePreview} disabled={busy}>
+                  保留私有
+                </button>
+                <button className="button" onClick={() => contribute(displayed)} disabled={busy}>
+                  确认贡献
+                </button>
+              </div>
+            )}
           </div>
         </Dialog>
       )}

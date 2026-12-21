@@ -62,12 +62,23 @@ async def test_private_inventory_and_explicit_consent_are_owner_only(client, sea
     assert not item["shared"] and "user_id" not in item
     url = f"{index}/{item['source_id']}"
     share = url + "/contribution"
-    assert (await client.put(share, headers=b, json={"enabled": True})).status_code == 404
-    assert (await client.put(share, headers=a, json={"enabled": True})).status_code == 409
-    for body in ({"enabled": 1}, {"enabled": True, "text": "伪造题目"}):
-        assert (await client.put(share, headers=a, json=body)).status_code == 400
+    displayed = {
+        "question_text": item["question_text"],
+        "url": item["url"],
+        "feedback": "incorrect",
+    }
+    consent = {"enabled": True, "displayed": displayed}
+    assert (await client.put(share, headers=b, json=consent)).status_code == 404
+    assert (await client.put(share, headers=a, json=consent)).status_code == 409
     await client.put(url + "/feedback", headers=a, json={"feedback": "incorrect"})
-    resp = await client.put(share, headers=a, json={"enabled": True})
+    for body in (
+        {"enabled": True, "displayed": None},
+        {"enabled": True, "displayed": {"feedback": "incorrect"}},
+        {**consent, "enabled": 1},
+        {**consent, "text": "伪造题目"},
+    ):
+        assert (await client.put(share, headers=a, json=body)).status_code == 400
+    resp = await client.put(share, headers=a, json=consent)
     assert resp.json()["data"]["shared"]
 
     async def total(headers):

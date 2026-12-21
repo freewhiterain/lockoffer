@@ -45,6 +45,7 @@ from app.schemas.question_search import (
 )
 from app.schemas.reviews import AudioReviewReport, PostInterviewChecklistBody
 from app.services.interview_engine.candidate_store import (
+    DisplayedVote,
     personal_inventory,
     set_contribution,
     set_feedback,
@@ -534,8 +535,15 @@ async def contribute_candidate(
     db: Database,
 ) -> dict[str, Any]:
     """单独授权汇总当前评价。撤回不删除个人评价和已独立编写的正式题。"""
+    preview = body.displayed
     row = await set_contribution(
-        db, user_id=user.id, candidate_id=candidate_id, enabled=body.enabled
+        db,
+        user_id=user.id,
+        candidate_id=candidate_id,
+        enabled=body.enabled,
+        displayed=DisplayedVote(preview.question_text, preview.url, preview.feedback)
+        if preview
+        else None,
     )
     await db.commit()
     return _success(request, {"source_id": str(row.id), "shared": row.shared_at is not None})

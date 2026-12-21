@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 
 class QuestionDiscovery(BaseModel):
@@ -52,9 +52,25 @@ class CandidateFeedback(BaseModel):
     feedback: Feedback | None = Field(description="有用、不相关或有误，传 null 撤销")
 
 
+class ContributionPreview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question_text: str = Field(min_length=1, max_length=180)
+    url: str = Field(min_length=1, max_length=2048)
+    feedback: Feedback
+
+
 class CandidateContribution(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: StrictBool = Field(description="贡献该题、来源域名和当前评价供汇总审核，可撤回")
+    displayed: ContributionPreview | None = Field(
+        default=None, description="贡献时必填，仅用于核对确认时看到的题目、来源和评价"
+    )
+
+    @model_validator(mode="after")
+    def require_preview(self) -> "CandidateContribution":
+        if self.enabled and self.displayed is None:
+            raise ValueError("请核对题目、来源和评价后再贡献")
+        return self
 
 
 class DiscoveredItem(BaseModel):

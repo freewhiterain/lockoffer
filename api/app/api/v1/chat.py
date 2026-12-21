@@ -26,6 +26,7 @@ from app.schemas.chat import ChatMessageCreateBody, ChatThreadCreateBody
 from app.services import chat_context
 from app.services.interview_engine.chat_questions import QuestionReply, question_reply
 from app.services.rag.chunker import DEFAULT_CHUNK_CHARS
+from app.services.rag.citations import answer_citations
 from app.services.rag.retriever import embed_query, hybrid_search_chunks
 
 router = APIRouter()
@@ -189,10 +190,12 @@ async def get_chat_messages(
 ) -> dict:
     thread = await _owned_thread(db, thread_id=thread_id, user_id=user.id)
     messages, next_before_id = await _history_page(db, thread.id, before_id, limit)
+    # Older replies stored every retrieved candidate. Keep their snapshots intact.
+    citations = [answer_citations(m.content, m.citations_json) for m in messages]
     # Resolve all sources in one read without editing the historical quote snapshots.
     document_ids: set[UUID] = set()
-    for message in messages:
-        for citation in message.citations_json:
+    for references in citations:
+        for citation in references:
             try:
                 document_ids.add(UUID(str(citation.get("document_id"))))
             except ValueError:
@@ -211,11 +214,11 @@ async def get_chat_messages(
                         {**citation, "source_available": citation["document_id"] in available}
                         if "document_id" in citation
                         else citation
-                        for citation in message.citations_json
+                        for citation in references
                     ],
                     "created_at": message.created_at,
                 }
-                for message in messages
+                for message, references in zip(messages, citations, strict=True)
             ],
         },
         request_id=request.state.request_id,
@@ -254,7 +257,7 @@ async def _question_response(
     return _event_response(iter(events))
 
 
-async def _retrieve_citations(
+async def _retrieve_candidates(
     db: AsyncSession,
     user_id: UUID,
     body: ChatMessageCreateBody,
@@ -301,7 +304,7 @@ async def _stream_reply(
     llm: LLMProvider,
     model: str,
     messages: list[dict[str, str]],
-    citations: list[dict[str, str | int]],
+    candidates: list[dict[str, str | int]],
 ) -> AsyncIterator[str]:
     parts: list[str] = []
     try:
@@ -314,6 +317,7 @@ async def _stream_reply(
         content = "".join(parts)
         if not content.strip():
             raise ValueError("The model stream contained no answer")
+        citations = answer_citations(content, candidates)
         assistant_created_at = max(
             datetime.now(UTC), user_message.created_at + timedelta(microseconds=1)
         )
@@ -355,9 +359,11 @@ async def send_chat_message(
 
     reply = await question_reply(db, thread=thread, body=body)
     # A pre-stream 503 can be retried. Do not persist the question until retrieval succeeds.
-    citations = []
+    candidates = []
     if reply is None:
-        citations = await _retrieve_citations(db, user.id, body, referenced_ids, embedding_provider)
+        candidates = await _retrieve_candidates(
+            db, user.id, body, referenced_ids, embedding_provider
+        )
     # Direct replies can share a system clock tick with the request. Keep history
     # ordered by time instead of falling through to a random UUID tie-break.
     now = max(datetime.now(UTC), thread.updated_at + timedelta(microseconds=1))
@@ -393,9 +399,11 @@ async def send_chat_message(
         context=context,
         history=history,
         user_content=body.content,
-        citations=citations,
+        candidates=candidates,
     )
     llm, model = _chat_model(request, user, body, llm)
     # Once streaming begins, keep the user's input even if the model is interrupted.
     await db.commit()
-    return _event_response(_stream_reply(db, thread, user_message, llm, model, messages, citations))
+    return _event_response(
+        _stream_reply(db, thread, user_message, llm, model, messages, candidates)
+    )

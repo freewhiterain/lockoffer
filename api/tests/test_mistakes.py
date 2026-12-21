@@ -7,6 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.security import create_token
 from app.models import InterviewSession, InterviewTurn, User
+from app.providers.embedding import MockEmbeddingProvider
+from app.services.interview_engine.question_bank import upsert_question_bank_items
 
 URL = "/api/v1/interviews/mistakes"
 
@@ -135,6 +137,14 @@ async def test_retry_results_change_actions_without_duplicating_the_turn(
     session = await _session(db_session, user)
     turn = _turn(session, score=74, evaluation_json={"improvements": ["补充场景"]})
     db_session.add(turn)
+    # A single weak answer has not reached the long-term memory review threshold.
+    # Make the original question the only eligible bank item for this topic.
+    await upsert_question_bank_items(
+        db_session,
+        [{"topic_key": turn.topic_key, "question_text": turn.question_text}],
+        embedding_provider=MockEmbeddingProvider(),
+    )
+    _, other_headers = await _user(db_session)
     await db_session.commit()
     (pending,) = (await client.get(URL, headers=headers)).json()["data"]["items"]
     assert pending["status"] == "pending"
@@ -142,6 +152,7 @@ async def test_retry_results_change_actions_without_duplicating_the_turn(
     assert pending["action"]["path"] == f"/api/v1/interviews/turns/{turn.id}/retry/start"
     started = await client.post(pending["action"]["path"], headers=headers)
     assert started.status_code == 200
+    assert started.json()["data"]["initial_question"] == turn.question_text
     submitted = await client.post(
         f"/api/v1/interviews/turns/{turn.id}/retry/submit",
         headers=headers,
@@ -161,6 +172,15 @@ async def test_retry_results_change_actions_without_duplicating_the_turn(
     assert practice.status_code == 201
     (question,) = practice.json()["data"]["turns"]
     assert question["topic_key"] == turn.topic_key
+    assert question["difficulty_level"] == turn.difficulty_level
+    assert question["question_text"] != turn.question_text
+    assert practice.json()["data"]["session"]["blueprint"]["coverage"]["bank_questions"] == 0
+
+    other = await client.post(action["path"], json=action["body"], headers=other_headers)
+    assert other.status_code == 201
+    (fresh,) = other.json()["data"]["turns"]
+    assert fresh["question_text"] == turn.question_text
+    assert other.json()["data"]["session"]["blueprint"]["coverage"]["bank_questions"] == 1
 
 
 async def test_filters_counts_and_stable_paging_including_empty_pages(

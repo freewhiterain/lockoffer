@@ -226,6 +226,8 @@ async def pick_bank_questions_for_slots(
     picked: dict[int, QuestionBankItem] = {}
 
     for slot in slots:
+        # A focused session may follow a single miss, before memory assigns a review angle.
+        needs_fresh_prompt = slot.is_focus or bool(slot.review_angle)
         # A missing level should use a generated prompt at the requested level.
         pool = [
             item
@@ -233,7 +235,7 @@ async def pick_bank_questions_for_slots(
             if item.id not in chosen_ids
             and item.difficulty_level == slot.difficulty_level
             and not contains_answer_hint(item.question_text)
-            and not (slot.review_angle and normalize_term(item.question_text) in recency)
+            and not (needs_fresh_prompt and normalize_term(item.question_text) in recency)
         ]
         if not pool:
             continue

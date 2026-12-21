@@ -140,16 +140,17 @@ def _require_version(current: int, expected_version: int) -> None:
         )
 
 
-async def _validate_job_owner(db: AsyncSession, job_id: UUID | None, user_id: UUID) -> None:
+async def _validate_job_owner(
+    db: AsyncSession, job_id: UUID | None, user_id: UUID, *, lock: bool = False
+) -> None:
     if job_id is None:
         return
-    job = await db.scalar(
-        select(JobDescription.id).where(
-            JobDescription.id == job_id,
-            JobDescription.user_id == user_id,
-        )
+    statement = select(JobDescription.id).where(
+        JobDescription.id == job_id, JobDescription.user_id == user_id
     )
-    if job is None:
+    if lock:
+        statement = statement.with_for_update(read=True, key_share=True)
+    if await db.scalar(statement) is None:
         raise APIError(404, 40401, "关联岗位不存在")
 
 

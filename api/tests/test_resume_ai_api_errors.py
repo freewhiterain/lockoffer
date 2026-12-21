@@ -228,3 +228,54 @@ async def test_failed_structuring_creates_no_import_or_revision(
     _error(await client.post(f"{RESUMES}/import", files=files), 502, 50201)
     extract.assert_awaited_once()
     await _unchanged(db_session, resume)
+
+
+async def _import_for_job(client, job_id):
+    return await client.post(
+        f"{RESUMES}/import",
+        files={"file": ("profile.md", LINE.encode(), "text/markdown")},
+        data={"target_job_id": job_id},
+    )
+
+
+async def test_import_retains_target_job(client, job_id, monkeypatch):
+    extract = AsyncMock(return_value=resume_ai.ResumeContent())
+    monkeypatch.setattr(resume_ai, "extract_resume_content", extract)
+    response = await _import_for_job(client, job_id)
+    assert response.status_code == 201, response.text
+    imported = response.json()["data"]
+    assert imported["target_job_id"] == job_id
+    listed = (await client.get(RESUMES)).json()["data"]
+    saved = next(row for row in listed if row["id"] == imported["id"])
+    assert saved["target_job"]["id"] == job_id
+    extract.assert_awaited_once()
+
+
+async def test_import_denies_foreign_job_before_extraction(
+    client, resume, job_id, db_session, monkeypatch
+):
+    extract = AsyncMock(return_value=resume_ai.ResumeContent())
+    monkeypatch.setattr(resume_ai, "extract_resume_content", extract)
+    other = await client.post(
+        "/api/v1/auth/register",
+        json={"name": "他人", "email": "other@example.com", "password": "ValidPass123"},
+    )
+    client.headers["Authorization"] = "Bearer " + other.json()["data"]["access_token"]
+    for key in (job_id, str(uuid4())):
+        _error(await _import_for_job(client, key), 404, 40401)
+    extract.assert_not_awaited()
+    await _unchanged(db_session, resume)
+
+
+async def test_import_rechecks_job_after_extraction(
+    client, resume, job_id, db_session, monkeypatch
+):
+    async def remove_job(_):
+        job = await db_session.get(JobDescription, UUID(job_id))
+        await db_session.delete(job)
+        await db_session.commit()
+        return resume_ai.ResumeContent()
+
+    monkeypatch.setattr(resume_ai, "extract_resume_content", remove_job)
+    _error(await _import_for_job(client, job_id), 404, 40401)
+    await _unchanged(db_session, resume)

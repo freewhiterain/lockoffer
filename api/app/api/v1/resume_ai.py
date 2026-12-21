@@ -7,7 +7,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Request, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
@@ -17,6 +17,7 @@ from app.api.v1.resumes import (
     _owned_resume,
     _resume_data,
     _resume_plain_text,
+    _validate_job_owner,
 )
 from app.core.config import get_settings
 from app.core.responses import APIError, success_response
@@ -82,7 +83,12 @@ async def import_resume(
     user: CurrentUser,
     db: Database,
     file: Annotated[UploadFile, File()],
+    target_job_id: Annotated[UUID | None, Form()] = None,
 ) -> dict[str, Any]:
+    user_id = user.id
+    await _validate_job_owner(db, target_job_id, user_id)
+    # Do not hold a database connection while parsing and calling the model.
+    await db.commit()
     content_bytes = await file.read(MAX_RESUME_FILE_BYTES + 1)
     await file.close()
     try:
@@ -98,8 +104,10 @@ async def import_resume(
 
     filename = Path(file.filename or "").stem.strip()
     title = (filename or "导入的简历")[:120]
+    await _validate_job_owner(db, target_job_id, user_id, lock=True)
     resume = Resume(
-        user_id=user.id,
+        user_id=user_id,
+        target_job_id=target_job_id,
         title=title,
         template_id="atelier-clean",
         content_json=content.model_dump(mode="json"),
@@ -111,20 +119,7 @@ async def import_resume(
     db.add(make_revision(resume, "从文件导入简历"))
     await db.commit()
     await db.refresh(resume)
-    return _success(
-        request,
-        {
-            "id": str(resume.id),
-            "user_id": str(resume.user_id),
-            "title": resume.title,
-            "template_id": resume.template_id,
-            "target_job_id": None,
-            "content_json": resume.content_json,
-            "style_config": resume.style_config,
-            "version": resume.version,
-            "is_primary": resume.is_primary,
-        },
-    )
+    return _success(request, _resume_data(resume))
 
 
 async def _reference_source_texts(

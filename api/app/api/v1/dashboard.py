@@ -172,15 +172,13 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
         for session in sessions
     ]
 
-    resumes = list(
-        (
-            await db.scalars(
-                select(Resume)
-                .where(Resume.user_id == user.id)
-                .order_by(desc(Resume.is_primary), desc(Resume.updated_at))
-            )
-        ).all()
-    )
+    resume_count, primary_title = (
+        await db.execute(
+            select(
+                func.count(Resume.id), func.max(Resume.title).filter(Resume.is_primary.is_(True))
+            ).where(Resume.user_id == user.id)
+        )
+    ).one()
     stages = await db.scalars(select(Application.stage).where(Application.user_id == user.id))
     metrics = board_metrics(list(stages))
     completed_sessions = int(
@@ -214,8 +212,9 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
     interview_summary = f"已练 {completed_sessions} 场"
     if latest_score is not None:
         interview_summary += f" · 上一场 {latest_score} 分"
+    primary_label = f"主简历 {primary_title}" if primary_title else "未设置主简历"
     resume_summary = (
-        f"{len(resumes)} 份版本 · 主简历 {resumes[0].title}" if resumes else "暂无简历 · 创建第一份"
+        f"{resume_count} 份版本 · {primary_label}" if resume_count else "暂无简历 · 创建第一份"
     )
     library_summary = (
         f"已索引 {documents_count} 份资料" if documents_count else "暂无资料 · 添加复习材料"

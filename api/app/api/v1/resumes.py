@@ -30,6 +30,7 @@ from app.schemas.resume import (
 from app.services.memory_engine.source import upsert_source
 from app.services.memory_recalculation import request_memory_recalculation
 from app.services.resume_export import export_issues
+from app.services.resume_primary import lock_selection, maintain_primary, select_primary
 from app.services.resume_revisions import make_revision, restore_revision, revision_data
 
 router = APIRouter()
@@ -109,6 +110,7 @@ async def _owned_resume(
 ) -> Resume:
     statement = select(Resume).where(Resume.id == resume_id, Resume.user_id == user_id)
     if lock:
+        await lock_selection(db, user_id)
         statement = statement.with_for_update().execution_options(populate_existing=True)
     resume = await db.scalar(statement)
     if resume is None:
@@ -173,6 +175,7 @@ async def _invalidate_resume_sources(
         .values(is_superseded=True)
     )
     if updated_resume is not None:
+        await maintain_primary(db, updated_resume)
         summary_text = _resume_plain_text(updated_resume.content_json)
         if summary_text:
             await upsert_source(
@@ -229,6 +232,15 @@ async def list_resumes(request: Request, user: CurrentUser, db: Database) -> dic
     )
 
 
+async def _create_document(db: AsyncSession, resume: Resume, summary: str) -> None:
+    await lock_selection(db, resume.user_id)
+    await _validate_job_owner(db, resume.target_job_id, resume.user_id, lock=True)
+    await maintain_primary(db, resume)
+    db.add(resume)
+    await db.flush()
+    db.add(make_revision(resume, summary))
+
+
 @router.post("", status_code=201)
 async def create_resume(
     body: ResumeCreateBody,
@@ -236,7 +248,6 @@ async def create_resume(
     user: CurrentUser,
     db: Database,
 ) -> dict[str, Any]:
-    await _validate_job_owner(db, body.target_job_id, user.id)
     resume = Resume(
         user_id=user.id,
         title=body.title,
@@ -246,9 +257,7 @@ async def create_resume(
         style_config=body.style_config.model_dump(mode="json"),
         version=1,
     )
-    db.add(resume)
-    await db.flush()
-    db.add(make_revision(resume, "创建简历"))
+    await _create_document(db, resume, "创建简历")
     await db.commit()
     await db.refresh(resume)
     return _success(request, _resume_data(resume))
@@ -285,6 +294,22 @@ async def get_resume(
         for item in suggestions
     ]
     return _success(request, data)
+
+
+@router.put("/{resume_id}/primary")
+async def choose_primary_resume(
+    resume_id: UUID,
+    request: Request,
+    user: CurrentUser,
+    db: Database,
+    background_tasks: BackgroundTasks,
+) -> dict[str, Any]:
+    resume = await _owned_resume(db, resume_id, user.id, lock=True)
+    if await select_primary(db, resume):
+        await request_memory_recalculation(db, user.id, background_tasks=background_tasks)
+        await db.commit()
+        await db.refresh(resume)
+    return _success(request, _resume_data(resume))
 
 
 @router.patch("/{resume_id}")
@@ -370,6 +395,7 @@ async def delete_resume(
         user.id,
         background_tasks=background_tasks,
     )
+    await maintain_primary(db, resume, deleting=True)
     await db.delete(resume)
     await db.commit()
     return _success(request, {"deleted": True})

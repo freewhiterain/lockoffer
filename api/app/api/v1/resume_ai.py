@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from app.api.v1.auth import CurrentUser, Database
 from app.api.v1.resumes import (
+    _create_document,
     _invalidate_resume_sources,
     _owned_resume,
     _resume_data,
@@ -104,7 +105,6 @@ async def import_resume(
 
     filename = Path(file.filename or "").stem.strip()
     title = (filename or "导入的简历")[:120]
-    await _validate_job_owner(db, target_job_id, user_id, lock=True)
     resume = Resume(
         user_id=user_id,
         target_job_id=target_job_id,
@@ -114,9 +114,7 @@ async def import_resume(
         style_config=ResumeStyleConfig().model_dump(mode="json"),
         version=1,
     )
-    db.add(resume)
-    await db.flush()
-    db.add(make_revision(resume, "从文件导入简历"))
+    await _create_document(db, resume, "从文件导入简历")
     await db.commit()
     await db.refresh(resume)
     return _success(request, _resume_data(resume))

@@ -5,7 +5,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowRight, Clock, RotateCcw } from "lucide-react";
 import { Dialog, Loading, Notice } from "@/components/kit";
+import { ApiError } from "@/lib/api";
 import { formatShortDate } from "@/lib/format";
+import type { InterviewSessionPayload, InterviewTurn } from "@/lib/types";
 import { Pager, post, type Result, useData, useTask } from "./shared";
 import s from "./practice.module.css";
 
@@ -33,31 +35,132 @@ type QueueItem = {
   mastery_score: number;
 };
 type Comparison = {
+  turn_id?: string;
   retry_score: number;
-  diff_summary: string;
+  diff_summary: string | null;
   initial_answer: string;
   retry_answer: string;
-  retry_evaluation: { improvements: string[] };
+  retry_evaluation?: unknown;
 };
-function Retry({ item, close }: { item: Mistake; close: () => void }) {
+
+function savedComparison(turn?: InterviewTurn): Comparison | undefined {
+  if (
+    typeof turn?.retry_answer_text !== "string" || !turn.retry_answer_text.trim() ||
+    typeof turn.answer_text !== "string" || typeof turn.retry_score !== "number"
+  ) return;
+  return {
+    turn_id: turn.id,
+    retry_score: turn.retry_score,
+    diff_summary: turn.retry_diff_summary,
+    initial_answer: turn.answer_text,
+    retry_answer: turn.retry_answer_text,
+    retry_evaluation: turn.evaluation?.retry_evaluation,
+  };
+}
+
+function improvements(evaluation: unknown) {
+  if (!evaluation || typeof evaluation !== "object" || !("improvements" in evaluation)) return [];
+  const tips = evaluation.improvements;
+  return Array.isArray(tips) ? tips.filter((tip): tip is string => typeof tip === "string") : [];
+}
+
+function Retry({ item, close }: { item: Mistake; close: (completed: boolean) => void }) {
   const path = "/interviews/turns/" + item.turn_id + "/retry";
   const [answer, setAnswer] = useState("");
-  const [question, setQuestion] = useState("");
-  const [result, setResult] = useState<Comparison>();
+  const [localQuestion, setLocalQuestion] = useState("");
+  const [confirmed, setConfirmed] = useState<Comparison>();
+  const [checking, setChecking] = useState<"start" | "submit">();
   const { run, error, busy } = useTask();
+  const history = item.status !== "pending";
+  const querying = history || !!checking;
+  const snapshot = useData<InterviewSessionPayload>(
+    querying ? "/interviews/sessions/" + item.session_id : null,
+  );
+  const session = snapshot.data;
+  const turn = session?.session?.id === item.session_id && Array.isArray(session.turns)
+    ? session.turns.find((row) => row?.id === item.turn_id)
+    : undefined;
+  const question = turn?.retry_question_text || localQuestion;
+  const result = confirmed ?? savedComparison(turn);
+  const tips = improvements(result?.retry_evaluation);
+  const differentDraft = result && answer.trim() && result.retry_answer.trim() !== answer.trim();
+  const loading = querying && !snapshot.error && session === undefined;
+  const pending = !history && turn?.retry_answer_text === null && turn.retry_score === null;
+  const readError = snapshot.error || (
+    session !== undefined && !pending && !result ? "未找到这道题的完整二刷记录。" : ""
+  );
+  const blocked = busy || loading || !!readError;
+
+  function attempt(step: "start" | "submit") {
+    if (blocked || history || result) return;
+    void run(async () => {
+      try {
+        if (step === "start") {
+          const data = await post<{ turn_id?: string; retry_question_text: string }>(path + "/start");
+          if (data?.retry_question_text?.trim() && (!data.turn_id || data.turn_id === item.turn_id)) {
+            setLocalQuestion(data.retry_question_text);
+            return;
+          }
+        } else {
+          const { comparison } = await post<{ comparison: Comparison }>(path + "/submit", {
+            answer_text: answer.trim(),
+          });
+          if (
+            typeof comparison?.retry_score === "number" &&
+            typeof comparison.initial_answer === "string" &&
+            comparison.retry_answer === answer.trim() &&
+            (!comparison.turn_id || comparison.turn_id === item.turn_id)
+          ) return setConfirmed(comparison);
+        }
+      } catch (cause) {
+        // 50301 explicitly means grading failed before the answer was saved.
+        if (cause instanceof ApiError && (
+          cause.code === 50301 || (cause.status < 500 && ![408, 409].includes(cause.status))
+        )) throw cause;
+      }
+      // A lost receipt or another tab may have consumed this one-time retry.
+      // Only read the session until the user explicitly chooses to write again.
+      if (step === "submit") setLocalQuestion(question);
+      setChecking(step);
+      snapshot.reload();
+    });
+  }
+
+  const dismiss = () => !busy && close(!!result);
   return (
-    <Dialog title={"二刷 · " + item.topic_label} onClose={() => !busy && close()} wide>
+    <Dialog title={"二刷 · " + item.topic_label} onClose={dismiss} wide>
       <div className="stack">
         <div className={s.callout}>
           <small>初答 {item.initial_score} 分</small>
-          <p>{item.question_text}</p>
+          <p className={s.answer}>{item.question_text}</p>
         </div>
         {error && <Notice>{error}</Notice>}
+        {loading && <Loading />}
+        {readError && <Notice retry={snapshot.reload}>{readError}</Notice>}
+        {!result && !blocked && !error && checking && (
+          checking === "submit" ? (
+            <Notice retry={snapshot.reload}>
+              暂未查到二刷结果，草稿已保留。可重试查询，确认后再提交。
+            </Notice>
+          ) : !question && (
+            <Notice retry={snapshot.reload}>暂未查到二刷题目，可重试查询或重新生成。</Notice>
+          )
+        )}
         {result ? (
           <>
+            {differentDraft && (
+              <>
+                <Notice>这道题已保存了不同的二刷回答。下方对比使用已保存的回答。</Notice>
+                <details>
+                  <summary>查看本次草稿</summary>
+                  <p className={s.answer}>{answer}</p>
+                </details>
+              </>
+            )}
             <div className={s.callout}>
               <strong>重答 {result.retry_score} 分</strong>
-              {result.diff_summary}
+              {question && <p className={s.answer}>{question}</p>}
+              {result.diff_summary && <p>{result.diff_summary}</p>}
             </div>
             <div className={s.pair}>
               <div>
@@ -69,32 +172,25 @@ function Retry({ item, close }: { item: Mistake; close: () => void }) {
                 <p className={s.answer}>{result.retry_answer}</p>
               </div>
             </div>
-            {result.retry_evaluation?.improvements?.length > 0 && (
+            {tips.length > 0 && (
               <div className="stack">
                 <h3>下次可以这样改</h3>
-                {result.retry_evaluation.improvements.map((value, i) => (
+                {tips.map((value, i) => (
                   <p key={i}>{value}</p>
                 ))}
               </div>
             )}
-            <button className="button" onClick={close}>
+            <button className="button" onClick={dismiss}>
               回到错题本
             </button>
           </>
-        ) : !question ? (
+        ) : history ? null : !question ? (
           <>
             <p>换一种问法，试着讲清你如何做出判断、采取行动和验证结果。每题可二刷一次。</p>
             <button
               className="button"
-              disabled={busy}
-              onClick={() =>
-                run(async () =>
-                  setQuestion(
-                    (await post<{ retry_question_text: string }>(path + "/start"))
-                      .retry_question_text,
-                  ),
-                )
-              }
+              disabled={blocked}
+              onClick={() => attempt("start")}
             >
               {busy ? "出题中…" : "生成二刷题"}
             </button>
@@ -104,12 +200,7 @@ function Retry({ item, close }: { item: Mistake; close: () => void }) {
             className="stack"
             onSubmit={(e) => {
               e.preventDefault();
-              void run(async () => {
-                const response = await post<{ comparison: Comparison }>(path + "/submit", {
-                  answer_text: answer.trim(),
-                });
-                setResult(response.comparison);
-              });
+              if (answer.trim()) attempt("submit");
             }}
           >
             <h3>{question}</h3>
@@ -117,6 +208,7 @@ function Retry({ item, close }: { item: Mistake; close: () => void }) {
               你的回答
               <textarea
                 autoFocus
+                disabled={busy || loading}
                 rows={6}
                 required
                 maxLength={10000}
@@ -124,7 +216,7 @@ function Retry({ item, close }: { item: Mistake; close: () => void }) {
                 onChange={(e) => setAnswer(e.target.value)}
               />
             </label>
-            <button className="button" disabled={busy || !answer.trim()}>
+            <button className="button" disabled={blocked || !answer.trim()}>
               {busy ? "正在比较…" : "提交并对比"}
             </button>
           </form>
@@ -190,7 +282,12 @@ function Mistakes({ start, busy }: { start: (body: unknown) => void; busy: boole
                       <RotateCcw size={15} />
                       二刷这道题
                     </button>
-                  ) : item.action?.body ? (
+                  ) : (
+                    <button className="button secondary" onClick={() => setRetry(item)}>
+                      查看二刷对比
+                    </button>
+                  )}
+                  {item.status !== "pending" && item.action?.body ? (
                     <button
                       className="button"
                       disabled={busy}
@@ -213,9 +310,10 @@ function Mistakes({ start, busy }: { start: (body: unknown) => void; busy: boole
       {retry && (
         <Retry
           item={retry}
-          close={() => {
+          close={(completed) => {
             setRetry(undefined);
-            if (data?.items.length === 1 && page > 1) setPage(page - 1);
+            if (retry.status !== "pending") return;
+            if (completed && data?.items.length === 1 && page > 1) setPage(page - 1);
             else reload();
           }}
         />

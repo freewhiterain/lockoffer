@@ -41,6 +41,7 @@ def test_user_model_matches_documented_schema() -> None:
         "target_role",
         "target_level",
         "preferences",
+        "offer_weights",
         "created_at",
         "updated_at",
     }
@@ -58,6 +59,10 @@ def test_user_model_matches_documented_schema() -> None:
     assert User.__table__.c.target_level.server_default.arg.text == "'junior'"
     assert isinstance(User.__table__.c.preferences.type, JSONB)
     assert User.__table__.c.preferences.nullable is False
+    weights = User.__table__.c.offer_weights
+    assert isinstance(weights.type, JSONB)
+    assert weights.nullable is False
+    assert weights.server_default.arg.text == "'{}'::jsonb"
 
 
 def test_async_job_model_matches_documented_schema() -> None:

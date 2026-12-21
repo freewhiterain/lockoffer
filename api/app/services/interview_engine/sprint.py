@@ -28,7 +28,6 @@ from app.services.interview_engine.blueprint import (
     plan_blueprint,
 )
 from app.services.interview_engine.directions import resolve_direction
-from app.services.interview_engine.schedule import time_until_interview
 from app.services.interview_engine.sprint_evidence import extract_resume_metrics
 from app.services.memory_engine.current import current_states
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
@@ -276,10 +275,6 @@ async def _build_content(
     user_id: UUID,
 ) -> SprintPackContent:
     now = datetime.now(UTC)
-    remaining = await time_until_interview(
-        db, user_id=user_id, application_id=application.id, now=now
-    )
-    hours_until = int(remaining.total_seconds() // 3600) if remaining is not None else None
     direction = resolve_direction(
         job_category=job.role_category,
         job_title=job.title,
@@ -315,7 +310,6 @@ async def _build_content(
             "company": job.company,
             "job_title": job.title,
             "generated_at": now,
-            "hours_until_interview": hours_until,
             "top_questions": top_questions,
             "rescue_cards": rescue_cards,
             "resume_metrics": resume_metrics,

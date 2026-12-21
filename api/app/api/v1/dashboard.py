@@ -3,9 +3,10 @@ from __future__ import annotations
 import math
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import and_, desc, func, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import CurrentUser
@@ -13,9 +14,7 @@ from app.core.database import get_db_session
 from app.core.responses import APIError, success_response
 from app.models import (
     Application,
-    InterviewSchedule,
     InterviewSession,
-    JobDescription,
     KnowledgeEdge,
     KnowledgeState,
     LibraryDocument,
@@ -24,7 +23,7 @@ from app.models import (
     MemorySource,
     Resume,
 )
-from app.services.application_board import board_metrics
+from app.services.application_board import board_metrics, upcoming_interviews
 from app.services.memory_engine.corrections import public_evidence_ids
 from app.services.memory_engine.current import current_observations, current_states
 from app.services.memory_engine.gate import STATUS_LABELS
@@ -51,9 +50,23 @@ def _state_payload(state: KnowledgeState) -> dict[str, Any]:
     }
 
 
-def _hours_left(start_at: datetime, now: datetime) -> int:
-    normalized = start_at if start_at.tzinfo else start_at.replace(tzinfo=UTC)
-    return max(0, math.ceil((normalized - now).total_seconds() / 3600))
+async def _next_interview(db: AsyncSession, user_id: UUID, now: datetime):
+    upcoming = upcoming_interviews(user_id=user_id, now=now).subquery()
+    count = func.count().filter(upcoming.c.start_at <= now + timedelta(days=7)).over()
+    query = (
+        select(upcoming, count.label("week_count"))
+        # On a time tie, prefer the interview with an actionable sprint link.
+        .order_by(upcoming.c.start_at, upcoming.c.application_id.is_(None), upcoming.c.event_id)
+        .limit(1)
+    )
+    return (await db.execute(query)).first()
+
+
+def _countdown(minutes_left: int) -> str:
+    hours, minutes = divmod(minutes_left, 60)
+    if not hours:
+        return f"{minutes} 分钟"
+    return f"{hours} 小时 {minutes} 分钟" if minutes else f"{hours} 小时"
 
 
 @router.get("/overview")
@@ -70,63 +83,29 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
         or 0
     )
 
-    nearest_schedule = (
-        await db.execute(
-            select(
-                InterviewSchedule.start_at,
-                InterviewSchedule.title,
-                Application.id.label("application_id"),
-                JobDescription.company,
-                func.count()
-                .filter(InterviewSchedule.start_at < now + timedelta(days=7))
-                .over()
-                .label("week_count"),
-            )
-            .outerjoin(
-                Application,
-                and_(
-                    Application.id == InterviewSchedule.application_id,
-                    Application.user_id == user.id,
-                ),
-            )
-            .outerjoin(
-                JobDescription,
-                and_(
-                    JobDescription.id == Application.job_id,
-                    JobDescription.user_id == user.id,
-                ),
-            )
-            .where(
-                InterviewSchedule.user_id == user.id,
-                InterviewSchedule.event_type == "interview",
-                InterviewSchedule.status == "upcoming",
-                InterviewSchedule.start_at >= now,
-            )
-            # On a time tie, prefer the interview with an actionable sprint link.
-            .order_by(
-                InterviewSchedule.start_at,
-                Application.id.is_(None),
-                InterviewSchedule.id,
-            )
-            .limit(1)
-        )
-    ).first()
+    nearest_schedule = await _next_interview(db, user.id, now)
     urgent_interview = None
     schedule_summary = "暂无面试安排 · 查看日程"
+    schedule_href = "/schedule"
     if nearest_schedule is not None:
-        hours_left = _hours_left(nearest_schedule.start_at, now)
+        minutes_left = math.ceil((nearest_schedule.start_at - now) / timedelta(minutes=1))
+        hours_left = math.ceil(minutes_left / 60)
         application_id = nearest_schedule.application_id
+        label = nearest_schedule.company or nearest_schedule.title
+        schedule_href = f"/schedule?event_id={nearest_schedule.event_id}"
         schedule_summary = (
-            f"{hours_left}h 后{nearest_schedule.company or '待定公司'} · "
-            f"未来 7 天共 {nearest_schedule.week_count} 场"
+            f"{_countdown(minutes_left)}后 · {label} · 未来 7 天共 {nearest_schedule.week_count} 场"
         )
         if hours_left <= 72:
             urgent_interview = {
+                "event_id": str(nearest_schedule.event_id),
+                "start_at": nearest_schedule.start_at,
                 "application_id": str(application_id) if application_id else None,
                 "company": nearest_schedule.company,
                 "title": nearest_schedule.title,
                 "hours_left": hours_left,
-                "sprint_href": f"/sprint/{application_id}" if application_id else "/sprint",
+                "minutes_left": minutes_left,
+                "sprint_href": f"/sprint/{application_id}" if application_id else schedule_href,
             }
 
     completed = (
@@ -216,7 +195,7 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
         "schedule": {
             "label": "面试日程",
             "summary": schedule_summary,
-            "href": "/schedule",
+            "href": schedule_href,
         },
         "interviews": {
             "label": "模拟面试",

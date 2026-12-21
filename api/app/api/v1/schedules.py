@@ -29,7 +29,7 @@ def _schedule_data(
 ) -> dict[str, Any]:
     return {
         "id": str(schedule.id),
-        "application_id": str(schedule.application_id) if schedule.application_id else None,
+        "application_id": str(application.id) if application else None,
         "title": schedule.title,
         "event_type": schedule.event_type,
         "start_at": schedule.start_at,
@@ -152,10 +152,22 @@ def _schedule_query(user_id: UUID):
     )
 
 
-async def _schedule_with_relations(db, schedule: InterviewSchedule) -> dict[str, Any]:
-    query = _schedule_query(schedule.user_id).where(InterviewSchedule.id == schedule.id)
-    event, application, job, has_pack = (await db.execute(query)).one()
+async def _schedule_with_relations(db, *, user_id: UUID, schedule_id: UUID) -> dict[str, Any]:
+    query = _schedule_query(user_id).where(InterviewSchedule.id == schedule_id)
+    row = (await db.execute(query)).one_or_none()
+    if row is None:
+        raise APIError(404, 40401, "日程不存在")
+    event, application, job, has_pack = row
     return _schedule_data(event, application, job, has_sprint_pack=has_pack)
+
+
+@router.get("/{schedule_id}")
+async def read_schedule(
+    schedule_id: UUID, request: Request, user: CurrentUser, db: Database
+) -> dict[str, Any]:
+    return _success(
+        request, await _schedule_with_relations(db, user_id=user.id, schedule_id=schedule_id)
+    )
 
 
 @router.get("")
@@ -217,7 +229,9 @@ async def create_schedule(
     db.add(schedule)
     await db.commit()
     await db.refresh(schedule)
-    return _success(request, await _schedule_with_relations(db, schedule))
+    return _success(
+        request, await _schedule_with_relations(db, user_id=user.id, schedule_id=schedule.id)
+    )
 
 
 @router.patch("/{schedule_id}")
@@ -252,7 +266,9 @@ async def patch_schedule(
         setattr(schedule, field, getattr(body, field))
     await db.commit()
     await db.refresh(schedule)
-    return _success(request, await _schedule_with_relations(db, schedule))
+    return _success(
+        request, await _schedule_with_relations(db, user_id=user.id, schedule_id=schedule.id)
+    )
 
 
 @router.delete("/{schedule_id}")

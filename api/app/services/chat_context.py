@@ -7,14 +7,13 @@ from math import ceil
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
     Application,
     ChatMessage,
     ChatThread,
-    InterviewSchedule,
     JobDescription,
     MemoryIssue,
     User,
@@ -23,6 +22,7 @@ from app.services.interview_engine.review_signals import (
     latest_interview,
     open_memory_issues,
 )
+from app.services.interview_engine.schedule import next_interview_at
 
 
 def suggestions(user: User, issues: list[MemoryIssue]) -> list[str]:
@@ -44,16 +44,9 @@ def suggestions(user: User, issues: list[MemoryIssue]) -> list[str]:
 
 async def _application(db: AsyncSession, user_id: UUID, application_id: UUID) -> dict | None:
     now = datetime.now(UTC)
-    next_interview = (
-        select(func.min(InterviewSchedule.start_at))
-        .where(
-            InterviewSchedule.user_id == user_id,
-            InterviewSchedule.application_id == application_id,
-            InterviewSchedule.status == "upcoming",
-            InterviewSchedule.start_at >= now,
-        )
-        .scalar_subquery()
-    )
+    next_interview = next_interview_at(
+        user_id=user_id, application_id=application_id, now=now
+    ).scalar_subquery()
     query = (
         select(
             Application.stage,

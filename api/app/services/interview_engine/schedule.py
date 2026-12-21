@@ -1,25 +1,26 @@
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import InterviewSchedule
+from app.services.application_board import upcoming_interviews
+
+
+def next_interview_at(*, user_id: UUID, application_id: UUID, now: datetime):
+    return (
+        upcoming_interviews(user_id=user_id, now=now)
+        .with_only_columns(func.min(InterviewSchedule.start_at))
+        .where(InterviewSchedule.application_id == application_id)
+        .correlate(None)
+    )
 
 
 async def time_until_interview(
     db: AsyncSession, *, user_id: UUID, application_id: UUID, now: datetime
 ) -> timedelta | None:
     next_interview = await db.scalar(
-        select(InterviewSchedule.start_at)
-        .where(
-            InterviewSchedule.user_id == user_id,
-            InterviewSchedule.application_id == application_id,
-            InterviewSchedule.status == "upcoming",
-            InterviewSchedule.event_type == "interview",
-            InterviewSchedule.start_at >= now,
-        )
-        .order_by(InterviewSchedule.start_at)
-        .limit(1)
+        next_interview_at(user_id=user_id, application_id=application_id, now=now)
     )
     return next_interview - now if next_interview is not None else None

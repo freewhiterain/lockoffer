@@ -6,7 +6,9 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import select
 
-from app.models import Application, InterviewSchedule, JobDescription
+from app.models import Application, InterviewSchedule, JobDescription, User
+from app.services.chat_context import _application
+from app.services.interview_engine.schedule import time_until_interview
 
 APPLICATIONS = "/api/v1/applications"
 SCHEDULES = "/api/v1/schedules"
@@ -152,3 +154,149 @@ async def test_dashboard_prefers_a_linked_interview_only_on_a_time_tie(client, d
     changed = await client.get("/api/v1/dashboard/overview")
     urgent = changed.json()["data"]["urgent_interview"]
     assert urgent["title"] == standalone.title and urgent["application_id"] is None
+
+
+async def test_read_schedule_uses_the_same_owner_scoped_row_as_the_calendar(
+    client, card, db_session
+):
+    event = await client.post(SCHEDULES, json={**_event(), "application_id": str(card.id)})
+    assert event.status_code == 201
+    row = event.json()["data"]
+    path = f"{SCHEDULES}/{row['id']}"
+    response = await client.get(path)
+    assert response.status_code == 200
+    assert response.json()["data"] == row
+    assert row["company"] == "青松"
+    calendar = await client.get(SCHEDULES, params={"from": row["start_at"], "to": row["end_at"]})
+    assert calendar.json()["data"] == [row]
+    other = User(email="foreign-event@example.org", name="他人", password_hash="unused")
+    db_session.add(other)
+    await db_session.flush()
+    foreign = InterviewSchedule(
+        user_id=other.id,
+        title="外部日程",
+        event_type="interview",
+        start_at=START,
+        end_at=START + HOUR,
+    )
+    db_session.add(foreign)
+    await db_session.commit()
+    _error(await client.get(f"{SCHEDULES}/{foreign.id}"), 404, 40401)
+    assert (await client.delete(path)).status_code == 200
+    _error(await client.get(path), 404, 40401)
+
+
+async def test_mismatched_application_is_hidden_and_never_a_reminder(
+    client, db_session, card, api_user
+):
+    other = User(email="foreign-card@example.org", name="他人", password_hash="unused")
+    db_session.add(other)
+    await db_session.flush()
+    card.user_id = other.id
+    start = datetime.now(UTC) + HOUR
+    event = InterviewSchedule(
+        user_id=api_user.id,
+        application_id=card.id,
+        title="待确认面试",
+        event_type="interview",
+        start_at=start,
+        end_at=start + HOUR,
+    )
+    db_session.add(event)
+    await db_session.commit()
+    row = (await client.get(f"{SCHEDULES}/{event.id}")).json()["data"]
+    assert row["application_id"] is row["company"] is row["job_title"] is None
+    overview = (await client.get("/api/v1/dashboard/overview")).json()["data"]
+    assert overview["urgent_interview"] is None
+    assert overview["quick_cards"]["schedule"]["href"] == "/schedule"
+
+
+async def test_next_event_matches_the_minute_count_and_weekly_total(client, db_session, card):
+    now = datetime.now(UTC)
+    start = now + timedelta(minutes=30)
+    for n, when, kind, status in [
+        (8, start, "interview", "upcoming"),
+        (4, start, "interview", "upcoming"),
+        (1, now - HOUR, "interview", "upcoming"),
+        (2, now + timedelta(minutes=1), "written_test", "upcoming"),
+        (3, now + timedelta(minutes=2), "interview", "cancelled"),
+        (6, now + timedelta(minutes=3), "interview", "completed"),
+        (5, now + timedelta(days=8), "interview", "upcoming"),
+    ]:
+        db_session.add(
+            InterviewSchedule(
+                id=UUID(int=n),
+                user_id=card.user_id,
+                application_id=card.id,
+                title=f"日程{n}",
+                event_type=kind,
+                status=status,
+                start_at=when,
+                end_at=when + HOUR,
+            )
+        )
+    await db_session.commit()
+    board = (await client.get(f"{APPLICATIONS}/board")).json()["data"]
+    [item] = [event for col in board["columns"] for event in col["items"]]
+    assert item["next_interview_id"] == str(UUID(int=4))
+    assert datetime.fromisoformat(item["next_interview_at"]) == start
+    data = (await client.get("/api/v1/dashboard/overview")).json()["data"]
+    urgent = data["urgent_interview"]
+    assert urgent["event_id"] == item["next_interview_id"]
+    assert datetime.fromisoformat(urgent["start_at"]) == start
+    assert urgent["minutes_left"] == 30 and urgent["hours_left"] == 1
+    card_info = data["quick_cards"]["schedule"]
+    assert "共 2 场" in card_info["summary"] and "30 分钟" in card_info["summary"]
+    assert card_info["href"] == f"/schedule?event_id={item['next_interview_id']}"
+    assert (
+        await time_until_interview(
+            db_session, user_id=card.user_id, application_id=card.id, now=now
+        )
+        == start - now
+    )
+
+
+@pytest.mark.parametrize("stage", ["archived", "rejected", "offer"])
+async def test_closed_application_no_longer_takes_priority_over_standalone_meetings(
+    client, db_session, card, stage
+):
+    now = datetime.now(UTC)
+    linked = await client.post(
+        SCHEDULES, json={**_event(now + HOUR), "application_id": str(card.id)}
+    )
+    standalone = await client.post(SCHEDULES, json=_event(now + timedelta(minutes=121)))
+    assert standalone.status_code == linked.status_code == 201
+    changed = await client.patch(
+        f"{APPLICATIONS}/{card.id}/move", json={"target_stage": stage, "target_order": 0}
+    )
+    assert changed.status_code == 200
+    assert changed.json()["data"]["next_interview_at"] is None
+    assert changed.json()["data"]["next_interview_id"] is None
+    overview = (await client.get("/api/v1/dashboard/overview")).json()["data"]
+    urgent = overview["urgent_interview"]
+    assert urgent["event_id"] == standalone.json()["data"]["id"] and not urgent["application_id"]
+    schedule = overview["quick_cards"]["schedule"]
+    assert "共 1 场" in schedule["summary"] and "2 小时 1 分钟后" in schedule["summary"]
+    assert urgent["minutes_left"] == 121 and urgent["hours_left"] == 3
+    assert urgent["sprint_href"] == schedule["href"] == f"/schedule?event_id={urgent['event_id']}"
+    assert (await client.get(f"{SCHEDULES}/{linked.json()['data']['id']}")).status_code == 200
+    assert (
+        await time_until_interview(
+            db_session, user_id=card.user_id, application_id=card.id, now=now
+        )
+        is None
+    )
+    assert "days_until_interview" not in await _application(db_session, card.user_id, card.id)
+
+
+async def test_chat_context_uses_the_interview_instead_of_earlier_notices(client, db_session, card):
+    now = datetime.now(UTC)
+    for when, kind in [
+        (now + HOUR, "result_notice"),
+        (now + 2 * timedelta(days=1) + HOUR, "interview"),
+    ]:
+        result = await client.post(
+            SCHEDULES, json={**_event(when), "event_type": kind, "application_id": str(card.id)}
+        )
+        assert result.status_code == 201
+    assert (await _application(db_session, card.user_id, card.id))["days_until_interview"] == 3

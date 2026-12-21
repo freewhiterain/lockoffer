@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import case, func, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Application, InterviewSchedule, JobDescription, Resume, ResumeRevision
@@ -38,20 +38,54 @@ def display_stage(stage: str) -> str:
     return stage if stage in _KNOWN_STAGES else "archived"
 
 
+def upcoming_interviews(*, user_id: UUID, now: datetime):
+    """Keep standalone interviews, but never use a closed application as a reminder."""
+    schedule = InterviewSchedule
+    return (
+        select(
+            schedule.id.label("event_id"),
+            schedule.application_id,
+            schedule.start_at,
+            schedule.title,
+            JobDescription.company,
+        )
+        .outerjoin(Application, Application.id == schedule.application_id)
+        .outerjoin(JobDescription, JobDescription.id == Application.job_id)
+        .where(
+            schedule.user_id == user_id,
+            schedule.event_type == "interview",
+            schedule.status == "upcoming",
+            schedule.start_at > now,
+            or_(
+                schedule.application_id.is_(None),
+                and_(
+                    Application.user_id == user_id,
+                    Application.stage.in_(ACTIVE_APPLICATION_STAGES),
+                    JobDescription.user_id == user_id,
+                ),
+            ),
+        )
+    )
+
+
 async def load_cards(
     db: AsyncSession, *, user_id: UUID, application_id: UUID | None = None
 ) -> list[dict[str, Any]]:
     schedule = InterviewSchedule
     upcoming = (
-        select(schedule.application_id, func.min(schedule.start_at).label("next_interview_at"))
-        .where(
-            schedule.user_id == user_id,
-            schedule.application_id.is_not(None),
-            schedule.event_type == "interview",
-            schedule.status == "upcoming",
-            schedule.start_at >= datetime.now(UTC),
+        upcoming_interviews(user_id=user_id, now=datetime.now(UTC))
+        .with_only_columns(
+            schedule.application_id,
+            schedule.start_at.label("next_interview_at"),
+            schedule.id.label("next_interview_id"),
+            func.row_number()
+            .over(
+                partition_by=schedule.application_id,
+                order_by=(schedule.start_at, schedule.id),
+            )
+            .label("position"),
         )
-        .group_by(schedule.application_id)
+        .where(schedule.application_id.is_not(None))
     )
     if application_id is not None:
         upcoming = upcoming.where(schedule.application_id == application_id)
@@ -76,6 +110,7 @@ async def load_cards(
             Resume.version.label("latest_resume_version"),
             Application.deadline_at,
             interviews.c.next_interview_at,
+            interviews.c.next_interview_id,
             Application.notes,
         )
         .select_from(Application)
@@ -89,7 +124,10 @@ async def load_cards(
             (ResumeRevision.id == Application.resume_revision_id)
             & (ResumeRevision.resume_id == Resume.id),
         )
-        .outerjoin(interviews, interviews.c.application_id == Application.id)
+        .outerjoin(
+            interviews,
+            and_(interviews.c.application_id == Application.id, interviews.c.position == 1),
+        )
         .where(Application.user_id == user_id)
     )
     if application_id is not None:

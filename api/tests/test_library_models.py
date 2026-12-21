@@ -148,6 +148,7 @@ def test_chat_threads_and_messages_match_documented_links() -> None:
         "content",
         "referenced_doc_ids",
         "citations_json",
+        "context_sources",
         "created_at",
         "updated_at",
     }
@@ -160,6 +161,8 @@ def test_chat_threads_and_messages_match_documented_links() -> None:
     assert isinstance(messages.c.content.type, Text)
     assert isinstance(messages.c.referenced_doc_ids.type, JSONB)
     assert isinstance(messages.c.citations_json.type, JSONB)
+    assert isinstance(messages.c.context_sources.type, JSONB)
+    assert messages.c.context_sources.nullable is True
 
 
 def test_all_tables_share_one_migration_metadata() -> None:

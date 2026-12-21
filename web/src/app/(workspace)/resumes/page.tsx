@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense, useEffect, useState } from "react";
+import React, { Suspense, useEffect, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Copy, FilePlus2, LayoutTemplate, PencilLine, Star, Trash2 } from "lucide-react";
@@ -12,8 +12,9 @@ import {
   message,
   post,
   tailored,
+  useResumeTarget,
 } from "@/components/resumes/ResumeTools";
-import { RESUME_TEMPLATES, type DocumentRecord, type Target } from "@/components/resumes/templates";
+import { RESUME_TEMPLATES, type DocumentRecord } from "@/components/resumes/templates";
 import Preview from "@/components/resumes/Preview";
 import css from "@/components/resumes/resume.module.css";
 import { apiRequest } from "@/lib/api";
@@ -30,57 +31,65 @@ export default function ResumesPage() {
 function Documents() {
   const router = useRouter();
   const jobId = useSearchParams().get("job_id");
-  const [job, setJob] = useState<Target>();
-  const target = job?.id === jobId ? job : undefined;
+  const { target, error: jobError, retry: retryJob } = useResumeTarget(jobId);
   const [resumes, setResumes] = useState<DocumentRecord[]>();
   const [reload, setReload] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [listError, setListError] = useState("");
   const [query, setQuery] = useState("");
   const [remove, setRemove] = useState<DocumentRecord>();
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState("");
+  const [failure, setFailure] = useState<{ message: string; primaryId?: string }>();
+  const [operation, setOperation] = useState("");
+  const [navigating, startNavigation] = useTransition();
+  const busy = !!operation || navigating || loading;
+
   useEffect(() => {
     const controller = new AbortController();
-    const options = { signal: controller.signal };
-    setJob(undefined);
-    setError("");
-    apiRequest<DocumentRecord[]>("/resumes", options)
+    setLoading(true);
+    setListError("");
+    apiRequest<DocumentRecord[]>("/resumes", { signal: controller.signal })
       .then((items) => {
         if (!controller.signal.aborted) setResumes(items);
       })
       .catch((e) => {
-        if (!controller.signal.aborted) setError(message(e));
+        if (!controller.signal.aborted) setListError(message(e));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
       });
-    if (jobId)
-      apiRequest<Target>(`/jobs/${encodeURIComponent(jobId)}`, options)
-        .then((item) => {
-          if (!controller.signal.aborted) setJob(item);
-        })
-        .catch((e) => {
-          if (!controller.signal.aborted) setError(message(e));
-        });
     return () => controller.abort();
-  }, [jobId, reload]);
+  }, [reload]);
 
-  async function act(label: string, action: () => Promise<string | void>) {
-    setError("");
-    setBusy(label);
+  async function act(label: string, action: () => Promise<string | void>, primaryId?: string) {
+    if (busy) return;
+    setFailure(undefined);
+    setOperation(label);
     try {
       const next = await action();
-      if (next) router.push(`/resumes/${next}`);
+      if (next) startNavigation(() => router.push(`/resumes/${next}`));
     } catch (e) {
-      setError(message(e));
+      setFailure({ message: message(e), primaryId });
     } finally {
-      setBusy("");
+      setOperation("");
     }
   }
 
-  async function makePrimary(id: string) {
-    const primary = await apiRequest<DocumentRecord>(`/resumes/${id}/primary`, { method: "PUT" });
-    setResumes((current) =>
-      current?.map((item) => ({ ...item, is_primary: item.id === primary.id })),
-    );
+  function makePrimary(id: string) {
+    void act("正在切换主简历", async () => {
+      const primary = await apiRequest<DocumentRecord>(`/resumes/${id}/primary`, { method: "PUT" });
+      setResumes((current) =>
+        current?.map((item) => ({ ...item, is_primary: item.id === primary.id })),
+      );
+    }, id);
   }
 
+  function closeDelete() {
+    if (busy) return;
+    setRemove(undefined);
+    setFailure(undefined);
+  }
+
+  const retryPrimary = failure?.primaryId;
   const filtered = resumes?.filter((record) =>
     [record.title, record.target_job?.company, record.target_job?.title]
       .join(" ")
@@ -100,7 +109,7 @@ function Documents() {
             <LayoutTemplate size={16} /> 浏览模板
           </Link>
           <ImportButton
-            disabled={!!busy || (!!jobId && !target)}
+            disabled={busy || (!!jobId && !target)}
             onFile={(file) =>
               void act("正在导入", async () => (await importFile(file, target?.id)).id)
             }
@@ -123,17 +132,38 @@ function Documents() {
           </Link>
         </section>
       )}
-      {error && !remove && (
-        <Notice retry={() => setReload((n) => n + 1)}>
-          {error}
-          {jobId && !target && (
-            <Link className="button ghost" href="/resumes">
-              退出定制
-            </Link>
+      {jobError && (
+        <Notice retry={retryJob}>
+          {jobError}
+          <Link className="button ghost" href="/resumes">
+            退出定制
+          </Link>
+        </Notice>
+      )}
+      {listError && (
+        <Notice retry={busy ? undefined : () => setReload((n) => n + 1)}>
+          简历列表加载失败。{listError}
+        </Notice>
+      )}
+      {failure && !remove && (
+        <Notice retry={retryPrimary && !busy ? () => makePrimary(retryPrimary) : undefined}>
+          {failure.message}
+          {!retryPrimary && (
+            <button
+              type="button"
+              className="button ghost"
+              disabled={busy}
+              onClick={() => {
+                setFailure(undefined);
+                setReload((n) => n + 1);
+              }}
+            >
+              刷新简历列表
+            </button>
           )}
         </Notice>
       )}
-      {busy && <div role="status">{busy}…</div>}
+      {operation && <div role="status">{operation}…</div>}
       {resumes && resumes.length > 0 && (
         <div className="between">
           <strong>共 {resumes.length} 份</strong>
@@ -147,7 +177,7 @@ function Documents() {
           />
         </div>
       )}
-      {!filtered && !error && <Loading />}
+      {loading && <Loading />}
       {filtered?.length === 0 && (
         <section className="panel stack">
           <h2>{query ? "没有匹配的简历" : "准备第一份简历"}</h2>
@@ -198,8 +228,8 @@ function Documents() {
                       type="button"
                       className="button ghost"
                       aria-label={`将${item.title}设为主简历`}
-                      disabled={!!busy}
-                      onClick={() => void act("正在切换主简历", () => makePrimary(item.id))}
+                      disabled={busy}
+                      onClick={() => makePrimary(item.id)}
                     >
                       <Star size={15} /> 设为主简历
                     </button>
@@ -225,7 +255,7 @@ function Documents() {
                       className="icon-button"
                       title="复制简历"
                       aria-label={`复制 ${item.title}`}
-                      disabled={!!busy}
+                      disabled={busy}
                       onClick={() =>
                         void act(
                           "正在复制",
@@ -241,9 +271,9 @@ function Documents() {
                       className="icon-button"
                       title="删除简历"
                       aria-label={`删除 ${item.title}`}
-                      disabled={!!busy}
+                      disabled={busy}
                       onClick={() => {
-                        setError("");
+                        setFailure(undefined);
                         setRemove(item);
                       }}
                     >
@@ -253,7 +283,7 @@ function Documents() {
                   {target ? (
                     <button
                       className="button"
-                      disabled={!!busy}
+                      disabled={busy}
                       onClick={() =>
                         void act(
                           "正在创建定制副本",
@@ -275,26 +305,21 @@ function Documents() {
         })}
       </div>
       {remove && (
-        <Dialog
-          title="删除简历"
-          onClose={() => {
-            if (!busy) setRemove(undefined);
-          }}
-        >
+        <Dialog title="删除简历" onClose={closeDelete}>
           <div className="stack">
             <p>删除「{remove.title}」后，历史版本和建议也会一并删除，无法恢复。</p>
-            {error && <Notice>{error}</Notice>}
+            {failure && <Notice>{failure.message}</Notice>}
             <div className="row">
               <button
                 className="button secondary"
-                disabled={!!busy}
-                onClick={() => setRemove(undefined)}
+                disabled={busy}
+                onClick={closeDelete}
               >
                 取消
               </button>
               <button
                 className="button danger"
-                disabled={!!busy}
+                disabled={busy}
                 onClick={() =>
                   void act("正在删除", async () => {
                     await apiRequest(`/resumes/${remove.id}`, { method: "DELETE" });

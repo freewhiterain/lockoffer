@@ -42,6 +42,8 @@ const record: DocumentRecord = {
 };
 const writes: { path: string; body: unknown }[] = [];
 const reply = (data: unknown) => new Response(JSON.stringify({ data }));
+const failure = (message: string, status = 503) =>
+  new Response(JSON.stringify({ message }), { status });
 function mockApi(
   handler?: (path: string, body: unknown) => Response | Promise<Response> | undefined,
 ) {
@@ -105,6 +107,89 @@ describe("简历与模板", () => {
       ...(sample ? { content_json: SAMPLE_RESUME_CONTENT } : {}),
     });
   });
+  it.each(["j", ""])("失效岗位不会阻塞其他选项，改选或移除后再创建 %s", async (replacement) => {
+    nav.params.set("job_id", "gone");
+    mockApi((path) => (path === "/jobs/gone" ? failure("岗位已删除", 404) : undefined));
+    render(<Create />);
+    change("标题", "保留的标题");
+    const create = screen.getByRole("button", { name: "创建空白简历" });
+    expect(create).toBeDisabled();
+    expect(await screen.findByRole("alert")).toHaveTextContent("岗位已删除");
+    expect(screen.getByRole("option", { name: "澄海 · 研发" })).toBeEnabled();
+    fireEvent.submit(create.closest("form")!);
+    expect(writes).toHaveLength(0);
+    change("目标岗位", replacement);
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(create);
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0].body).toMatchObject({
+      title: "保留的标题",
+      target_job_id: replacement || null,
+    });
+  });
+  it("单独重试指定岗位，保留已加载的分页选项并去重", async () => {
+    nav.params.set("job_id", "other");
+    const extra = { ...job, id: "other", company: "北辰" };
+    let reads = 0;
+    mockApi((path) => {
+      if (path === "/jobs/other") return ++reads === 1 ? failure("岗位读取失败") : reply(extra);
+      if (path === "/jobs?page_size=100&page=1") return reply({ items: [job], total: 101 });
+      if (path === "/jobs?page_size=100&page=2") return reply({ items: [extra], total: 101 });
+    });
+    render(<Create />);
+    await screen.findByText(/岗位读取失败/);
+    expect(screen.getByRole("button", { name: "加载更多岗位" })).toBeEnabled();
+    click("重试");
+    await screen.findByText("北辰 · 研发");
+    click("加载更多岗位");
+    await waitFor(() => expect(screen.queryByText("加载更多岗位")).toBeNull());
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(screen.getAllByText("北辰 · 研发")).toHaveLength(1);
+    click("创建空白简历");
+    expect(writes[0].body).toMatchObject({ target_job_id: "other" });
+  });
+  it("创建时岗位被删除，保留输入并阻止原编号再次提交", async () => {
+    nav.params.set("job_id", "j");
+    mockApi((path) => path === "/resumes" && writes.length === 1
+      ? failure("关联岗位不存在", 404) : undefined);
+    render(<Create />);
+    await screen.findByText("澄海 · 研发");
+    click("创建空白简历");
+    expect(await screen.findByRole("alert")).toHaveTextContent("关联岗位不存在");
+    expect(screen.getByRole("button", { name: "创建空白简历" })).toBeDisabled();
+    change("目标岗位", "");
+    click("创建空白简历");
+    expect(writes[1].body).toMatchObject({ target_job_id: null });
+  });
+  it("列表失败只重读列表，不重复读取已加载的岗位", async () => {
+    nav.params.set("job_id", "j");
+    let reads = 0;
+    mockApi((path) => path === "/resumes" && ++reads === 1 ? failure("简历读取失败") : undefined);
+    render(<Documents />);
+    await screen.findByText("澄海 · 研发");
+    await screen.findByText(/简历读取失败/);
+    click("重试");
+    await screen.findByText("校招简历");
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(writes).toHaveLength(0);
+  });
+  it.each(["导入", "复制 校招简历", "创建定制副本"])("%s 失败后只允许刷新列表核对结果", async (action) => {
+    if (action === "创建定制副本") nav.params.set("job_id", "j");
+    mockApi((path) => path.startsWith("/resumes/") ? failure("请求中断") : undefined);
+    render(<Documents />);
+    await screen.findByText("校招简历");
+    if (action === "导入") {
+      fireEvent.change(screen.getByLabelText("选择简历文件"), {
+        target: { files: [new File(["简历"], "resume.txt")] },
+      });
+    } else click(action);
+    expect(await screen.findByRole("alert")).toHaveTextContent("请求中断");
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    click("刷新简历列表");
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(writes).toHaveLength(1);
+    expect(fetch).toHaveBeenLastCalledWith("/api/v1/resumes", expect.anything());
+  });
   it("按岗位定制时打开副本并保留原稿", async () => {
     nav.params.set("job_id", "j");
     mockApi((path) =>
@@ -158,7 +243,7 @@ describe("简历与模板", () => {
     expect(screen.getByText("退出定制")).toHaveAttribute("href", "/resumes");
     expect(writes).toHaveLength(0);
   });
-  it("切换主简历失败保留原标记，重试成功后只有新主简历带标记", async () => {
+  it.each(["重试", "将校招简历设为主简历"])("切主简历失败保留原标记，点击%s只重发切换请求", async (retry) => {
     const primary = { ...record, id: "old", title: "原稿", is_primary: true };
     let failed = false;
     mockApi((path) => {
@@ -174,7 +259,7 @@ describe("简历与模板", () => {
     click("将校招简历设为主简历");
     expect(await screen.findByRole("alert")).toHaveTextContent("切换失败");
     expect(screen.getByText("主简历").closest("article")).toHaveTextContent("原稿");
-    click("将校招简历设为主简历");
+    click(retry);
     await screen.findByRole("button", { name: "将原稿设为主简历" });
     expect(screen.getByText("主简历").closest("article")).toHaveTextContent("校招简历");
     expect(fetch).toHaveBeenCalledWith(
@@ -182,6 +267,8 @@ describe("简历与模板", () => {
       expect.objectContaining({ method: "PUT" }),
     );
     expect(writes[1].body).toBeUndefined();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(writes.map((item) => item.path)).toEqual(["/resumes/r/primary", "/resumes/r/primary"]);
   });
   it("删除主简历后按服务端选出的新主简历更新标记", async () => {
     let removed = false;

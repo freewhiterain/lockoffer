@@ -61,22 +61,54 @@ export async function importFile(file: File, targetJobId?: string) {
   return apiRequest<DocumentRecord>("/resumes/import", { method: "POST", body: form });
 }
 
+export function useResumeTarget(id: string | null) {
+  const [result, setResult] = useState<{ id: string; job?: Target; error?: string }>();
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    setResult(undefined);
+    if (!id) return;
+    const controller = new AbortController();
+    apiRequest<Target>(`/jobs/${encodeURIComponent(id)}`, { signal: controller.signal })
+      .then((job) => {
+        if (controller.signal.aborted) return;
+        // This endpoint also returns asynchronous task records.
+        if (job.id !== id || !job.title || !job.company) throw new Error("未找到该岗位");
+        setResult({ id, job });
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setResult({ id, error: message(error) });
+      });
+    return () => controller.abort();
+  }, [id, attempt]);
+  const current = result?.id === id ? result : undefined;
+  return {
+    target: current?.job,
+    error: current?.error,
+    retry: () => setAttempt((n) => n + 1),
+  };
+}
+
 export function JobPicker({
   value,
   onChange,
+  onResolved,
+  unavailable,
+  disabled,
   label = "目标岗位",
 }: {
   value: string;
   onChange: (id: string) => void;
+  onResolved?: (id: string) => void;
+  unavailable?: string[];
+  disabled?: boolean;
   label?: string;
 }) {
-  const [jobs, setJobs] = useState<Target[]>([]);
+  const [jobs, setJobs] = useState<Target[]>();
   const [page, setPage] = useState(1);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(true);
-  const original = useRef(value);
   useEffect(() => {
     const controller = new AbortController();
     const options = { signal: controller.signal };
@@ -87,23 +119,19 @@ export function JobPicker({
         `/jobs?page_size=100&page=${page}`,
         options,
       );
-      let items = data.items;
-      if (page === 1 && original.current && !items.some((item) => item.id === original.current)) {
-        const selected = await apiRequest<Target>(
-          `/jobs/${encodeURIComponent(original.current)}`,
-          options,
-        );
-        items = [selected, ...items];
-      }
       if (controller.signal.aborted) return;
-      setJobs((previous) =>
-        page === 1 ? items : [...previous, ...items.filter((item) => item.id !== original.current)],
-      );
+      setJobs((previous = []) => {
+        const combined = new Map(previous.map((job) => [job.id, job]));
+        for (const job of data.items) combined.set(job.id, job);
+        return [...combined.values()];
+      });
       setMore(data.total > page * 100);
     }
     load()
       .catch((e) => {
-        if (!controller.signal.aborted) setError(message(e));
+        if (controller.signal.aborted) return;
+        setError(message(e));
+        setJobs((previous) => previous ?? []);
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
@@ -111,22 +139,39 @@ export function JobPicker({
     return () => controller.abort();
   }, [page, attempt]);
 
+  const listed = jobs?.some((job) => job.id === value);
+  const lookup = useResumeTarget(jobs && !listed ? value : null);
+  const selected = lookup.target;
+  useEffect(() => {
+    if (selected) setJobs((items = []) => [selected, ...items.filter((j) => j.id !== selected.id)]);
+  }, [selected]);
+  const resolved = listed && !unavailable?.includes(value) ? value : "";
+  useEffect(() => onResolved?.(resolved), [onResolved, resolved]);
+
   return (
     <div className="field">
       <label className="field">
         {label}
-        <select value={value} onChange={(e) => onChange(e.target.value)}>
+        <select disabled={disabled} value={value} onChange={(e) => onChange(e.target.value)}>
           <option value="">暂不关联岗位</option>
-          {value && !jobs.some((item) => item.id === value) && (
-            <option value={value}>{loading ? "正在读取岗位…" : "未找到该岗位"}</option>
+          {value && !listed && (
+            <option value={value} disabled>
+              {lookup.error ? "无法读取该岗位" : "正在读取岗位…"}
+            </option>
           )}
-          {jobs.map((item) => (
-            <option key={item.id} value={item.id}>
+          {jobs?.map((item) => (
+            <option key={item.id} value={item.id} disabled={unavailable?.includes(item.id)}>
               {item.company} · {item.title}
+              {unavailable?.includes(item.id) && "（已失效）"}
             </option>
           ))}
         </select>
       </label>
+      {lookup.error && (
+        <Notice retry={lookup.retry}>
+          {lookup.error}。请改选其他岗位或选择“暂不关联岗位”。
+        </Notice>
+      )}
       {error ? (
         <Notice retry={() => setAttempt((i) => i + 1)}>{error}</Notice>
       ) : (

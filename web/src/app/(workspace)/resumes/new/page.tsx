@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { Loading, Notice } from "@/components/kit";
+import { ApiError } from "@/lib/api";
 import Preview from "@/components/resumes/Preview";
 import { JobPicker, message, post } from "@/components/resumes/ResumeTools";
 import {
@@ -27,6 +28,8 @@ function Create() {
   const params = useSearchParams();
   const [title, setTitle] = useState("我的简历");
   const [job, setJob] = useState(params.get("job_id") || "");
+  const [resolvedJob, setResolvedJob] = useState("");
+  const [unavailable, setUnavailable] = useState<string[]>([]);
   const [template, setTemplate] = useState(
     () =>
       RESUME_TEMPLATES.find((item) => item.id === params.get("template")) || RESUME_TEMPLATES[0],
@@ -34,10 +37,11 @@ function Create() {
   const [sample, setSample] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const canCreate = !busy && !!title.trim() && (!job || job === resolvedJob);
 
   async function create(event: React.FormEvent) {
     event.preventDefault();
-    if (!title.trim() || busy) return;
+    if (!canCreate) return;
     setBusy(true);
     setError("");
     try {
@@ -49,7 +53,11 @@ function Create() {
       });
       router.replace(`/resumes/${record.id}`);
     } catch (e) {
-      setError(message(e));
+      if (job && e instanceof ApiError && e.status === 404) {
+        setUnavailable((previous) => [...previous, job]);
+        setResolvedJob("");
+        setError(`${message(e)}。请改选其他岗位或选择“暂不关联岗位”。`);
+      } else setError(message(e));
       setBusy(false);
     }
   }
@@ -74,7 +82,16 @@ function Create() {
               maxLength={120}
             />
           </label>
-          <JobPicker value={job} onChange={setJob} />
+          <JobPicker
+            value={job}
+            disabled={busy}
+            unavailable={unavailable}
+            onResolved={setResolvedJob}
+            onChange={(id) => {
+              setError("");
+              setJob(id);
+            }}
+          />
           <fieldset className="stack">
             <legend>选择版式</legend>
             <div className={css.grid}>
@@ -97,7 +114,7 @@ function Create() {
             填入示例经历，稍后自行替换
           </label>
           {error && <Notice>{error}</Notice>}
-          <button className="button" disabled={busy || !title.trim()}>
+          <button className="button" disabled={!canCreate}>
             {busy ? "正在创建…" : sample ? "从示例开始" : "创建空白简历"}
           </button>
         </form>

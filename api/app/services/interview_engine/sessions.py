@@ -33,6 +33,7 @@ from app.providers.llm import (
 )
 from app.schemas.interviews import InterviewSessionCreateBody
 from app.schemas.resume import ResumeContent
+from app.services.application_resumes import load_application_resume, lock_current_binding
 from app.services.interview_engine.blueprint import (
     InterviewBlueprint,
     generate_questions,
@@ -238,9 +239,11 @@ async def _load_session_context(
                 JobDescription.user_id == user.id,
             )
         )
-        if resume_id is None:
-            resume_id = application.resume_id
-    resume = await _select_resume(db, user.id, resume_id)
+    if application and application.resume_id and resume_id in (None, application.resume_id):
+        # An unconfirmed historical selection must not silently use the latest draft.
+        resume = await load_application_resume(db, application=application, user_id=user.id)
+    else:
+        resume = await _select_resume(db, user.id, resume_id)
     if job is None and resume is not None and resume.target_job_id is not None:
         job = await db.scalar(
             select(JobDescription).where(
@@ -398,6 +401,11 @@ async def create_interview_session(
     plan, recent_questions = await _session_plan(db, user, body, context)
     slots, bank_count = await _question_slots(db, user, plan, recent_questions)
     blueprint = _serialize_blueprint(plan, context.direction, body.mode, slots, bank_count)
+    if application := context.application:
+        await lock_current_binding(db, application)
+        if context.resume and context.resume.id == application.resume_id:
+            blueprint["resume_revision_id"] = str(application.resume_revision_id)
+            blueprint["resume_version"] = context.resume.version
     session = InterviewSession(
         user_id=user.id,
         session_kind="mock_interview",

@@ -11,6 +11,8 @@ _PLAN_FIELDS = (
     "role_category",
     "role_source",
     "role_note",
+    "resume_revision_id",
+    "resume_version",
 )
 _SLOT_FIELDS = (
     "order",

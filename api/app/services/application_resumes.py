@@ -81,3 +81,18 @@ async def load_application_resume(
     document = Resume(id=revision.resume_id, user_id=user_id, version=revision.version)
     restore_revision(document, revision)
     return document
+
+
+async def lock_current_binding(db: AsyncSession, application: Application) -> None:
+    """Recheck the binding after generation without overwriting the original ORM snapshot."""
+    binding = (
+        await db.execute(
+            select(Application.job_id, Application.resume_id, Application.resume_revision_id)
+            .where(Application.id == application.id, Application.user_id == application.user_id)
+            .with_for_update()
+        )
+    ).one_or_none()
+    if binding is None:
+        raise APIError(404, 40401, "投递记录不存在")
+    if binding != (application.job_id, application.resume_id, application.resume_revision_id):
+        raise APIError(409, 40902, "生成期间投递关联已变化，请刷新后重新生成")

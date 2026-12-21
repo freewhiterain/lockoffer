@@ -55,6 +55,7 @@ from app.services.interview_engine.public_blueprint import public_blueprint
 from app.services.interview_engine.question_bank import pick_bank_questions_for_slots
 from app.services.interview_engine.schedule import time_until_interview
 from app.services.interview_engine.scoring import score_answer
+from app.services.interview_engine.story_clarity import verified_clarity
 from app.services.interview_engine.turn_progress import (
     EvaluationLease,
     get_owned_session,
@@ -657,6 +658,7 @@ async def _apply_answer(
     llm_result: TurnEvalLLMResult | None,
     *,
     model_requested: bool,
+    is_demo: bool = False,
 ) -> dict[str, Any]:
     latest = answer.followups[-1]["answer"] if answer.followups else answer.original
     question = _next_followup(turn, latest, len(answer.followups), llm_result, guidance)
@@ -673,17 +675,26 @@ async def _apply_answer(
             "session_complete": False,
         }
     turn.followups_json = answer.followups
+    replies = [answer.original, *(item["answer"] for item in answer.followups)]
     score, evaluation = _turn_score(
         answer.combined,
         llm_result,
         guidance,
-        replies=[answer.original, *(item["answer"] for item in answer.followups)],
+        replies=replies,
     )
     evaluation["used_fallback"] = llm_result is None
     if model_requested and (llm_result is None or llm_result.needs_followup):
         # A rejected follow-up carries an interim score, not a final judgement.
         # Preserve its provenance separately from local fallback scoring.
         evaluation["provisional"] = True
+    elif llm_result and not llm_result.needs_followup and not is_demo:
+        grades = verified_clarity(
+            llm_result.followup_clarity,
+            replies=replies,
+            questions=[item["question"] for item in answer.followups],
+        )
+        if grades:
+            evaluation["followup_clarity"] = [item.model_dump() for item in grades]
     return await _complete_turn(db, turn, score, evaluation)
 
 
@@ -730,7 +741,13 @@ async def answer_turn(
         if demo_transcript:
             session.blueprint_json = {**(session.blueprint_json or {}), "demo_transcript": True}
         result = await _apply_answer(
-            db, turn, answer, guidance, llm_result, model_requested=provider is not None
+            db,
+            turn,
+            answer,
+            guidance,
+            llm_result,
+            model_requested=provider is not None,
+            is_demo=bool((session.blueprint_json or {}).get("demo_transcript")),
         )
         await db.commit()
         if pending and result["current_turn_id"]:

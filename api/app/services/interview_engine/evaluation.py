@@ -21,10 +21,13 @@ from app.services.interview_engine.assessment import (
 )
 from app.services.interview_engine.blueprint import contains_answer_hint
 from app.services.interview_engine.rubric import usable_rubric
+from app.services.interview_engine.story_clarity import ClarityGrades
 from app.services.interview_engine.turn_policy import (
     Finding,
     check_skipped_calculation,
     clarification,
+    compact,
+    declines_followup,
     needs_verification,
     only_bonus_missing,
     resolve_band,
@@ -50,7 +53,7 @@ def grounded_strengths(
         quote = quote.strip()
         if not comment.strip() or not 4 <= len(quote) <= 120 or quote not in answer:
             continue
-        if len(_compact(quote)) < 4:
+        if len(compact(quote)) < 4:
             continue
         kept.append(f"{comment.strip()}（原话「{quote}」）")
     return kept
@@ -73,6 +76,7 @@ class _TurnFeedback(BaseModel):
     evidence: list[StrengthEvidence]
     improvements: list[str]
     review_hint: str | None = None
+    followup_clarity: ClarityGrades = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -141,7 +145,7 @@ def contains_followup_hint(question: str) -> bool:
 
 def checked_followup(proposed: str, asked: list[str], latest_answer: str) -> str | None:
     """Apply the same stop and repetition rules to model, bank and offline questions."""
-    if len(asked) >= 3 or _declines_followup(latest_answer):
+    if len(asked) >= 3 or declines_followup(latest_answer):
         return None
     question = re.split(r"(?<=[?？])", proposed.strip(), maxsplit=1)[0]
     key = _question_key(question)
@@ -152,7 +156,7 @@ def checked_followup(proposed: str, asked: list[str], latest_answer: str) -> str
 
 def _question_key(question: str) -> str:
     # A change of salutation doesn't make a previously asked question new.
-    text = _compact(question)
+    text = compact(question)
     return re.sub(r"^(?:请问(?:一下)?|再请问|我想问一下|那请问)", "", text)
 
 
@@ -165,6 +169,9 @@ def _resolve_score(
     previous: str,
 ) -> TurnEvalLLMResult:
     feedback = decision.model_dump(exclude={"score", "finding"})
+    if decision.needs_followup:
+        # The policy may force an early stop even though the model asked to continue.
+        feedback.pop("followup_clarity", None)
     if isinstance(decision, _WeightedTurn):
         score = resolve_score(decision.score, rubric)
         if decision.needs_followup and only_bonus_missing(decision.score, rubric):
@@ -209,26 +216,6 @@ def _resolve_score(
     return TurnEvalLLMResult(**feedback, score=resolve_score(band, []))
 
 
-def _compact(text: str) -> str:
-    return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
-
-
-_MOVE_ON = r"(?:咱们|我们)?请?(?:直接)?(?:换到?|进入|问|跳到)?下一题吧?"
-_DECLINE = re.compile(
-    rf"{_MOVE_ON}|请?(?:直接)?跳过(?:这道?题|本题|本次追问|这个问题)?吧?"
-    r"|(?:这道?题|(?:剩下|余下)(?:的|这|那)?(?:一?[项栏位点]|部分)?)?"
-    r"我?(?:真的|确实|完全|暂时|也|就)?"
-    r"(?:不会|不知道|不清楚|不太清楚|没学过|想不起来|答不上来|跳过|不做判断"
-    r"|不(?:想)?(?:继续)?(?:回?答|补充)(?:这道?题|本题)?)"
-    rf"了?吧?(?:{_MOVE_ON}|请?跳过)?"
-)
-
-
-def _declines_followup(answer: str) -> bool:
-    # Match the entire utterance. A candidate may discuss skipping a step in an algorithm.
-    return _DECLINE.fullmatch(_compact(answer)) is not None
-
-
 @dataclass(frozen=True)
 class TurnGuidance:
     rubric: list[dict[str, Any]]
@@ -265,7 +252,7 @@ async def evaluate_answer_with_llm(
     exchanges = followups or []
     remaining = max(0, 2 - len(exchanges))
     latest = exchanges[-1]["answer"] if exchanges else answer_text
-    declined = _declines_followup(latest)
+    declined = declines_followup(latest)
     if declined:
         remaining = 0
     criteria = usable_rubric(rubric)
@@ -301,9 +288,9 @@ async def evaluate_answer_with_llm(
         ),
         timeout=12.0,
     )
-    repeated = bool(exchanges) and _compact(exchanges[-1]["answer"]) in {
-        _compact(answer_text),
-        *(_compact(f["answer"]) for f in exchanges[:-1]),
+    repeated = bool(exchanges) and compact(exchanges[-1]["answer"]) in {
+        compact(answer_text),
+        *(compact(f["answer"]) for f in exchanges[:-1]),
     }
     if declined and not criteria:
         decision.improvements, decision.review_hint = check_skipped_calculation(

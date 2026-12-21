@@ -1,11 +1,32 @@
 """Reconcile open-question grading and the opportunity to clarify, without another call."""
 
 import re
+import unicodedata
 from typing import Any, Literal
 
 from app.services.interview_engine.assessment import Band, Credit
 
 Finding = Literal["一致", "缺项", "矛盾", "仅现状", "不适用"]
+
+
+def compact(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
+
+
+_MOVE_ON = r"(?:咱们|我们)?请?(?:直接)?(?:换到?|进入|问|跳到)?下一题吧?"
+_DECLINE = re.compile(
+    rf"{_MOVE_ON}|请?(?:直接)?跳过(?:这道?题|本题|本次追问|这个问题)?吧?"
+    r"|(?:这道?题|(?:剩下|余下)(?:的|这|那)?(?:一?[项栏位点]|部分)?)?"
+    r"我?(?:真的|确实|完全|暂时|也|就)?"
+    r"(?:不会|不知道|不清楚|不太清楚|没学过|想不起来|答不上来|跳过|放弃|不做判断"
+    r"|不(?:想)?(?:继续)?(?:回?答|补充)(?:这道?题|本题)?)"
+    rf"了?吧?(?:{_MOVE_ON}|请?跳过)?"
+)
+
+
+def declines_followup(answer: str) -> bool:
+    # Match the entire utterance. A candidate may discuss skipping a step in an algorithm.
+    return _DECLINE.fullmatch(compact(answer)) is not None
 
 
 def only_bonus_missing(marks: list[Credit], rubric: list[dict[str, Any]]) -> bool:

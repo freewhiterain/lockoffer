@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from app.services.interview_engine.assessment import GRADING_SCALE, score_instruction
+from app.services.interview_engine.story_clarity import CLARITY_INSTRUCTION
 
 
 def _after_first_reply(remaining: int) -> str:
@@ -92,6 +93,7 @@ def turn_messages(
                 "比较定量方案时，固定其余条件，分别从头逐步重算到同一最终指标，再与原值比较，"
                 "不能把中间环节增量当最终结果。不要编造经历。其余情况为 null。"
                 f"{_after_first_reply(remaining)}"
+                f"{CLARITY_INSTRUCTION if exchanges else ''}"
             ),
         },
         {

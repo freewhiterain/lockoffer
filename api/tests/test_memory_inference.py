@@ -542,6 +542,7 @@ def _projection_observation(
     observation_type: str,
     score: float | None,
     quote: str,
+    source_order: int | None = None,
 ) -> ProjectionObservation:
     return ProjectionObservation(
         id=identifier,
@@ -552,6 +553,7 @@ def _projection_observation(
         observation_type=observation_type,
         score_normalized=score,
         quote=quote,
+        source_order=source_order,
     )
 
 
@@ -760,6 +762,7 @@ async def test_projector_generates_all_issue_types_and_graph_edges(db_session) -
         ),
         _projection_observation(
             identifier="story-followup-1",
+            source_order=101,
             source_id=shared_source,
             ref_id="project-experience-1",
             topic_key="beh.project_ownership",
@@ -770,6 +773,7 @@ async def test_projector_generates_all_issue_types_and_graph_edges(db_session) -
         ),
         _projection_observation(
             identifier="story-followup-2",
+            source_order=102,
             source_id=shared_source,
             ref_id="project-experience-1",
             topic_key="beh.project_ownership",

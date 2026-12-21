@@ -114,6 +114,7 @@ async def recompute_user_memory(
             observation_type=row.observation_type,
             score_normalized=row.score_normalized,
             quote=row.quote,
+            source_order=row.source_order,
         )
         for row in observed_rows
         if row.source_id in source_by_id

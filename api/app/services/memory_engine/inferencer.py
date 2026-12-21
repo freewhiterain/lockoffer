@@ -156,6 +156,8 @@ def _apply_observation(
 ) -> None:
     score = observation.score_normalized
     effective_weight = observation.reliability * observation.weight_fraction
+    if observation.observation_type == "experience_clarity":
+        return
     if score is None or effective_weight <= 0.0:
         return
 

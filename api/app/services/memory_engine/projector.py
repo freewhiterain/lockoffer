@@ -39,6 +39,7 @@ class ProjectionObservation:
     observation_type: str
     score_normalized: float | None
     quote: str
+    source_order: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,30 +160,51 @@ def _topic_issues(
         )
 
 
+# Within one verified project question, reserve two decimal places for its
+# follow-up position. Answer grades use their own, independent order.
+FOLLOWUP_STRIDE = 100
+
+
 def _story_issues(
     user_id: UUID, observations: Sequence[ProjectionObservation]
 ) -> Iterator[_IssueCandidate]:
-    low_clarity: dict[tuple[str, str], list[ProjectionObservation]] = defaultdict(list)
-    for observation in observations:
+    groups: dict[tuple[str, str, int], list[ProjectionObservation]] = defaultdict(list)
+    for item in observations:
         if (
-            observation.source_type in {"real_interview", "mock_interview"}
-            and observation.observation_type == "experience_clarity"
-            and observation.score_normalized is not None
-            and observation.score_normalized < 0.6
+            item.source_type in {"real_interview", "mock_interview"}
+            and item.observation_type == "experience_clarity"
+            and item.source_order is not None
         ):
-            low_clarity[(observation.topic_key, observation.ref_id)].append(observation)
-    for (topic_key, ref_id), evidence in low_clarity.items():
-        if len({item.id for item in evidence}) < 2:
+            turn, index = divmod(item.source_order, FOLLOWUP_STRIDE)
+            if turn >= 0 and 1 <= index <= 12:
+                groups[(item.source_id, item.ref_id, turn)].append(item)
+    for (_, ref_id, turn), group in groups.items():
+        if len(group) < 2:
+            continue
+        left, right = sorted(group, key=lambda row: row.source_order or 0)[-2:]
+        if not _consecutive_struggles(left, right):
             continue
         yield _candidate(
             user_id=user_id,
             issue_type="story_unclear",
-            topic_key=topic_key,
+            topic_key=right.topic_key,
             title_suffix="的项目经历需要补充细节",
             severity="medium",
-            evidence=evidence,
-            scope=ref_id,
+            evidence=[left, right],
+            scope=f"{ref_id}:{turn}",
         )
+
+
+def _consecutive_struggles(left: ProjectionObservation, right: ProjectionObservation) -> bool:
+    return (
+        left.id != right.id
+        and left.quote.strip() != right.quote.strip()
+        and left.source_order is not None
+        and right.source_order == left.source_order + 1
+        and all(
+            row.score_normalized is not None and row.score_normalized < 0.6 for row in (left, right)
+        )
+    )
 
 
 def _build_issue_candidates(

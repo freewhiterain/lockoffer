@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from app.models import Resume
+from app.services.job_intake import requirement_topics
 
 _METRIC_RE = re.compile(
     r"(?<!\d)(?<!\d[.,，])(?<!\.)"
@@ -46,3 +47,36 @@ def extract_resume_metrics(resume: Resume | None) -> list[str]:
             if len(found) == 20:
                 return found
     return found
+
+
+# Excerpts can enter a provider request. Ignore pasted contact lines and URLs.
+_CONTACT = re.compile(r"@|https?://|(?:\+?86[- ]?)?1[3-9](?:[ -]?\d){9}(?!\d)", re.I)
+
+
+def _safe_line(value: object, limit: int) -> str:
+    if not isinstance(value, str) or _CONTACT.search(value):
+        return ""
+    line = value.strip()
+    if len(line) <= limit:
+        return line
+    # Do not crop halfway through a number, a negation or a condition.
+    return line[: line.rfind("。", 0, limit) + 1]
+
+
+def topic_excerpts(resume: Resume | None) -> dict[str, str]:
+    """Match a single bullet per topic. Never borrow a number from an adjacent bullet."""
+    if not resume or not isinstance(resume.content_json, dict):
+        return {}
+    matched = {}
+    for section, name in (("projects", "name"), ("internships", "company")):
+        for entry in _entries(resume.content_json, section):
+            title = _safe_line(entry.get(name), 80)
+            for bullet in _entries(entry, "bullets"):
+                line = _safe_line(bullet.get("text"), 240)
+                if not line:
+                    continue
+                excerpt = f"{title} · {line}" if title else line
+                for topic in requirement_topics({"text": line}):
+                    matched.setdefault(topic.topic_key, excerpt)
+                matched.setdefault("beh.project_ownership", excerpt)
+    return matched

@@ -490,6 +490,7 @@ async def generate_questions(
     slots: Sequence[BlueprintSlot | Mapping[str, Any]],
     *,
     provider: LLMProvider | None = None,
+    model: str | None = None,
     timeout_seconds: float = 15.0,
     recent_questions: Sequence[str] = (),
 ) -> list[InterviewQuestion]:
@@ -528,7 +529,7 @@ async def generate_questions(
             model_provider.complete_structured(
                 messages,
                 response_model=QuestionBatch,
-                model=get_settings().llm_model_strong,
+                model=model or get_settings().llm_model_strong,
                 temperature=0.25,
             ),
             timeout=timeout_seconds,

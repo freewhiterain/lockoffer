@@ -15,6 +15,8 @@ class SprintQuestion(StrictSprintModel):
     topic_label: str = Field(min_length=1, max_length=80)
     question_text: str = Field(min_length=20, max_length=160)
     answer_skeleton: list[str] = Field(min_length=3, max_length=3)
+    basis: str = Field(default="基础练习", min_length=1, max_length=24)
+    resume_evidence: str | None = Field(default=None, max_length=330)
 
 
 class SprintRescueCard(StrictSprintModel):

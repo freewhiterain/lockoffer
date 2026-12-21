@@ -18,6 +18,7 @@ from app.models import (
     SprintPack,
     User,
 )
+from app.providers.llm import resolve_user_llm
 from app.schemas.sprint import SprintPackContent
 from app.services.application_resumes import load_application_resume, lock_current_binding
 from app.services.interview_engine.blueprint import (
@@ -27,7 +28,8 @@ from app.services.interview_engine.blueprint import (
 )
 from app.services.interview_engine.directions import resolve_direction
 from app.services.interview_engine.review_signals import REVIEW_THRESHOLD, TopicMiss, recent_misses
-from app.services.interview_engine.sprint_evidence import extract_resume_metrics
+from app.services.interview_engine.sprint_evidence import extract_resume_metrics, topic_excerpts
+from app.services.interview_engine.sprint_guidance import outline
 from app.services.job_intake import requirement_topics
 from app.services.memory_engine.current import current_states
 from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
@@ -165,6 +167,11 @@ class _SprintTopics:
                 excerpt=str(requirement.get("text", ""))[:600],
             )
 
+    def add_experiences(self, excerpts: dict[str, str], relevant: set[str]) -> None:
+        for key in excerpts:
+            if key in relevant:
+                self._add(key, priority=10, source="resume")
+
     def select(self, role_category: str) -> list[dict[str, Any]]:
         if len(self._ranked) < 5:
             baseline = plan_blueprint(
@@ -185,23 +192,58 @@ class _SprintTopics:
         )[:5]
 
 
-async def _top_questions(winners: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    slots = [{**candidate, "order": index} for index, candidate in enumerate(winners, start=1)]
-    questions = await generate_questions(slots)
-    question_by_topic = {question.topic_key: question for question in questions}
-    return [
-        {
-            "topic_key": candidate["topic_key"],
-            "topic_label": candidate["topic_label"],
-            "question_text": question_by_topic[candidate["topic_key"]].question_text,
-            "answer_skeleton": [
-                "背景：用一两句话界定当时的业务目标和限制。",
-                "行动：讲清你的判断、关键动作与方案取舍。",
-                "验证：引用可核对的指标或故障现象；没有数据时明确标注待补证据。",
-            ],
-        }
-        for candidate in winners
+def _basis(item: dict[str, Any]) -> str:
+    if item["previous_weakness"] == "recent_miss":
+        return "近期失分"
+    if item["quota_type"] == "memory":
+        return "优先复习"
+    if item["quota_type"] == "jd":
+        return "岗位必备" if item["priority"] == 40 else "岗位要求"
+    if item["quota_type"] == "resume":
+        return "简历经历"
+    return "基础练习"
+
+
+def _prompt_slot(item: dict[str, Any], order: int, excerpt: str | None) -> dict[str, Any]:
+    slot = {**item, "order": order}
+    # The generator forwards only the requested source. Keep the selection
+    # reason separate from the single excerpt chosen for this prompt.
+    if excerpt:
+        slot.update(quota_type="resume", resume_excerpt=excerpt, jd_excerpt="")
+    if item["previous_weakness"] == "recent_miss":
+        slot["previous_weakness"] = "at_risk"
+    return slot
+
+
+async def _top_questions(
+    winners: list[dict[str, Any]], excerpts: dict[str, str], user: User | None
+) -> list[dict[str, Any]]:
+    slots = [
+        _prompt_slot(item, i, excerpts.get(item["topic_key"])) for i, item in enumerate(winners, 1)
     ]
+    resolved = resolve_user_llm(user)
+    if resolved.profile_id == "default":
+        questions = await generate_questions(slots)
+    else:
+        questions = await generate_questions(
+            slots, provider=resolved.provider, model=resolved.model_strong
+        )
+    prompts = {q.topic_key: q.question_text for q in questions}
+    result = []
+    for candidate in winners:
+        key = candidate["topic_key"]
+        evidence = excerpts.get(key)
+        result.append(
+            {
+                "topic_key": key,
+                "topic_label": candidate["topic_label"],
+                "basis": _basis(candidate),
+                "resume_evidence": evidence,
+                "question_text": prompts[key],
+                "answer_skeleton": outline(key, prompts[key], evidence),
+            }
+        )
+    return result
 
 
 def _rescue_cards(
@@ -242,10 +284,11 @@ async def _build_content(
     user_id: UUID,
 ) -> SprintPackContent:
     now = datetime.now(UTC)
+    user = await db.get(User, user_id)
     direction = resolve_direction(
         job_category=job.role_category,
         job_title=job.title,
-        target_role=await db.scalar(select(User.target_role).where(User.id == user_id)),
+        target_role=user.target_role if user else None,
     )
     required = _required_topics(job)
     relevant = set(required) | {
@@ -261,7 +304,9 @@ async def _build_content(
     )
     topics.add_recent_misses(recent_turns)
     topics.add_requirements(required)
-    top_questions = await _top_questions(topics.select(direction.category))
+    excerpts = topic_excerpts(resume)
+    topics.add_experiences(excerpts, relevant)
+    top_questions = await _top_questions(topics.select(direction.category), excerpts, user)
     rescue_cards = _rescue_cards(states, issue_by_topic)
     resume_metrics = extract_resume_metrics(resume)
     reverse_questions = [

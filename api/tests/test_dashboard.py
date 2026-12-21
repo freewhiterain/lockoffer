@@ -212,6 +212,7 @@ async def test_overview_is_user_scoped_and_aggregates_home_cards(
         "library",
     }
     assert "99" not in overview["quick_cards"]["interviews"]["summary"]
+    assert overview["quick_cards"]["interviews"]["summary"] == "已练 1 场 · 上一场 82 分"
     assert "B 的私有资料" not in str(overview)
 
 
@@ -259,11 +260,135 @@ async def test_overview_and_board_classify_stages_identically(
 
     assert response.status_code == 200
     summary = envelope(response)["quick_cards"]["board"]["summary"]
-    assert summary == f"进行中 {active} · 进入面试 {interviewed}"
+    assert summary == f"进行中 {active} · 当前面试或 Offer {interviewed}"
     board = envelope(await client.get("/api/v1/applications/board", headers=headers))
     assert board["metrics"]["active"] == active
     assert board["metrics"]["interviewed"] == interviewed
     assert [item["stage"] for col in board["columns"] for item in col["items"]] == [visible]
+
+
+def _topic(user, key, status, score, *, assessed=None):
+    return KnowledgeState(
+        user_id=user.id,
+        topic_key=key,
+        topic_label=f"考点 {key}",
+        domain_group="测试",
+        status=status,
+        mastery_score=score,
+        prob_below_threshold=0.5,
+        direct_question_count_180d=2 if assessed else 0,
+        last_assessed_at=assessed,
+    )
+
+
+async def test_dashboard_practice_follows_review_priority_and_limits_to_three(
+    client, db_session, api_user
+):
+    now = datetime.now(UTC)
+    due = now - timedelta(days=4)
+    db_session.add_all(
+        [
+            _topic(api_user, "data.sql", "gap", 10, assessed=now),
+            _topic(api_user, "mysql.index", "at_risk", 37, assessed=due),
+            _topic(api_user, "redis.persistence", "gap", 45, assessed=due),
+            _topic(api_user, "js.event_loop", "unassessed", 22, assessed=due),
+            _topic(api_user, "redis.lock", "gap", 5),
+        ]
+    )
+    await db_session.commit()
+    queue = envelope(await client.get("/api/v1/memory/review-queue"))["items"]
+    headline = envelope(await client.get("/api/v1/dashboard/overview"))["headline"]
+    topics = headline["practice_topics"]
+    assert len(topics) == 3
+    for topic, review in zip(topics, queue[:3], strict=True):
+        assert topic == {
+            "topic_key": review["topic_key"],
+            "topic_label": review["topic_label"],
+            "mastery_score": review["mastery_score"],
+            "status": review["status"],
+            "href": f"/interviews?focus={review['topic_key']}",
+        }
+    assert topics[0]["topic_key"] == "redis.persistence"
+    assert topics[0]["topic_label"] in headline["title"]
+    assert headline["primary_cta"]["href"] == topics[0]["href"]
+    assert "已到复习时间" in headline["subtitle"]
+
+
+async def test_practice_fallback_only_links_supported_topics(client, db_session, api_user):
+    db_session.add(_topic(api_user, "obsolete.topic", "gap", 1))
+    await db_session.commit()
+    headline = envelope(await client.get("/api/v1/dashboard/overview"))["headline"]
+    assert headline["practice_topics"] == []
+    assert headline["primary_cta"]["href"] == "/interviews"
+
+    db_session.add_all(
+        [
+            _topic(api_user, "mysql.index", "mastered", 98),
+            _topic(api_user, "redis.persistence", "proficient", 78),
+        ]
+    )
+    await db_session.commit()
+    headline = envelope(await client.get("/api/v1/dashboard/overview"))["headline"]
+    assert [t["topic_key"] for t in headline["practice_topics"]] == [
+        "redis.persistence",
+        "mysql.index",
+    ]
+    assert headline["primary_cta"]["href"] == "/interviews?focus=redis.persistence"
+
+
+async def test_finishing_without_answers_keeps_the_report_but_no_practice_score(client, api_user):
+    sessions = "/api/v1/interviews/sessions"
+    practice = envelope(await client.post(sessions, json={"total_questions": 1}))
+    session_id = practice["session"]["id"]
+    report = envelope(await client.post(f"{sessions}/{session_id}/finish"))["report"]
+    assert report["answered_count"] == 0
+    overview = envelope(await client.get("/api/v1/dashboard/overview"))
+    assert overview["quick_cards"]["interviews"]["summary"] == "已练 0 场"
+    (item,) = overview["timeline"]
+    assert item["href"] == f"/interviews/{session_id}/report"
+    assert "未作答" in item["title"]
+
+
+async def test_unanswered_mocks_and_recordings_preserve_reports_without_inflating_practice(
+    client, db_session, api_user
+):
+    now = datetime.now(UTC)
+
+    def session(minutes, score, kind="mock_interview", **report):
+        return InterviewSession(
+            user_id=api_user.id,
+            session_kind=kind,
+            status="completed",
+            total_score=score,
+            completed_at=now - timedelta(minutes=minutes),
+            report_json=report,
+        )
+
+    skipped = session(1, 0, answered_count=0)
+    audio = session(2, 99, "real_audio_review", is_demo=False)
+    db_session.add_all([skipped, audio, session(0, 98, is_demo=True)])
+    await db_session.commit()
+    overview = envelope(await client.get("/api/v1/dashboard/overview"))
+    first, second = overview["timeline"]
+    assert "未作答" in first["title"] and "0 分" not in first["title"]
+    assert first["href"] == f"/interviews/{skipped.id}/report"
+    assert second["id"] == str(audio.id) and "录音" in second["title"]
+    assert overview["quick_cards"]["interviews"]["summary"] == "已练 0 场"
+
+    db_session.add_all(
+        [session(n, 0, answered_count=0) for n in range(3, 6)]
+        + [session(6, 82, "mock"), session(7, 0, answered_count=1)]
+    )
+    await db_session.commit()
+    overview = envelope(await client.get("/api/v1/dashboard/overview"))
+    assert len(overview["timeline"]) == 5
+    assert overview["quick_cards"]["interviews"]["summary"] == "已练 2 场 · 上一场 82 分"
+
+    db_session.add(session(0, 67, answered_count=1, has_provisional_grades=True))
+    await db_session.commit()
+    overview = envelope(await client.get("/api/v1/dashboard/overview"))
+    assert overview["quick_cards"]["interviews"]["summary"] == "已练 3 场 · 上一场估分 67 分"
+    assert "估分 67 分" in overview["timeline"][0]["title"]
 
 
 @pytest.mark.asyncio

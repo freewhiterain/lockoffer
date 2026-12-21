@@ -14,7 +14,6 @@ from app.core.database import get_db_session
 from app.core.responses import APIError, success_response
 from app.models import (
     Application,
-    InterviewSession,
     KnowledgeEdge,
     KnowledgeState,
     LibraryDocument,
@@ -24,6 +23,7 @@ from app.models import (
     Resume,
 )
 from app.services.application_board import board_metrics, upcoming_interviews
+from app.services.dashboard_practice import practice_headline, practice_history
 from app.services.memory_engine.corrections import public_evidence_ids
 from app.services.memory_engine.current import current_observations, current_states
 from app.services.memory_engine.gate import STATUS_LABELS
@@ -72,7 +72,6 @@ def _countdown(minutes_left: int) -> str:
 @router.get("/overview")
 async def get_overview(request: Request, user: CurrentUser, db: Database) -> dict[str, Any]:
     now = datetime.now(UTC)
-    states = await current_states(db, user_id=user.id, as_of=now)
     issue_count = int(
         await db.scalar(
             select(func.count(MemoryIssue.id)).where(
@@ -108,41 +107,10 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
                 "sprint_href": f"/sprint/{application_id}" if application_id else schedule_href,
             }
 
-    completed = (
-        InterviewSession.user_id == user.id,
-        InterviewSession.status == "completed",
-        InterviewSession.report_json["is_demo"].as_boolean().is_not(True),
+    timeline, interview_summary = await practice_history(db, user_id=user.id)
+    headline = await practice_headline(
+        db, user_id=user.id, now=now, latest_report=timeline[0]["href"] if timeline else None
     )
-    sessions = list(
-        (
-            await db.scalars(
-                select(InterviewSession)
-                .where(*completed)
-                .order_by(
-                    desc(
-                        func.coalesce(InterviewSession.completed_at, InterviewSession.created_at)
-                    ).nullslast(),
-                    InterviewSession.id.desc(),
-                )
-                .limit(5)
-            )
-        ).all()
-    )
-    timeline = [
-        {
-            "id": str(session.id),
-            "occurred_at": session.completed_at or session.created_at,
-            "kind": session.source_kind,
-            "title": (
-                f"模拟面试 · {session.total_score} 分"
-                if session.is_mock and session.total_score is not None
-                else "面试复盘已完成"
-            ),
-            "detail": "查看本场回答、得分与改进建议。",
-            "href": f"/interviews/{session.id}/report",
-        }
-        for session in sessions
-    ]
 
     resume_count, primary_title = (
         await db.execute(
@@ -153,9 +121,6 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
     ).one()
     stages = await db.scalars(select(Application.stage).where(Application.user_id == user.id))
     metrics = board_metrics(list(stages))
-    completed_sessions = int(
-        await db.scalar(select(func.count(InterviewSession.id)).where(*completed)) or 0
-    )
     documents_count = int(
         await db.scalar(
             select(func.count(LibraryDocument.id)).where(
@@ -165,25 +130,6 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
         )
         or 0
     )
-    latest_score = await db.scalar(
-        select(InterviewSession.total_score)
-        .where(
-            *completed,
-            InterviewSession.total_score.is_not(None),
-        )
-        .order_by(
-            desc(
-                func.coalesce(InterviewSession.completed_at, InterviewSession.created_at)
-            ).nullslast(),
-            InterviewSession.id.desc(),
-        )
-        .limit(1)
-    )
-    if latest_score is None and sessions:
-        latest_score = sessions[0].total_score
-    interview_summary = f"已练 {completed_sessions} 场"
-    if latest_score is not None:
-        interview_summary += f" · 上一场 {latest_score} 分"
     primary_label = f"主简历 {primary_title}" if primary_title else "未设置主简历"
     resume_summary = (
         f"{resume_count} 份版本 · {primary_label}" if resume_count else "暂无简历 · 创建第一份"
@@ -205,41 +151,11 @@ async def get_overview(request: Request, user: CurrentUser, db: Database) -> dic
         "resumes": {"label": "我的简历", "summary": resume_summary, "href": "/resumes"},
         "board": {
             "label": "投递看板",
-            "summary": f"进行中 {metrics['active']} · 进入面试 {metrics['interviewed']}",
+            "summary": f"进行中 {metrics['active']} · 当前面试或 Offer {metrics['interviewed']}",
             "href": "/board",
         },
         "library": {"label": "资料库", "summary": library_summary, "href": "/library"},
     }
-
-    if states:
-        priority_state = next(
-            (state for state in states if state.status in {"gap", "at_risk"}),
-            max(states, key=lambda item: item.mastery_score),
-        )
-        status_label = STATUS_LABELS.get(priority_state.status, "待评估")
-        open_gap_count = sum(state.status in {"gap", "at_risk"} for state in states)
-        headline = {
-            "title": (
-                f"{priority_state.topic_label}目前{status_label}"
-                f"（{priority_state.mastery_score} 分）"
-            ),
-            "subtitle": f"还有 {open_gap_count} 个高频缺口待补强",
-            "primary_cta": {
-                "label": f"专项练习 {priority_state.topic_label}",
-                "href": f"/interviews?focus={priority_state.topic_key}",
-            },
-            "secondary_cta": {
-                "label": "查看最近复盘" if sessions else "查看能力图谱",
-                "href": timeline[0]["href"] if timeline else "/dashboard",
-            },
-        }
-    else:
-        headline = {
-            "title": "从一次真实经历开始，搭建你的能力图谱",
-            "subtitle": "完善简历或完成一次模拟面试，让每份证据都沉淀为成长记录。",
-            "primary_cta": {"label": "开始模拟面试", "href": "/interviews"},
-            "secondary_cta": {"label": "完善简历", "href": "/resumes"},
-        }
 
     return _success(
         request,

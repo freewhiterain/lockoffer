@@ -108,12 +108,16 @@ async def ranked_reviews(
     user_id: UUID,
     now: datetime,
     statuses: set[str] | None = None,
+    states: list[KnowledgeState] | None = None,
 ) -> list[dict[str, Any]]:
+    if states is None:
+        states = await current_states(db, user_id=user_id, as_of=now)
     cutoff = now - timedelta(days=180)
     states = [
         state
-        for state in await current_states(db, user_id=user_id, as_of=now)
-        if state.topic_key in TAXONOMY
+        for state in states
+        if state.user_id == user_id
+        and state.topic_key in TAXONOMY
         and state.status in _PRIORITIES
         and (statuses is None or state.status in statuses)
         and state.direct_question_count_180d > 0

@@ -11,6 +11,12 @@ from app.main import app
 from app.models import AsyncJob, User
 
 PATH = "/api/v1/resumes"
+SOURCES = "/api/v1/memory/sources"
+
+
+async def _claims(client):
+    rows = (await client.get(SOURCES)).json()["data"]
+    return [r for r in rows if r["source_type"] == "resume_claim" and not r["is_superseded"]]
 
 
 async def _create(client, title, content):
@@ -29,9 +35,32 @@ async def _summary(client):
     return response.json()["data"]["quick_cards"]["resumes"]["summary"]
 
 
+@pytest.mark.parametrize(
+    "section,entry,text",
+    [
+        ("education", {"school": "示例大学"}, "示例大学"),
+        ("education", {"degree": "计算机科学硕士"}, "计算机科学硕士"),
+        ("education", {"highlights": ["分布式系统"]}, "分布式系统"),
+        ("awards", {"title": "程序设计赛", "detail": "一等奖"}, "程序设计赛 一等奖"),
+    ],
+)
+async def test_education_or_award_alone_is_a_claim(client, api_user, section, entry, text):
+    doc = await _create(client, "学习经历", {section: [{"id": "a", **entry}]})
+    assert doc["is_primary"]
+    [source] = await _claims(client)
+    assert source["ref_id"] == doc["id"] and source["version"] == 1
+    assert source["content_preview"] == text
+
+
 async def test_empty_template_waits_for_content_and_cannot_displace_another(client, api_user):
-    empty = await _create(client, "空白", {"basics": {"name": "甲"}, "skills": [{"id": "a"}]})
+    template = {
+        "basics": {"name": "甲", "phone": "13800000000"},
+        "skills": [{"id": "a", "category": "专业技能"}],
+        "projects": [{"id": "p", "tech_stack": [" "]}],
+    }
+    empty = await _create(client, "空白", template)
     assert not empty["is_primary"]
+    assert not await _claims(client)
     assert "未设置主简历" in await _summary(client)
     path = f"{PATH}/{empty['id']}"
     assert (await client.put(f"{path}/primary")).status_code == 422
@@ -44,10 +73,25 @@ async def test_empty_template_waits_for_content_and_cannot_displace_another(clie
     cleared = await client.patch(path, json={"expected_version": 2, "content_json": {}})
     assert not cleared.json()["data"]["is_primary"]
     assert await _selected(client) == [other["id"]]
+    [remaining] = await _claims(client)
+    assert remaining["ref_id"] == other["id"]
     assert (await client.put(f"{path}/primary")).status_code == 422
     assert await _selected(client) == [other["id"]]
     assert (await client.delete(f"{PATH}/{other['id']}")).status_code == 200
     assert await _selected(client) == []
+
+
+async def test_resubmitting_unchanged_content_preserves_source(client, api_user, db_session):
+    doc = await _create(client, "初版", {"basics": {"headline": "后端"}})
+    [original] = await _claims(client)
+    path = f"{PATH}/{doc['id']}"
+    changes = {"title": "新标题", "content_json": doc["content_json"], "expected_version": 1}
+    updated = await client.patch(path, json=changes)
+    assert updated.status_code == 200
+    assert updated.json()["data"]["version"] == 2
+    assert (await client.get(SOURCES)).json()["data"] == [original]
+    jobs = select(AsyncJob.id).where(AsyncJob.job_type == "memory_recompute")
+    assert len((await db_session.scalars(jobs)).all()) == 1
 
 
 async def test_switch_primary_is_private_idempotent_and_preserves_history(
@@ -80,7 +124,8 @@ async def test_switch_primary_is_private_idempotent_and_preserves_history(
     assert await _selected(client) == [first["id"]]
 
 
-async def test_import_can_be_first_primary_and_copy_does_not_replace_it(client, api_user):
+@pytest.mark.parametrize("tailored", [False, True])
+async def test_import_can_be_first_primary_and_copy_does_not_replace_it(client, api_user, tailored):
     content = "# 林秋\n## 项目经历\n### 订单服务 | 后端开发\n- 维护订单缓存。"
     response = await client.post(
         f"{PATH}/import", files={"file": ("resume.md", content.encode(), "text/markdown")}
@@ -88,9 +133,27 @@ async def test_import_can_be_first_primary_and_copy_does_not_replace_it(client, 
     assert response.status_code == 201
     doc = response.json()["data"]
     assert doc["is_primary"]
-    copy = await client.post(f"{PATH}/{doc['id']}/duplicate")
-    assert not copy.json()["data"]["is_primary"]
+    [source] = await _claims(client)
+    assert source["ref_id"] == doc["id"] and source["version"] == 1
+    assert "维护订单缓存" in source["content_preview"]
+    assert "林秋" not in source["content_preview"]
+    path = f"{PATH}/{doc['id']}"
+    if tailored:
+        jd = "公司：云帆科技\n岗位：后端工程师\n任职要求：熟悉 Redis 持久化与故障恢复。"
+        job = await client.post("/api/v1/jobs/parse", json={"raw_text": jd})
+        body = {"job_id": job.json()["data"]["id"]}
+        copy = await client.post(f"{path}/create-tailored-copy", json=body)
+    else:
+        copy = await client.post(f"{path}/duplicate")
+    assert copy.status_code == 201, copy.text
+    clone = copy.json()["data"]["resume"] if tailored else copy.json()["data"]
+    assert not clone["is_primary"]
     assert await _selected(client) == [doc["id"]]
+    assert (await client.delete(path)).status_code == 200
+    [copy_claim] = await _claims(client)
+    assert copy_claim["ref_id"] == clone["id"] and copy_claim["version"] == 1
+    assert copy_claim["id"] != source["id"]
+    assert copy_claim["content_preview"] == source["content_preview"]
 
 
 async def test_concurrent_creation_and_switch_leave_one_primary(
@@ -126,3 +189,41 @@ async def test_concurrent_creation_and_switch_leave_one_primary(
         assert all(response.status_code == 200 for response in await asyncio.gather(*requests))
         [selected] = await _selected(client)
         assert selected in remaining
+
+
+async def test_removed_claim_stays_removed_on_copy_rebinding_and_switch(client, api_user):
+    body = {
+        "basics": {"name": "不写入记忆", "email": "private@example.com", "phone": "13800000000"},
+        "skills": [{"id": "s", "items": "Redis 持久化"}],
+    }
+    doc = await _create(client, "已清理", body)
+    [source] = await _claims(client)
+    assert "Redis 持久化" in source["content_preview"]
+    assert "不写入记忆" not in source["content_preview"]
+    assert "private@example.com" not in source["content_preview"]
+    assert "13800000000" not in source["content_preview"]
+    removed = await client.delete(f"{SOURCES}/{source['id']}")
+    assert removed.status_code == 200
+
+    path = f"{PATH}/{doc['id']}"
+    jd = "公司：云帆科技\n岗位：后端工程师\n任职要求：熟悉 Redis 持久化与故障恢复。"
+    job = await client.post("/api/v1/jobs/parse", json={"raw_text": jd})
+    job_id = job.json()["data"]["id"]
+    copy = await client.post(f"{path}/duplicate")
+    assert copy.status_code == 201
+    tailored = await client.post(f"{path}/create-tailored-copy", json={"job_id": job_id})
+    assert tailored.status_code == 201, tailored.text
+    other_path = f"{PATH}/{tailored.json()['data']['resume']['id']}"
+    assert (await client.put(f"{other_path}/primary")).status_code == 200
+    assert (await client.put(f"{path}/primary")).status_code == 200
+    body["basics"]["name"] = "更新姓名"
+    changes = {"title": "新标题", "content_json": body, "target_job_id": job_id}
+    assert (await client.patch(path, json=changes)).status_code == 200
+    assert await _claims(client) == []
+
+    body["skills"][0]["items"] = "MySQL 索引"
+    edit = {"expected_version": 2, "content_json": body}
+    assert (await client.patch(path, json=edit)).status_code == 200
+    [new] = await _claims(client)
+    assert new["version"] == 3 and "MySQL 索引" in new["content_preview"]
+    assert "Redis" not in new["content_preview"]

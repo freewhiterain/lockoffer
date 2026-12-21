@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.api.v1 import resume_ai
 from app.main import app
@@ -72,8 +72,11 @@ async def _unchanged(db, resume, suggestions=()):
     assert (await db.scalars(select(ResumeRevision.version))).all() == [1]
     fields = (ResumeAiSuggestion.id, ResumeAiSuggestion.status, ResumeAiSuggestion.suggestion_type)
     assert (await db.execute(select(*fields))).all() == list(suggestions)
-    assert await db.scalar(select(MemorySource.id)) is None
-    assert await db.scalar(select(AsyncJob.id)) is None
+    [claim] = (await db.scalars(select(MemorySource))).all()
+    assert claim.ref_id == UUID(resume["id"]) and claim.source_type == "resume_claim"
+    assert claim.version == 1 and not claim.is_superseded and claim.content_text == LINE
+    [job] = (await db.scalars(select(AsyncJob))).all()
+    assert job.job_type == "memory_recompute" and job.user_id == claim.user_id
 
 
 @pytest.mark.parametrize(
@@ -217,6 +220,33 @@ async def test_model_outage_creates_no_copy_or_suggestion(
     else:
         _error(response, 502, 50201)
     await _unchanged(db_session, resume)
+
+
+async def test_tailored_copy_rechecks_original_after_analysis(
+    client, resume, job_id, db_session, monkeypatch
+):
+    analyze = resume_ai.analyze_jd_match
+    original_id = UUID(resume["id"])
+
+    async def edit_during_analysis(*args, **kwargs):
+        result = await analyze(*args, **kwargs)
+        # Simulate a second editor committing after the API read the original.
+        await db_session.execute(
+            update(Resume)
+            .where(Resume.id == original_id)
+            .values(version=2, title="新标题")
+            .execution_options(synchronize_session=False)
+        )
+        return result
+
+    monkeypatch.setattr(resume_ai, "analyze_jd_match", edit_during_analysis)
+    path = f"{RESUMES}/{original_id}/create-tailored-copy"
+    response = await client.post(path, json={"job_id": job_id})
+    _error(response, 409, 40902)
+    assert response.json()["data"] == {"expected_version": 1, "current_version": 2}
+    assert (await db_session.scalars(select(Resume.id))).all() == [original_id]
+    assert (await db_session.scalars(select(MemorySource.ref_id))).all() == [original_id]
+    assert await db_session.scalar(select(ResumeAiSuggestion.id)) is None
 
 
 async def test_failed_structuring_creates_no_import_or_revision(

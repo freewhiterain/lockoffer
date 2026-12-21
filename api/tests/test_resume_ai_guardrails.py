@@ -442,9 +442,11 @@ async def test_accept_suggestion_updates_exact_section_path(
         await db_session.refresh(suggestion)
         assert resume.version == 1 and suggestion.status == "pending"
         assert resume.content_json["projects"][0]["bullets"][0]["text"] == original
-        assert not await db_session.scalar(
-            select(MemorySource.id).where(MemorySource.ref_id == resume.id)
-        )
+        [claim] = (
+            await db_session.scalars(select(MemorySource).where(MemorySource.ref_id == resume.id))
+        ).all()
+        assert claim.version == 1 and not claim.is_superseded and original in claim.content_text
+        assert suggested not in claim.content_text
         response = await client.post(
             path,
             headers=headers,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
@@ -8,7 +9,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import Response
-from sqlalchemy import and_, func, select, update
+from sqlalchemy import ColumnElement, and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import CurrentUser, Database
@@ -55,28 +56,39 @@ def _experience_lines(item: dict[str, Any]) -> list[str]:
     header = " ".join(str(item[k]) for k in ("company", "name", "role") if item.get(k))
     lines = [header]
     stack = item.get("tech_stack")
-    if isinstance(stack, list) and stack:
-        lines.append("技术栈：" + ", ".join(str(t) for t in stack))
+    if isinstance(stack, list) and any(stack):
+        lines.append("技术栈：" + ", ".join(str(t) for t in stack if t))
     for bullet in item.get("bullets") or []:
         if isinstance(bullet, dict) and bullet.get("text"):
             lines.append(str(bullet["text"]))
     return lines
 
 
-def _resume_plain_text(content: Any) -> str:
+def _entries(content: dict[str, Any], section: str) -> Iterator[dict[str, Any]]:
+    for item in content.get(section) or []:
+        if isinstance(item, dict):
+            yield item
+
+
+def _resume_plain_text(content: Any, *, include_name: bool = False) -> str:
     if not isinstance(content, dict):
         return ""
     lines: list[str] = []
     basics = content.get("basics")
     if isinstance(basics, dict):
-        lines.extend(str(basics[key]) for key in ("name", "headline") if basics.get(key))
+        fields = ("name", "headline") if include_name else ("headline",)
+        lines.extend(str(basics[key]) for key in fields if basics.get(key))
+    for entry in _entries(content, "education"):
+        lines.append(" ".join(str(entry[k]) for k in ("school", "degree") if entry.get(k)))
+        lines.extend(str(text) for text in entry.get("highlights") or [] if text)
     for section in ("internships", "projects"):
-        for item in content.get(section) or []:
-            if isinstance(item, dict):
-                lines.extend(_experience_lines(item))
-    for skill in content.get("skills") or []:
-        if isinstance(skill, dict) and (skill.get("category") or skill.get("items")):
-            lines.append(f"{skill.get('category', '')}：{skill.get('items', '')}")
+        for item in _entries(content, section):
+            lines.extend(_experience_lines(item))
+    for skill in _entries(content, "skills"):
+        if skill.get("items"):
+            lines.append("：".join(str(skill[k]) for k in ("category", "items") if skill.get(k)))
+    for award in _entries(content, "awards"):
+        lines.append(" ".join(str(award[k]) for k in ("title", "detail") if award.get(k)))
     return "\n".join(line.strip() for line in lines if line.strip())
 
 
@@ -156,42 +168,50 @@ async def _validate_job_owner(
         raise APIError(404, 40401, "关联岗位不存在")
 
 
-async def _invalidate_resume_sources(
-    db: AsyncSession,
-    resume_id: UUID,
-    user_id: UUID,
-    *,
-    background_tasks: BackgroundTasks,
-    updated_resume: Resume | None = None,
-) -> None:
-    await db.execute(
-        update(MemorySource)
-        .where(
-            MemorySource.user_id == user_id,
-            MemorySource.source_type.in_(("resume", "resume_claim")),
-            MemorySource.ref_id == resume_id,
-            MemorySource.is_superseded.is_(False),
-        )
-        .values(is_superseded=True)
+def _active_sources(user_id: UUID, resume_id: UUID) -> ColumnElement[bool]:
+    return and_(
+        MemorySource.user_id == user_id,
+        MemorySource.source_type.in_(("resume", "resume_claim")),
+        MemorySource.ref_id == resume_id,
+        MemorySource.is_superseded.is_(False),
     )
-    if updated_resume is not None:
-        await maintain_primary(db, updated_resume)
-        summary_text = _resume_plain_text(updated_resume.content_json)
-        if summary_text:
-            await upsert_source(
-                db,
-                user_id=user_id,
-                source_type="resume_claim",
-                ref_id=updated_resume.id,
-                version=max(1, updated_resume.version),
-                occurred_at=datetime.now(UTC),
-                content_text=summary_text,
-            )
-    await request_memory_recalculation(
+
+
+async def _add_claim(db: AsyncSession, resume: Resume, text: str) -> None:
+    await upsert_source(
         db,
-        user_id,
-        background_tasks=background_tasks,
+        user_id=resume.user_id,
+        source_type="resume_claim",
+        ref_id=resume.id,
+        version=resume.version,
+        occurred_at=datetime.now(UTC),
+        content_text=text,
     )
+
+
+async def _refresh_document(
+    db: AsyncSession,
+    resume: Resume,
+    background_tasks: BackgroundTasks,
+    *,
+    previous_content: dict[str, Any] | None = None,
+    deleting: bool = False,
+) -> None:
+    if not deleting and resume.content_json == previous_content:
+        return
+    await maintain_primary(db, resume, deleting=deleting)
+    previous_source = await db.scalar(
+        update(MemorySource)
+        .where(_active_sources(resume.user_id, resume.id))
+        .values(is_superseded=True)
+        .returning(MemorySource.id)
+    )
+    if not deleting:
+        text = _resume_plain_text(resume.content_json)
+        # A contact-only edit must not restore a manually removed claim.
+        if text and (previous_source is not None or text != _resume_plain_text(previous_content)):
+            await _add_claim(db, resume, text)
+    await request_memory_recalculation(db, resume.user_id, background_tasks=background_tasks)
 
 
 @router.get("")
@@ -232,13 +252,38 @@ async def list_resumes(request: Request, user: CurrentUser, db: Database) -> dic
     )
 
 
-async def _create_document(db: AsyncSession, resume: Resume, summary: str) -> None:
+async def _copy_has_source(db: AsyncSession, original: Resume) -> bool:
+    # A tailored copy may return from the model after the original changed.
+    await _verify_resume_version(db, original.id, original.user_id, original.version)
+    source = (
+        select(MemorySource.id)
+        .where(_active_sources(original.user_id, original.id))
+        .limit(1)
+        .with_for_update(read=True, key_share=True)
+    )
+    return await db.scalar(source) is not None
+
+
+async def _create_document(
+    db: AsyncSession,
+    resume: Resume,
+    summary: str,
+    background_tasks: BackgroundTasks,
+    *,
+    copied_from: Resume | None = None,
+) -> None:
     await lock_selection(db, resume.user_id)
     await _validate_job_owner(db, resume.target_job_id, resume.user_id, lock=True)
+    record_claim = copied_from is None or await _copy_has_source(db, copied_from)
     await maintain_primary(db, resume)
     db.add(resume)
     await db.flush()
     db.add(make_revision(resume, summary))
+    text = _resume_plain_text(resume.content_json)
+    if text and record_claim:
+        await _add_claim(db, resume, text)
+    if (text and record_claim) or resume.is_primary:
+        await request_memory_recalculation(db, resume.user_id, background_tasks=background_tasks)
 
 
 @router.post("", status_code=201)
@@ -247,6 +292,7 @@ async def create_resume(
     request: Request,
     user: CurrentUser,
     db: Database,
+    background_tasks: BackgroundTasks,
 ) -> dict[str, Any]:
     resume = Resume(
         user_id=user.id,
@@ -257,7 +303,7 @@ async def create_resume(
         style_config=body.style_config.model_dump(mode="json"),
         version=1,
     )
-    await _create_document(db, resume, "创建简历")
+    await _create_document(db, resume, "创建简历", background_tasks)
     await db.commit()
     await db.refresh(resume)
     return _success(request, _resume_data(resume))
@@ -332,6 +378,7 @@ async def patch_resume(
     if "target_job_id" in changes:
         await _validate_job_owner(db, body.target_job_id, user.id)
         resume.target_job_id = body.target_job_id
+    previous_content = resume.content_json
     if "content_json" in changes and body.content_json is not None:
         resume.content_json = body.content_json.model_dump(mode="json")
     if "style_config" in changes and body.style_config is not None:
@@ -341,14 +388,7 @@ async def patch_resume(
             setattr(resume, key, getattr(body, key))
     resume.version += 1
     db.add(make_revision(resume, "编辑简历"))
-    if "content_json" in changes or "target_job_id" in changes:
-        await _invalidate_resume_sources(
-            db,
-            resume.id,
-            user.id,
-            background_tasks=background_tasks,
-            updated_resume=resume,
-        )
+    await _refresh_document(db, resume, background_tasks, previous_content=previous_content)
     await db.commit()
     await db.refresh(resume)
     return _success(request, _resume_data(resume))
@@ -360,6 +400,7 @@ async def duplicate_resume(
     request: Request,
     user: CurrentUser,
     db: Database,
+    background_tasks: BackgroundTasks,
 ) -> dict[str, Any]:
     original = await _owned_resume(db, resume_id, user.id)
     duplicate = Resume(
@@ -372,9 +413,7 @@ async def duplicate_resume(
         version=1,
         is_primary=False,
     )
-    db.add(duplicate)
-    await db.flush()
-    db.add(make_revision(duplicate, "从其他简历复制"))
+    await _create_document(db, duplicate, "从其他简历复制", background_tasks, copied_from=original)
     await db.commit()
     await db.refresh(duplicate)
     return _success(request, _resume_data(duplicate))
@@ -389,13 +428,7 @@ async def delete_resume(
     background_tasks: BackgroundTasks,
 ) -> dict[str, Any]:
     resume = await _owned_resume(db, resume_id, user.id, lock=True)
-    await _invalidate_resume_sources(
-        db,
-        resume.id,
-        user.id,
-        background_tasks=background_tasks,
-    )
-    await maintain_primary(db, resume, deleting=True)
+    await _refresh_document(db, resume, background_tasks, deleting=True)
     await db.delete(resume)
     await db.commit()
     return _success(request, {"deleted": True})
@@ -439,16 +472,11 @@ async def restore_resume_revision(
     )
     if revision is None:
         raise APIError(404, 40401, "简历版本不存在")
+    previous_content = resume.content_json
     restore_revision(resume, revision)
     resume.version += 1
     db.add(make_revision(resume, f"恢复至 v{revision.version}"))
-    await _invalidate_resume_sources(
-        db,
-        resume.id,
-        user.id,
-        background_tasks=background_tasks,
-        updated_resume=resume,
-    )
+    await _refresh_document(db, resume, background_tasks, previous_content=previous_content)
     await db.commit()
     await db.refresh(resume)
     return _success(request, _resume_data(resume))
@@ -483,7 +511,7 @@ async def get_print_resume(
     return _success(request, _resume_data(resume))
 
 
-async def _verify_render_version(
+async def _verify_resume_version(
     db: AsyncSession, resume_id: UUID, user_id: UUID, version: int
 ) -> None:
     latest = await db.scalar(
@@ -515,9 +543,9 @@ async def export_resume_pdf(
     try:
         rendered = await render_resume_pdf(resume_id, style_config=style)
     except Exception as error:
-        await _verify_render_version(db, resume_id, user_id, version)
+        await _verify_resume_version(db, resume_id, user_id, version)
         raise APIError(500, 50001, "PDF 导出失败，请稍后重试") from error
-    await _verify_render_version(db, resume_id, user_id, version)
+    await _verify_resume_version(db, resume_id, user_id, version)
     if isinstance(rendered, tuple):
         pdf_bytes, page_count = rendered
     else:

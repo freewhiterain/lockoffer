@@ -14,8 +14,8 @@ from sqlalchemy import select
 from app.api.v1.auth import CurrentUser, Database
 from app.api.v1.resumes import (
     _create_document,
-    _invalidate_resume_sources,
     _owned_resume,
+    _refresh_document,
     _resume_data,
     _resume_plain_text,
     _validate_job_owner,
@@ -83,6 +83,7 @@ async def import_resume(
     request: Request,
     user: CurrentUser,
     db: Database,
+    background_tasks: BackgroundTasks,
     file: Annotated[UploadFile, File()],
     target_job_id: Annotated[UUID | None, Form()] = None,
 ) -> dict[str, Any]:
@@ -114,7 +115,7 @@ async def import_resume(
         style_config=ResumeStyleConfig().model_dump(mode="json"),
         version=1,
     )
-    await _create_document(db, resume, "从文件导入简历")
+    await _create_document(db, resume, "从文件导入简历", background_tasks)
     await db.commit()
     await db.refresh(resume)
     return _success(request, _resume_data(resume))
@@ -290,18 +291,13 @@ async def decide_resume_suggestion(
         validated_content = ResumeContent.model_validate(new_content)
     except Exception as error:
         raise APIError(400, 40001, "采纳后的简历内容无效") from error
+    previous_content = resume.content_json
     resume.content_json = validated_content.model_dump(mode="json")
     resume.version += 1
     suggestion.suggested_text = accepted_text
     suggestion.status = "accepted"
     db.add(make_revision(resume, "采纳 AI 简历建议"))
-    await _invalidate_resume_sources(
-        db,
-        resume.id,
-        user.id,
-        background_tasks=background_tasks,
-        updated_resume=resume,
-    )
+    await _refresh_document(db, resume, background_tasks, previous_content=previous_content)
     await db.commit()
     await db.refresh(resume)
     await db.refresh(suggestion)
@@ -443,6 +439,7 @@ async def create_tailored_resume_copy(
     user: CurrentUser,
     db: Database,
     llm: ResumeLlm,
+    background_tasks: BackgroundTasks,
 ) -> dict[str, Any]:
     original = await _owned_resume(db, resume_id, user.id)
     job, raw_jd_text = await _get_jd_text(db, job_id=body.job_id, user_id=user.id)
@@ -461,9 +458,9 @@ async def create_tailored_resume_copy(
         version=1,
         is_primary=False,
     )
-    db.add(duplicate)
-    await db.flush()
-    db.add(make_revision(duplicate, "为目标岗位创建定制副本"))
+    await _create_document(
+        db, duplicate, "为目标岗位创建定制副本", background_tasks, copied_from=original
+    )
     clarifications = await _persist_clarification_suggestions(
         db,
         resume=duplicate,
@@ -512,7 +509,7 @@ async def generate_resume_pitch(
 ) -> dict[str, Any]:
     resume = await _owned_resume(db, resume_id, user.id)
     content = ResumeContent.model_validate(resume.content_json)
-    resume_text = _resume_plain_text(resume.content_json)
+    resume_text = _resume_plain_text(resume.content_json, include_name=True)
     jd_context = ""
     target_label = content.basics.headline or "目标岗位"
     if body.job_id is not None:

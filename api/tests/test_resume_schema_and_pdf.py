@@ -212,7 +212,7 @@ async def test_stale_save_and_restore_preserve_latest_revision(client, db_sessio
             )
         )
     ).all()
-    assert sorted(claim.version for claim in claims) == [2, 3]
+    assert sorted(claim.version for claim in claims) == [1, 2, 3]
     assert all(claim.is_superseded for claim in claims)
 
 
@@ -286,6 +286,17 @@ async def test_duplicate_and_restore_revision(client, db_session) -> None:
         )
     ).all()
     assert revision_versions == [1, 2, 3]
+    sources = await db_session.scalars(
+        select(MemorySource)
+        .where(MemorySource.source_type == "resume_claim", MemorySource.ref_id == created["id"])
+        .order_by(MemorySource.version)
+    )
+    first, edited_source, restored_source = sources.all()
+    assert [first.version, edited_source.version, restored_source.version] == [1, 2, 3]
+    assert first.is_superseded and edited_source.is_superseded
+    assert not restored_source.is_superseded
+    assert changed["basics"]["headline"] in edited_source.content_text
+    assert first.content_text == restored_source.content_text != edited_source.content_text
 
 
 @pytest.mark.asyncio

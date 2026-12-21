@@ -28,6 +28,7 @@ from app.services.interview_engine.chat_questions import QuestionReply, question
 from app.services.rag.chunker import DEFAULT_CHUNK_CHARS
 from app.services.rag.citations import answer_citations
 from app.services.rag.retriever import embed_query, hybrid_search_chunks
+from app.services.rag.sources import available_references
 
 router = APIRouter()
 
@@ -191,16 +192,9 @@ async def get_chat_messages(
     thread = await _owned_thread(db, thread_id=thread_id, user_id=user.id)
     messages, next_before_id = await _history_page(db, thread.id, before_id, limit)
     # Older replies stored every retrieved candidate. Keep their snapshots intact.
-    citations = [answer_citations(m.content, m.citations_json) for m in messages]
-    # Resolve all sources in one read without editing the historical quote snapshots.
-    document_ids: set[UUID] = set()
-    for references in citations:
-        for citation in references:
-            try:
-                document_ids.add(UUID(str(citation.get("document_id"))))
-            except ValueError:
-                continue
-    available = {str(key) for key in await _available_documents(db, user.id, document_ids)}
+    citations = await available_references(
+        db, user.id, (answer_citations(m.content, m.citations_json) for m in messages)
+    )
     return success_response(
         {
             "next_before_id": next_before_id,
@@ -210,12 +204,7 @@ async def get_chat_messages(
                     "role": message.role,
                     "content": message.content,
                     "referenced_doc_ids": message.referenced_doc_ids,
-                    "citations_json": [
-                        {**citation, "source_available": citation["document_id"] in available}
-                        if "document_id" in citation
-                        else citation
-                        for citation in references
-                    ],
+                    "citations_json": references,
                     "created_at": message.created_at,
                 }
                 for message, references in zip(messages, citations, strict=True)
@@ -247,11 +236,12 @@ async def _question_response(
         citations_json=reply.citations,
         created_at=thread.updated_at,
     )
+    [sources] = await available_references(db, thread.user_id, [reply.citations])
     db.add(assistant)
     await db.commit()
     events = [
         _sse("delta", {"content": reply.content}),
-        *(_sse("citation", citation) for citation in reply.citations),
+        *(_sse("citation", citation) for citation in sources),
         _sse("done", {"message_id": str(assistant.id), **reply.metadata}),
     ]
     return _event_response(iter(events))
@@ -330,10 +320,11 @@ async def _stream_reply(
             created_at=assistant_created_at,
         )
         thread.updated_at = assistant_created_at
+        [sources] = await available_references(db, thread.user_id, [citations])
         db.add(assistant)
         await db.commit()
-        for citation in citations:
-            yield _sse("citation", {**citation, "source_available": True})
+        for citation in sources:
+            yield _sse("citation", citation)
         yield _sse("done", {"message_id": str(assistant.id)})
     except Exception:
         await db.rollback()

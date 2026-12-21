@@ -3,7 +3,6 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
-  ArrowUpRight,
   ChevronDown,
   ChevronRight,
   LogOut,
@@ -16,69 +15,9 @@ import { Dialog, Loading } from "@/components/kit";
 import { clearAuthSession, loadAuthSession, type AuthUser } from "@/lib/auth";
 import { apiRequest } from "@/lib/api";
 import { account, groups, shortcuts } from "./links";
+import Palette from "./Palette";
 import { canLeavePage } from "./useLeaveGuard";
 import css from "./shell.module.css";
-
-function Palette({ close }: { close: () => void }) {
-  const router = useRouter();
-  const [query, setQuery] = useState("");
-  const [index, setIndex] = useState(0);
-  const items = shortcuts.filter(([name, href]) =>
-    (name + " " + href).toLowerCase().includes(query.trim().toLowerCase()),
-  );
-  const go = (href: string) => {
-    close();
-    if (canLeavePage()) router.push(href);
-  };
-  return (
-    <Dialog title="快速前往" onClose={close}>
-      <input
-        type="search"
-        data-initial-focus
-        autoComplete="off"
-        placeholder="搜索页面与功能"
-        aria-label="搜索页面与功能"
-        value={query}
-        onChange={(e) => {
-          setIndex(0);
-          setQuery(e.target.value);
-        }}
-        onKeyDown={(e) => {
-          if (!items.length || e.nativeEvent.isComposing) return;
-          if (e.key === "Enter") go(items[index][1]);
-          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-            e.preventDefault();
-            const next =
-              (index + (e.key === "ArrowDown" ? 1 : -1) + items.length) %
-              items.length;
-            setIndex(next);
-            document
-              .getElementById("jump-" + next)
-              ?.scrollIntoView?.({ block: "nearest" });
-          }
-        }}
-      />
-      <div className={css.results}>
-        {items.map(([name, href, Icon], i) => (
-          <button
-            key={href}
-            type="button"
-            id={"jump-" + i}
-            data-current={index === i}
-            onClick={() => go(href)}
-          >
-            <Icon size={18} />
-            {name}
-            <ArrowUpRight size={16} />
-          </button>
-        ))}
-        {!items.length && (
-          <p className="empty">没有匹配的页面，试试“面试”或“简历”。</p>
-        )}
-      </div>
-    </Dialog>
-  );
-}
 
 export default function AppShell({ children }: { children: ReactNode }) {
   const router = useRouter(),
@@ -118,6 +57,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
   }, [path]);
   useEffect(() => {
     function key(e: KeyboardEvent) {
+      if (e.isComposing || e.defaultPrevented) return;
       if (
         e.key.toLowerCase() === "k" &&
         (e.ctrlKey || e.metaKey) &&
@@ -216,9 +156,11 @@ export default function AppShell({ children }: { children: ReactNode }) {
             className={css.search}
             onClick={() => setLayer("search")}
             aria-label="快速查找"
+            aria-haspopup="dialog"
+            aria-keyshortcuts="Control+k Meta+k"
           >
             <Search size={16} />
-            <span>搜索功能</span>
+            <span>搜索工作台</span>
             <kbd>Ctrl K</kbd>
           </button>
           <div
@@ -287,7 +229,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
           {children}
         </main>
       </div>
-      {layer === "search" && <Palette close={close} />}
+      {layer === "search" && <Palette key={user.id} close={close} />}
       {layer === "nav" && (
         <Dialog title="LockOffer" onClose={close}>
           {nav}

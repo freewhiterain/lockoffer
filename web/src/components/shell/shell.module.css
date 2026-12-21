@@ -63,8 +63,7 @@
 .nav a:hover,
 .pop a:hover,
 .pop button:hover,
-.results button:hover,
-.results button[data-current="true"] {
+.results button:hover {
   background: var(--bg-subtle);
   color: var(--pine);
 }
@@ -158,13 +157,45 @@
 .pop button {
   color: #a63b33;
 }
+.searchInfo {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  justify-content: space-between;
+  margin: 14px 0 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
 .results {
-  max-height: 52dvh;
+  max-height: min(50dvh, 440px);
   overflow: auto;
-  margin-top: 14px;
+  overscroll-behavior: contain;
+}
+.results button {
+  min-height: 46px;
+  outline-offset: -3px;
+}
+.results button[aria-current] {
+  background: var(--brand-soft);
+  color: var(--pine);
+  box-shadow: inset 3px 0 var(--jade);
+}
+.results svg,
+.results button > :last-child {
+  flex: none;
 }
 .results button > :last-child {
   margin-left: auto;
+}
+.resultText {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.results small {
+  display: block;
+  color: var(--text-secondary);
+  font-weight: 400;
+  font-size: 12px;
 }
 .main {
   padding: 32px clamp(24px, 3.2vw, 54px) 58px;
@@ -227,6 +258,13 @@
   }
 }
 @media (max-width: 640px) {
+  .searchInfo > :last-child {
+    display: none;
+  }
+  .results button {
+    gap: 9px;
+    padding: 10px;
+  }
   .bar {
     min-height: 58px;
     padding: 9px 15px;

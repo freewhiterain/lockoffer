@@ -28,10 +28,10 @@ class LockOfferSmokeTest:
         path: str,
         *,
         body: dict[str, Any] | None = None,
-        expected_status: int = 200,
+        expected_status: int | tuple[int, ...] = 200,
         timeout: int = 45,
         pdf: bool = False,
-    ) -> tuple[Any, dict[str, str]]:
+    ) -> tuple[int, str | bytes, dict[str, str]]:
         headers: dict[str, str] = {"Accept": "application/json"}
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
@@ -58,7 +58,8 @@ class LockOfferSmokeTest:
         except (TimeoutError, URLError, OSError) as error:
             raise SmokeFailure(f"{method} {path} could not reach the service: {error}") from error
 
-        if status != expected_status:
+        allowed = (expected_status,) if isinstance(expected_status, int) else expected_status
+        if status not in allowed:
             detail = payload[:600].decode("utf-8", errors="replace")
             raise SmokeFailure(
                 f"{method} {path} returned HTTP {status}, expected {expected_status}: {detail}"
@@ -66,8 +67,8 @@ class LockOfferSmokeTest:
         if pdf:
             if not payload.startswith(b"%PDF-") or len(payload) < 100:
                 raise SmokeFailure("Resume export did not return a valid PDF")
-            return payload, response_headers
-        return payload.decode("utf-8", errors="replace"), response_headers
+            return status, payload, response_headers
+        return status, payload.decode("utf-8", errors="replace"), response_headers
 
     def api(
         self,
@@ -77,13 +78,14 @@ class LockOfferSmokeTest:
         body: dict[str, Any] | None = None,
         expected_status: int = 200,
         expected_code: int = 0,
+        allow_cached: bool = False,
         timeout: int = 45,
     ) -> Any:
-        payload, _ = self.request(
+        status, payload, _ = self.request(
             method,
             path,
             body=body,
-            expected_status=expected_status,
+            expected_status=(expected_status, 200) if allow_cached else expected_status,
             timeout=timeout,
         )
         try:
@@ -95,14 +97,19 @@ class LockOfferSmokeTest:
                 f"{method} {path} returned application code {envelope.get('code')}, "
                 f"expected {expected_code}: {envelope.get('message', '')}"
             )
-        return envelope.get("data")
+        data = envelope.get("data")
+        if allow_cached and (
+            not isinstance(data, dict) or data.get("cached") is not (status == 200)
+        ):
+            raise SmokeFailure(f"{method} {path} expected cached={status == 200} for HTTP {status}")
+        return data
 
     def wait_until_ready(self, timeout_seconds: int = 180) -> None:
         deadline = time.monotonic() + timeout_seconds
         last_error = "no response"
         while time.monotonic() < deadline:
             try:
-                page, _ = self.request("GET", "/health", timeout=5)
+                _, page, _ = self.request("GET", "/health", timeout=5)
                 health = json.loads(page)
                 if health.get("data", {}).get("status") == "healthy":
                     root = Request(self.base_url, headers={"Accept": "text/html"})
@@ -158,7 +165,9 @@ class LockOfferSmokeTest:
                     ],
                 }
             ],
-            "skills": [{"id": "smoke-skills", "category": "服务端", "items": "Python、Redis、PostgreSQL"}],
+            "skills": [
+                {"id": "smoke-skills", "category": "服务端", "items": "Python、Redis、PostgreSQL"}
+            ],
             "awards": [],
         }
         resume = self.api(
@@ -179,7 +188,7 @@ class LockOfferSmokeTest:
         )
         if updated["content_json"]["basics"]["headline"] != content["basics"]["headline"]:
             raise SmokeFailure("Resume edit did not persist")
-        pdf, headers = self.request(
+        _, pdf, headers = self.request(
             "POST",
             f"/resumes/{resume['id']}/export-pdf",
             timeout=180,
@@ -204,6 +213,7 @@ class LockOfferSmokeTest:
             "POST",
             "/jobs/parse",
             expected_status=201,
+            allow_cached=True,
             body={
                 "raw_text": (
                     "示例科技招聘后端开发工程师，负责交易服务和缓存稳定性建设；"
@@ -212,7 +222,9 @@ class LockOfferSmokeTest:
             },
             timeout=90,
         )
-        print("[ok] JD parsing")
+        if not isinstance(data.get("id"), str) or not data["id"].strip():
+            raise SmokeFailure("POST /jobs/parse did not return a job ID")
+        print("[ok] JD parsing (cached)" if data["cached"] else "[ok] JD parsing")
         return data["id"]
 
     def create_application_and_check_schedule(self, job_id: str, resume_id: str) -> str:
@@ -289,7 +301,7 @@ class LockOfferSmokeTest:
         answers = ["Redis 用于缓存。", "我会用 Redis 保存数据。", "这次经验比较有限。"]
         completed = False
         for answer in answers:
-            stream, headers = self.request(
+            _, stream, headers = self.request(
                 "POST",
                 f"/interviews/sessions/{session_id}/turns/{turn_id}/answer",
                 body={"answer_text": answer},
@@ -343,7 +355,9 @@ class LockOfferSmokeTest:
         fetched = self.api("GET", f"/sprint/{application_id}")
         if fetched["content"]["application_id"] != application_id:
             raise SmokeFailure("Sprint pack reload returned the wrong application")
-        print(f"[ok] Dashboard memory graph ({len(graph['nodes'])} nodes) and sprint pack ({hours}h)")
+        print(
+            f"[ok] Dashboard memory graph ({len(graph['nodes'])} nodes) and sprint pack ({hours}h)"
+        )
 
     def run(self) -> None:
         self.wait_until_ready()
@@ -357,7 +371,9 @@ class LockOfferSmokeTest:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Exercise the deployed LockOffer API through Nginx")
+    parser = argparse.ArgumentParser(
+        description="Exercise the deployed LockOffer API through Nginx"
+    )
     parser.add_argument("--base-url", default="http://localhost", help="Public Nginx URL")
     parser.add_argument(
         "--use-seeded-job",

@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.security import hash_password
 from app.models import User
+from app.seeds.demo_seed import DEMO_EMAIL, DEMO_PASSWORD
 
 
 def assert_envelope(response, *, code: int) -> dict:
@@ -119,29 +120,76 @@ async def test_refresh_token_rotation_rejects_reuse_and_invalid_tokens(
     assert_envelope(invalid, code=40101)
 
 
-@pytest.mark.asyncio
-async def test_demo_login_returns_seeded_user(
-    client: AsyncClient, db_session: AsyncSession
-) -> None:
+@pytest.fixture
+async def demo_user(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> User:
+    monkeypatch.setattr(get_settings(), "demo_mode", True)
     demo = User(
-        email="demo@lockoffer.ai",
-        password_hash=hash_password("Demo123456!"),
+        email=DEMO_EMAIL,
+        password_hash=hash_password(DEMO_PASSWORD),
         name="林知远",
         preferences={"language": "zh-CN", "theme": "atelier"},
     )
     db_session.add(demo)
     await db_session.commit()
+    return demo
 
+
+@pytest.mark.asyncio
+async def test_demo_login_returns_seeded_user(client: AsyncClient, demo_user: User) -> None:
     response = await client.post("/api/v1/auth/demo-login")
 
     assert response.status_code == 200
     data = assert_envelope(response, code=0)["data"]
+    assert data["user"]["id"] == str(demo_user.id)
     assert data["user"]["email"] == "demo@lockoffer.ai"
     profile = await client.get(
         "/api/v1/auth/me", headers={"Authorization": f"Bearer {data['access_token']}"}
     )
     assert profile.status_code == 200
     assert assert_envelope(profile, code=0)["data"]["email"] == "demo@lockoffer.ai"
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_unseeded_demo_address_is_reserved(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    monkeypatch.setattr(get_settings(), "demo_mode", enabled)
+    response = await client.post(
+        "/api/v1/auth/register",
+        json={"email": DEMO_EMAIL.upper(), "password": "CorrectHorse123", "name": "Lin"},
+    )
+    assert response.status_code == 409
+    assert_envelope(response, code=40901)
+    assert (await client.post("/api/v1/auth/demo-login")).status_code == 404
+
+
+async def test_disabling_demo_blocks_password_login_and_existing_sessions(
+    client: AsyncClient, demo_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    credentials = {"email": demo_user.email.upper(), "password": DEMO_PASSWORD}
+    login = await client.post("/api/v1/auth/login", json=credentials)
+    assert login.status_code == 200
+    session = assert_envelope(login, code=0)["data"]
+    headers = {"Authorization": f"Bearer {session['access_token']}"}
+    assert (await client.get("/api/v1/auth/me", headers=headers)).status_code == 200
+
+    monkeypatch.setattr(get_settings(), "demo_mode", False)
+    disabled = await client.post("/api/v1/auth/demo-login")
+    assert disabled.status_code == 404
+    assert_envelope(disabled, code=40401)
+    for response in (
+        await client.post("/api/v1/auth/login", json=credentials),
+        await client.get("/api/v1/auth/me", headers=headers),
+        await client.post("/api/v1/auth/refresh", json={"refresh_token": session["refresh_token"]}),
+    ):
+        assert response.status_code == 401
+        assert_envelope(response, code=40101)
+
+    personal = await register(client)
+    response = await client.post(
+        "/api/v1/auth/refresh", json={"refresh_token": personal["refresh_token"]}
+    )
+    assert response.status_code == 200
 
 
 @pytest.mark.asyncio

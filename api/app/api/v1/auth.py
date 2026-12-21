@@ -26,6 +26,7 @@ from app.core.security import (
 from app.models import User
 
 router = APIRouter()
+_DEMO_EMAIL = "demo@lockoffer.ai"
 _AUTH_METADATA_KEY = "__lockoffer_auth"
 _INTERNAL_PREF_KEYS = {
     "__lockoffer_auth",
@@ -91,6 +92,9 @@ class ProfilePatchBody(BaseModel):
 
 
 def _auth_metadata(user: User) -> tuple[int, dict[str, dict[str, Any]]]:
+    # Password login, refresh, HTTP requests and the voice WebSocket all pass here.
+    if user.email.lower() == _DEMO_EMAIL and not get_settings().demo_mode:
+        raise APIError(401, 40101, "登录状态已失效，请重新登录")
     preferences = user.preferences if isinstance(user.preferences, dict) else {}
     stored = preferences.get(_AUTH_METADATA_KEY, {})
     if not isinstance(stored, dict):
@@ -213,6 +217,8 @@ Database = Annotated[AsyncSession, Depends(get_db_session)]
 
 @router.post("/register", status_code=201)
 async def register(body: RegisterBody, request: Request, db: Database) -> dict[str, Any]:
+    if body.email == _DEMO_EMAIL:
+        raise APIError(409, 40901, "该邮箱为演示账号保留")
     existing = await db.scalar(select(User).where(func.lower(User.email) == body.email))
     if existing is not None:
         raise APIError(409, 40901, "该邮箱已注册")
@@ -253,7 +259,7 @@ async def demo_login(request: Request, db: Database) -> dict[str, Any]:
     settings = get_settings()
     if not settings.demo_mode:
         raise APIError(404, 40401, "演示体验暂未开放")
-    user = await db.scalar(select(User).where(User.email == "demo@lockoffer.ai"))
+    user = await db.scalar(select(User).where(User.email == _DEMO_EMAIL))
     if user is None:
         raise APIError(404, 40401, "演示账号尚未准备好")
     version, sessions = _auth_metadata(user)

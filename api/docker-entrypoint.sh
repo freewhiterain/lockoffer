@@ -3,7 +3,7 @@ set -eu
 
 python -m alembic upgrade head
 
-if [ "${SEED_DEMO_DATA:-true}" = "true" ]; then
+if [ "${DEMO_MODE:-false}" = "true" ] && [ "${SEED_DEMO_DATA:-false}" = "true" ]; then
     python -m app.seeds.demo_seed
 fi
 

@@ -28,6 +28,32 @@ _META = re.compile(
 _QUESTION_PREFIX = re.compile(r'^(?:.{0,50}面试(?:题|[^:：]{1,16}的题)|问题)[:：]\s*[“「"]?')
 
 
+# Ignore stand-alone requests for resources, not questions *about* an approach.
+_SOCIAL_REQUEST = re.compile(
+    r"(?:请问[，,]?)?(?:你|大家|谁|有大佬|有同学|有朋友)?(?:可以|能否|能不能|能|可否)?"
+    r"(?:给我|帮我)?(?:分享|提供|推荐|说说|发)(?:一下|下|一些|一份)?"
+    r"(?:你的|您的|自己的)?(?:想法|看法|面试资料|复习资料|面试资源|题库链接|内推码)(?:吗|么|呢)?[?？]"
+)
+_PREFACES = ("请问一下", "请问", "请教一下", "请教")
+
+
+def social_request(text: str) -> bool:
+    return bool(_SOCIAL_REQUEST.fullmatch(text.strip()))
+
+
+def prompt_body(text: str) -> str:
+    """Group polite variants only. Keep the source text and voting identity intact."""
+    for prefix in _PREFACES:
+        if text.startswith(prefix):
+            return text[len(prefix) :].lstrip(" ，,")
+    return text
+
+
+def prompt_fingerprints(text: str) -> set[str]:
+    body = prompt_body(text)
+    return {fingerprint(body), *(fingerprint(prefix + body) for prefix in _PREFACES)}
+
+
 class SearchUnavailable(Exception):
     """Failures here must not abort an otherwise usable local answer."""
 
@@ -125,9 +151,15 @@ def extract_questions(results: list, *, keyword: str) -> list[WebQuestion]:
         # A question mark in a career article headline is often rhetorical.
         # Only use a headline as a prompt if it has its own interview context.
         prompts = text if _INTERVIEW.search(title) else snippet.removeprefix(title)
-        for line in question_lines(prompts)[:2]:
-            candidate = WebQuestion(line, title, url)
-            seen.setdefault(candidate.fingerprint, candidate)
+        added = 0
+        for line in question_lines(prompts):
+            key = fingerprint(prompt_body(line))
+            if social_request(line) or key in seen:
+                continue
+            seen[key] = WebQuestion(line, title, url)
+            added += 1
+            if added == 2:
+                break
     return list(seen.values())[:20]
 
 

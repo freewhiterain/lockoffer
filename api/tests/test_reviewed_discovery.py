@@ -199,3 +199,70 @@ async def test_chat_practice_has_no_vote_or_grading_metadata(account, db_session
         assert (await client.post(url, headers=headers, json={"content": text})).status_code == 400
     for table in (QuestionCandidate, QuestionBankItem, InterviewSession, MemorySource):
         assert not await db_session.scalar(select(table))
+
+
+@pytest.mark.parametrize("cached", [True, False])
+async def test_rejected_prompts_cannot_return_as_web_suggestions(
+    account, db_session, client, monkeypatch, cached
+):
+    user_id, headers = account
+    db_session.add(
+        QuestionReview(
+            decision="reject", fingerprint=fingerprint(ORIGINAL), reason="仅审核人可见", signals={}
+        )
+    )
+    candidates = [
+        WebQuestion(q, "FPGA面试", "https://example.org/qa")
+        for q in (ORIGINAL, "请问" + ORIGINAL, "你能分享一下你的想法吗？", APPROVED)
+    ]
+    if cached:
+        await save_candidates(
+            db_session,
+            user_id=user_id,
+            role_key="fpga",
+            now=datetime.now(UTC),
+            candidates=candidates,
+        )
+    await db_session.commit()
+
+    async def search(self, keyword):
+        assert not cached
+        return candidates
+
+    monkeypatch.setattr(get_settings(), "question_search_url", "https://search.example.org")
+    monkeypatch.setattr(QuestionSearch, "search", search)
+    response = await client.post(
+        DISCOVER, headers=headers, json={"role_title": ROLE, "allow_web": True}
+    )
+    assert [q["question_text"] for q in response.json()["data"]["items"]] == [APPROVED]
+    assert "仅审核人可见" not in response.text
+    assert await db_session.scalar(select(func.count(QuestionCandidate.id))) == (4 if cached else 1)
+
+
+async def test_same_prompt_with_polite_leadin_respects_feedback_per_user(
+    account, db_session, client, api_user
+):
+    user_id, headers = account
+    candidates = [
+        WebQuestion(q, "FPGA面试", "https://example.org/qa") for q in (ORIGINAL, "请问" + ORIGINAL)
+    ]
+    for uid in (user_id, api_user.id):
+        await save_candidates(
+            db_session, user_id=uid, role_key="fpga", now=datetime.now(UTC), candidates=candidates
+        )
+    await db_session.commit()
+
+    async def discover(auth):
+        response = await client.post(DISCOVER, headers=auth, json={"role_title": ROLE})
+        return response.json()["data"]["items"]
+
+    [first] = await discover(headers)
+    route = f"/api/v1/interviews/question-bank/candidates/{first['source_id']}/feedback"
+    assert (
+        await client.put(route, headers=headers, json={"feedback": "incorrect"})
+    ).status_code == 200
+    assert not await discover(headers)
+    [other] = await discover({})
+    assert other["source_id"] != first["source_id"]
+    assert (await client.put(route, headers=headers, json={"feedback": None})).status_code == 200
+    assert await discover(headers) == [first]

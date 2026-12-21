@@ -209,3 +209,34 @@ async def test_search_never_transmits_a_contact_number_even_if_called_directly()
     with pytest.raises(SearchUnavailable):
         await search.search("芯片工程师 139-0000-0000")
     assert not sent
+
+
+def test_ignore_social_requests_and_repeated_prefaces_before_page_limit():
+    source = {
+        "title": "嵌入式面试题",
+        "url": "https://example.org/embedded",
+        "content": (
+            "你能分享一下你的想法吗？有大佬能分享一下面试资料吗？"
+            "请问，如何定位时序错误？如何定位时序错误？"
+            "如何用 C++ 实现环形队列？"
+        ),
+    }
+    questions = extract_questions([source], keyword="嵌入式")
+    assert [q.question_text for q in questions] == [
+        "请问，如何定位时序错误？",
+        "如何用 C++ 实现环形队列？",
+    ]
+
+
+def test_similar_prompts_keep_distinct_technical_details():
+    prompts = [
+        "C 与 C++ 有什么区别？",
+        "C 与 C# 有什么区别？",
+        "为什么使用 32 位寻址？",
+        "为什么不使用 32 位寻址？",
+        "为什么使用 64 位寻址？",
+    ]
+    pages = [
+        {"title": "嵌入式面试题", "url": "https://example.org/qa", "content": p} for p in prompts
+    ]
+    assert [q.question_text for q in extract_questions(pages, keyword="嵌入式")] == prompts

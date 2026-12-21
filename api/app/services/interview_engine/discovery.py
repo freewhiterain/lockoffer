@@ -2,20 +2,30 @@
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import TypeVar
 from uuid import UUID
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.models import LibraryChunk, LibraryDocument, QuestionBankItem, QuestionReview
+from app.models import (
+    LibraryChunk,
+    LibraryDocument,
+    QuestionBankItem,
+    QuestionCandidate,
+    QuestionReview,
+)
 from app.providers.question_search import (
     QuestionSearch,
     SearchUnavailable,
+    WebQuestion,
     fingerprint,
     keyword_pattern,
+    prompt_fingerprints,
     question_lines,
     role_keyword,
+    social_request,
 )
 from app.schemas.question_search import DiscoveredItem, DiscoveryResult, QuestionDiscovery
 from app.services.interview_engine.candidate_ranking import rank_web_candidates
@@ -193,10 +203,47 @@ async def _local_questions(
     return matches.items, matches.replaced
 
 
+async def _blocked_prompts(
+    db: AsyncSession, user_id: UUID, role_key: str, variants: list[set[str]]
+) -> set[str]:
+    """Read only decisions that could affect this short list, including polite variants."""
+    if not variants:
+        return set()
+    keys = set().union(*variants)
+    rejected = select(QuestionReview.fingerprint).where(
+        QuestionReview.decision == "reject", QuestionReview.fingerprint.in_(keys)
+    )
+    dismissed = select(QuestionCandidate.fingerprint).where(
+        QuestionCandidate.user_id == user_id,
+        QuestionCandidate.role_key == role_key,
+        QuestionCandidate.feedback.in_(("irrelevant", "incorrect")),
+        QuestionCandidate.fingerprint.in_(keys),
+    )
+    return set(await db.scalars(rejected.union_all(dismissed)))
+
+
+_Candidate = TypeVar("_Candidate", QuestionCandidate, WebQuestion)
+
+
+async def _eligible_prompts(
+    db: AsyncSession, user_id: UUID, role_key: str, excluded: set[str], rows: list[_Candidate]
+) -> list[_Candidate]:
+    variants = [prompt_fingerprints(item.question_text) for item in rows]
+    seen = excluded | await _blocked_prompts(db, user_id, role_key, variants)
+    eligible = []
+    for item, keys in zip(rows, variants, strict=True):
+        if not keys.isdisjoint(seen) or social_request(item.question_text):
+            continue
+        eligible.append(item)
+        seen.update(keys)
+    return eligible
+
+
 async def _visible_candidates(
     db: AsyncSession, user_id: UUID, role_key: str, now: datetime, excluded: set[str]
 ) -> list[DiscoveredItem]:
     rows = await list_candidates(db, user_id=user_id, role_key=role_key, now=now)
+    rows = await _eligible_prompts(db, user_id, role_key, excluded, rows)
     visible = [
         DiscoveredItem(
             source_type="web",
@@ -208,7 +255,6 @@ async def _visible_candidates(
             feedback=row.feedback,
         )
         for row in rows
-        if row.fingerprint not in excluded
     ]
     return rank_web_candidates(role_key, visible)
 
@@ -252,7 +298,7 @@ async def discover_questions(
         found = await QuestionSearch(url).search(keyword)
     except SearchUnavailable:
         return result("unavailable", "搜索服务暂时不可用，已保留本地结果。", cached)
-    fresh = [q for q in found if q.fingerprint not in excluded]
+    fresh = await _eligible_prompts(db, user_id, role_key, excluded, found)
     if not fresh:
         return result("no_match", "搜索摘要里没有找到更多相关的完整问句。", cached)
 

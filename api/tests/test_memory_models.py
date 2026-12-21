@@ -78,6 +78,7 @@ def test_memory_observations_keep_verifiable_source_and_indexes() -> None:
         "id",
         "user_id",
         "source_id",
+        "source_order",
         "input_hash",
         "observer_version",
         "topic_key",
@@ -96,6 +97,8 @@ def test_memory_observations_keep_verifiable_source_and_indexes() -> None:
     assert table.c.user_id.index is True
     _assert_foreign_key(table.c.user_id, "users.id")
     _assert_foreign_key(table.c.source_id, "memory_sources.id", "CASCADE")
+    assert isinstance(table.c.source_order.type, Integer)
+    assert table.c.source_order.nullable is True
     assert table.c.input_hash.type.length == 64
     assert table.c.input_hash.index is True
     assert table.c.observer_version.type.length == 20

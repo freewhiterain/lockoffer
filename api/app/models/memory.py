@@ -43,6 +43,7 @@ class MemoryObservation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     source_id: Mapped[UUID] = mapped_column(
         ForeignKey("memory_sources.id", ondelete="CASCADE"), nullable=False
     )
+    source_order: Mapped[int | None] = mapped_column(Integer, nullable=True)
     input_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     observer_version: Mapped[str] = mapped_column(String(20), nullable=False)
     topic_key: Mapped[str] = mapped_column(String(80), nullable=False, index=True)

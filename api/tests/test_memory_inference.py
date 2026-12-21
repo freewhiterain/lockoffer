@@ -1,6 +1,7 @@
 import math
 import random
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -245,6 +246,41 @@ def test_determinism_under_shuffled_input() -> None:
         assert abs(first[topic_key].mu - second[topic_key].mu) < 1e-12
         assert abs(first[topic_key].variance - second[topic_key].variance) < 1e-12
         assert abs(first[topic_key].stability_days - second[topic_key].stability_days) < 1e-12
+
+
+def test_replay_keeps_simultaneous_answers_in_source_order_and_preserves_legacy_ids():
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    topic = "redis.persistence"
+    rows = [
+        InferenceObservation(
+            id=row_id,
+            topic_key=topic,
+            observed_at=start,
+            source_type="real_interview",
+            source_id=source,
+            source_order=order,
+            reliability=1.0,
+            score_normalized=score,
+            weight_fraction=1 / 3,
+        )
+        for row_id, source, order, score in (
+            ("c", "first", 2, 0.1),
+            ("b", "first", 10, 0.1),
+            ("a", "second", 1, 0.9),
+        )
+    ]
+    # Two misses reach the 30-day floor before a success grows it by 45%.
+    expected = infer_all(rows, as_of=start)[topic]
+    assert expected.stability_days == 43.5
+    assert expected.last_assessed_at == start
+    assert infer_all(reversed(rows), as_of=start)[topic] == expected
+
+    # A single recording must also replay the third answer last, even for new UUIDs.
+    recording = [replace(row, id=uuid4(), source_id="first") for row in rows]
+    recording[-1] = replace(recording[-1], source_order=11)
+    assert infer_all(reversed(recording), as_of=start)[topic] == expected
+    legacy = [replace(row, source_order=None) for row in rows]
+    assert infer_all(legacy, as_of=start)[topic].stability_days == 32.625
 
 
 def test_jd_target_has_zero_effect_on_ability_mu() -> None:

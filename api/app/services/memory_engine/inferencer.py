@@ -45,6 +45,8 @@ class InferenceObservation:
     difficulty_level: int = 2
     weight_fraction: float = 1.0
     observation_type: str = "answer_eval"
+    source_id: str | UUID | None = None
+    source_order: int | None = None
 
     def __post_init__(self) -> None:
         if self.observed_at.tzinfo is None or self.observed_at.utcoffset() is None:
@@ -183,6 +185,15 @@ def _apply_observation(
             )
 
 
+def _replay_order(item: InferenceObservation) -> tuple[datetime, str, int, str]:
+    # Legacy observations have no source order and retain their original ID tie-break.
+    # Keep simultaneous interviews separate before comparing their own turn numbers.
+    row_id = str(item.id)
+    if item.source_order is None:
+        return item.observed_at, row_id, 0, row_id
+    return item.observed_at, f"{item.source_type}:{item.source_id}", item.source_order, row_id
+
+
 def infer_all(
     observations: Iterable[InferenceObservation],
     *,
@@ -192,7 +203,7 @@ def infer_all(
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
 
-    ordered = sorted(observations, key=lambda item: (item.observed_at, str(item.id)))
+    ordered = sorted(observations, key=_replay_order)
     mutable = {topic_key: _MutableState() for topic_key in TAXONOMY}
 
     for observation in ordered:

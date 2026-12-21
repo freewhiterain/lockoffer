@@ -23,6 +23,41 @@ from app.services.memory_engine.taxonomy import TAXONOMY
 ProgressCallback = Callable[[int], Awaitable[None]]
 
 
+def inference_observation(row: MemoryObservation, source: MemorySource) -> InferenceObservation:
+    return InferenceObservation(
+        id=row.id,
+        source_id=source.ref_id,
+        source_order=row.source_order,
+        topic_key=row.topic_key,
+        observed_at=row.observed_at,
+        source_type=source.source_type,
+        reliability=source.reliability,
+        score_normalized=row.score_normalized,
+        difficulty_level=row.difficulty_level,
+        weight_fraction=row.weight_fraction,
+        observation_type=row.observation_type,
+    )
+
+
+def infer_topics(
+    observations: list[InferenceObservation], *, as_of: datetime
+) -> dict[str, TopicProjection]:
+    """Use one projection for read-time decay and persisted rebuilds."""
+    inferred = infer_all(observations, as_of=as_of)
+    topic_keys = {row.topic_key for row in observations}
+    topic_keys.update(key for key, state in inferred.items() if state.mu != 0.0)
+    return {
+        key: TopicProjection(
+            state=inferred[key],
+            gate=apply_evidence_gate(
+                topic_key=key, state=inferred[key], observations=observations, as_of=as_of
+            ),
+        )
+        for key in sorted(topic_keys)
+        if key in TAXONOMY
+    }
+
+
 async def recompute_user_memory(
     db: AsyncSession,
     *,
@@ -64,21 +99,11 @@ async def recompute_user_memory(
     await db.flush()
 
     inference_observations = [
-        InferenceObservation(
-            id=row.id,
-            topic_key=row.topic_key,
-            observed_at=row.observed_at,
-            source_type=source_by_id[row.source_id].source_type,
-            reliability=source_by_id[row.source_id].reliability,
-            score_normalized=row.score_normalized,
-            difficulty_level=row.difficulty_level,
-            weight_fraction=row.weight_fraction,
-            observation_type=row.observation_type,
-        )
+        inference_observation(row, source_by_id[row.source_id])
         for row in observed_rows
         if row.source_id in source_by_id
     ]
-    inferred = infer_all(inference_observations, as_of=computed_at)
+    topic_projections = infer_topics(inference_observations, as_of=computed_at)
     projection_observations = [
         ProjectionObservation(
             id=str(row.id),
@@ -119,22 +144,6 @@ async def recompute_user_memory(
         and source_by_id[source_id_by_observation_id[observation.id]].ref_id in primary_resume_ids
     }
 
-    topic_keys = {observation.topic_key for observation in inference_observations}
-    topic_keys.update(jd_topic_keys)
-    topic_keys.update(topic_key for topic_key, state in inferred.items() if state.mu != 0.0)
-    topic_projections = {
-        topic_key: TopicProjection(
-            state=inferred[topic_key],
-            gate=apply_evidence_gate(
-                topic_key=topic_key,
-                state=inferred[topic_key],
-                observations=inference_observations,
-                as_of=computed_at,
-            ),
-        )
-        for topic_key in sorted(topic_keys)
-        if topic_key in TAXONOMY
-    }
     if progress_callback is not None:
         await progress_callback(90)
 

@@ -32,6 +32,9 @@ function dayKey(date: Date) {
 function offset(day: Date, days: number) {
   return new Date(day.getFullYear(), day.getMonth(), day.getDate() + days);
 }
+function editDraft(event: Meeting): Draft {
+  return { ...event, start_at: localInput(event.start_at), end_at: localInput(event.end_at) };
+}
 function blank(day: Date, id = ""): Draft {
   const start = offset(day, 0);
   start.setHours(10);
@@ -262,13 +265,19 @@ export default function SchedulePage() {
   const days = Array.from({ length: week ? 7 : 42 }, (_, i) => offset(start, i));
   const end = offset(start, days.length);
   const params = new URLSearchParams({ from: start.toISOString(), to: end.toISOString() });
-  const events = useResource<Meeting[]>("/schedules?" + params);
+  const [now, setNow] = useState<Date>();
+  const [targetId, setTargetId] = useState<string>();
+  const target = useResource<Meeting>(
+    targetId && /^[\w-]+$/.test(targetId) ? "/schedules/" + targetId : null,
+  );
+  const linkedEvent = target.data?.id === targetId ? target.data : undefined;
+  const locating = target.pending || !!linkedEvent;
+  const events = useResource<Meeting[]>(now && !locating ? "/schedules?" + params : null);
   const within = (day: Date) =>
     events.data?.filter(
       (item) => new Date(item.start_at) < offset(day, 1) && new Date(item.end_at) > offset(day, 0),
     ) ?? [];
   const [selected, setSelected] = useState(false);
-  const [now, setNow] = useState<Date>();
   const upcoming = (events.data ?? []).filter((event) => {
     const begins = new Date(event.start_at);
     return (
@@ -280,9 +289,19 @@ export default function SchedulePage() {
   const visible = selected ? within(cursor) : upcoming;
   useEffect(() => {
     setNow(new Date());
-    const id = new URLSearchParams(window.location.search).get("application_id");
-    if (id) setDraft(blank(new Date(), id));
+    const query = new URLSearchParams(window.location.search);
+    const eventId = query.get("event_id");
+    const applicationId = query.get("application_id");
+    if (eventId !== null) setTargetId(eventId);
+    else if (applicationId) setDraft(blank(new Date(), applicationId));
   }, []);
+  useEffect(() => {
+    if (!linkedEvent) return;
+    setCursor(new Date(linkedEvent.start_at));
+    setSelected(true);
+    setDraft(editDraft(linkedEvent));
+    setTargetId(undefined);
+  }, [linkedEvent]);
   function shift(delta: number) {
     setSelected(false);
     setCursor(
@@ -293,11 +312,21 @@ export default function SchedulePage() {
     <div className="page">
       <header className="heading">
         <h1>面试日程</h1>
-        <button className="button" disabled={!!board.error} onClick={() => setDraft(blank(cursor))}>
+        <button
+          className="button"
+          disabled={!!board.error || locating}
+          onClick={() => setDraft(blank(cursor))}
+        >
           <Plus size={17} />
           安排日程
         </button>
       </header>
+      {locating && <Loading />}
+      {targetId !== undefined && !locating && (
+        <Notice retry={target.error ? target.reload : undefined}>
+          {target.error || "日程链接无效，无法打开这场面试。"}
+        </Notice>
+      )}
       {board.error && <Notice retry={board.reload}>{board.error}</Notice>}
       {events.error && <Notice retry={events.reload}>{events.error}</Notice>}
       <Status text={status} />
@@ -418,16 +447,7 @@ export default function SchedulePage() {
                 data-kind={event.event_type}
                 data-state={event.status}
               >
-                <button
-                  disabled={!!board.error}
-                  onClick={() =>
-                    setDraft({
-                      ...event,
-                      start_at: localInput(event.start_at),
-                      end_at: localInput(event.end_at),
-                    })
-                  }
-                >
+                <button disabled={!!board.error} onClick={() => setDraft(editDraft(event))}>
                   <small>
                     {types[event.event_type]} · {states[event.status]}
                   </small>

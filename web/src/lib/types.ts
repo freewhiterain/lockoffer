@@ -6,7 +6,10 @@ export interface DashboardOverview {
     secondary_cta: { label: string; href: string };
   };
   urgent_interview: {
-    application_id: string;
+    event_id: string;
+    start_at: string;
+    minutes_left: number;
+    application_id: string | null;
     company: string | null;
     title: string;
     hours_left: number;
@@ -380,6 +383,7 @@ export interface ApplicationCard {
   resume_version: number | null;
   latest_resume_version: number | null;
   deadline_at: string | null;
+  next_interview_id: string | null;
   next_interview_at: string | null;
   notes?: string | null;
 }

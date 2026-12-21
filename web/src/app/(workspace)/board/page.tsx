@@ -36,6 +36,7 @@ import {
 import { Dialog, Notice, Loading } from "@/components/kit";
 import { ApiError } from "@/lib/api";
 import { STAGE_OPTIONS, formatShortDate } from "@/lib/format";
+import { interviewWait, scheduleHref } from "@/lib/schedule";
 import type { ApplicationBoard, ApplicationCard as Card } from "@/lib/types";
 import {
   allCards,
@@ -262,8 +263,8 @@ function Ticket({
   const drag = useDraggable({ id: card.id, disabled });
   const drop = useDroppable({ id: card.id });
   const index = group.indexOf(card);
-  const hours = card.next_interview_at
-    ? Math.ceil((Date.parse(card.next_interview_at) - now) / 3600000)
+  const minutes = card.next_interview_at
+    ? Math.ceil((Date.parse(card.next_interview_at) - now) / 60_000)
     : 0;
   const deadline = card.deadline_at
     ? Math.ceil((Date.parse(card.deadline_at) - now) / 3600000)
@@ -304,9 +305,9 @@ function Ticket({
                 {employment[card.employment_type] ?? card.employment_type}
               </span>
             )}
-            {hours > 0 && hours <= 48 && (
+            {minutes > 0 && minutes <= 48 * 60 && (
               <Link className={css.urgent} href={"/sprint/" + card.id}>
-                距面试 {hours} 小时 · 冲刺包
+                距面试 {interviewWait(minutes)} · 冲刺包
               </Link>
             )}
           </div>
@@ -316,7 +317,13 @@ function Ticket({
               {resumeLabel(card, true)}
             </span>
           )}
-          <Link href={"/schedule?application_id=" + card.id}>
+          <Link
+            href={
+              card.next_interview_at
+                ? scheduleHref(card.next_interview_id)
+                : "/schedule?application_id=" + card.id
+            }
+          >
             <CalendarDays size={14} />
             {card.next_interview_at
               ? "面试 " + formatShortDate(card.next_interview_at)

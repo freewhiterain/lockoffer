@@ -19,6 +19,7 @@ import {
 import { Flight } from "@/components/Flight";
 import { Loading, Notice } from "@/components/kit";
 import { loadAuthSession } from "@/lib/auth";
+import { interviewWait, scheduleHref } from "@/lib/schedule";
 import type {
   DashboardOverview,
   KnowledgeGraph,
@@ -37,10 +38,11 @@ const jumps = [
 ] as const;
 function NextStep({ overview }: { overview: DashboardOverview }) {
   const event = overview.urgent_interview;
+  const schedule = scheduleHref(event?.event_id);
   const href = event
     ? event.application_id
       ? event.sprint_href
-      : "/schedule"
+      : schedule
     : overview.headline.primary_cta.href;
   return (
     <section className={css.feature}>
@@ -50,7 +52,7 @@ function NextStep({ overview }: { overview: DashboardOverview }) {
           {event ? (
             <>
               <Clock3 size={16} /> 距下场面试{" "}
-              {event.hours_left < 1 ? "不足 1" : event.hours_left} 小时
+              {interviewWait(event.minutes_left ?? event.hours_left * 60)}
             </>
           ) : (
             <>
@@ -77,7 +79,7 @@ function NextStep({ overview }: { overview: DashboardOverview }) {
                 : "开始模拟面试"}
             <ArrowRight size={16} />
           </Link>
-          {event?.application_id && <Link href="/schedule">查看日程</Link>}
+          {event?.application_id && <Link href={schedule}>查看日程</Link>}
           {!event && (
             <Link
               href={
@@ -167,7 +169,10 @@ export default function Dashboard() {
         </div>
         <div className="row">
           {!overview.urgent_interview ? (
-            <Link href="/schedule" className="button secondary">
+            <Link
+              href={overview.quick_cards.schedule?.href ?? "/schedule"}
+              className="button secondary"
+            >
               <CalendarDays size={17} />
               我的日程
             </Link>

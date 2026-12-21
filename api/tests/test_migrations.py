@@ -9,11 +9,21 @@ import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from alembic.script import ScriptDirectory
-from sqlalchemy import MetaData, Table, delete, func, insert, select, text, update
+from sqlalchemy import MetaData, Table, delete, func, insert, inspect, select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.models import Application, JobDescription, Offer, Resume, ResumeRevision, User
+from app.models import (
+    Application,
+    JobDescription,
+    Offer,
+    QuestionBankItem,
+    Resume,
+    ResumeRevision,
+    User,
+)
 
 API_ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_TABLES = {
@@ -44,12 +54,12 @@ EXPECTED_TABLES = {
 }
 
 
-def _run_alembic(database_url: str, *args: str) -> subprocess.CompletedProcess[str]:
+def _run_alembic(database_url: str, *args: str) -> None:
     environment = os.environ.copy()
     environment["APP_ENV"] = "test"
     environment["DATABASE_URL"] = database_url
     environment["DATABASE_URL_TEST"] = database_url
-    return subprocess.run(
+    result = subprocess.run(
         [sys.executable, "-m", "alembic", *args],
         cwd=API_ROOT,
         env=environment,
@@ -57,11 +67,20 @@ def _run_alembic(database_url: str, *args: str) -> subprocess.CompletedProcess[s
         capture_output=True,
         check=False,
     )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def migrate(connection, operation):
     with Operations.context(MigrationContext.configure(connection)):
         operation()
+
+
+def _fingerprint_indexes(connection):
+    return {
+        index["name"]: index.get("duplicates_constraint")
+        for index in inspect(connection).get_indexes("question_bank")
+        if index["unique"] and index["column_names"] == ["fingerprint"]
+    }
 
 
 @pytest.mark.asyncio
@@ -75,8 +94,8 @@ async def test_initial_migration_round_trip_creates_schema_and_vector_index() ->
         "migration round-trip requires a database ending in _test"
     )
 
-    upgrade = _run_alembic(database_url, "upgrade", "head")
-    assert upgrade.returncode == 0, upgrade.stdout + upgrade.stderr
+    _run_alembic(database_url, "upgrade", "head")
+    _run_alembic(database_url, "check")
 
     engine = create_async_engine(database_url)
     try:
@@ -139,6 +158,9 @@ async def test_initial_migration_round_trip_creates_schema_and_vector_index() ->
             qb_index_def = qb_index.scalar_one().lower()
             assert "using hnsw" in qb_index_def
             assert "vector_cosine_ops" in qb_index_def
+            assert await connection.run_sync(_fingerprint_indexes) == {
+                "ix_question_bank_fingerprint": None
+            }
 
             candidate_indexes = await connection.scalars(
                 text(
@@ -213,10 +235,48 @@ async def test_initial_migration_round_trip_creates_schema_and_vector_index() ->
     finally:
         await engine.dispose()
 
-    downgrade = _run_alembic(database_url, "downgrade", "base")
-    assert downgrade.returncode == 0, downgrade.stdout + downgrade.stderr
-    reupgrade = _run_alembic(database_url, "upgrade", "head")
-    assert reupgrade.returncode == 0, reupgrade.stdout + reupgrade.stderr
+    _run_alembic(database_url, "downgrade", "base")
+    _run_alembic(database_url, "upgrade", "head")
+    _run_alembic(database_url, "check")
+
+
+@pytest.mark.asyncio
+async def test_question_bank_migration_preserves_rows_and_fingerprint_upserts(test_engine) -> None:
+    migration = ScriptDirectory(str(API_ROOT / "alembic")).get_revision("e1726be293a6").module
+    question = pg_insert(QuestionBankItem).values(
+        fingerprint="a" * 64,
+        topic_key="sql",
+        topic_label="SQL",
+        role_category="backend",
+        domain_group="database",
+        difficulty_level=1,
+        question_text="What is an index?",
+        embedding=[1.0] * 1024,
+        tsv=func.to_tsvector("index"),
+    )
+    query = select(QuestionBankItem.id, QuestionBankItem.question_text)
+    async with test_engine.begin() as db:
+        original_id = await db.scalar(question.returning(QuestionBankItem.id))
+        await db.run_sync(migrate, migration.downgrade)
+        assert await db.run_sync(_fingerprint_indexes) == {
+            "ix_question_bank_fingerprint": None,
+            "uq_question_bank_fingerprint": "uq_question_bank_fingerprint",
+        }
+        assert (await db.execute(query)).one() == (original_id, "What is an index?")
+
+        await db.run_sync(migrate, migration.upgrade)
+        assert await db.run_sync(_fingerprint_indexes) == {"ix_question_bank_fingerprint": None}
+        assert (await db.execute(query)).one() == (original_id, "What is an index?")
+        with pytest.raises(IntegrityError):
+            async with db.begin_nested():
+                await db.execute(question)
+        await db.execute(
+            question.on_conflict_do_update(
+                index_elements=[QuestionBankItem.fingerprint],
+                set_={"question_text": "How does an index work?"},
+            )
+        )
+        assert (await db.execute(query)).one() == (original_id, "How does an index work?")
 
 
 @pytest.mark.asyncio

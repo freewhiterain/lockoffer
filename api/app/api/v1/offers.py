@@ -2,20 +2,21 @@ from __future__ import annotations
 
 import html
 import json
-from datetime import UTC, datetime
 from typing import Any
-from uuid import uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import CurrentUser, Database
 from app.core.config import get_settings
 from app.core.responses import APIError, success_response
+from app.models.users import Offer, User
 from app.providers.llm import resolve_user_llm
 
 router = APIRouter()
-_OFFERS_KEY = "__lockoffer_offers"
 
 
 class OfferItemInput(BaseModel):
@@ -67,27 +68,53 @@ class OfferAiAdvice(BaseModel):
     negotiation_tips: list[str] = Field(min_length=1, max_length=5)
 
 
-def _read_offers_blob(user) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    prefs = user.preferences if isinstance(user.preferences, dict) else {}
-    raw = prefs.get(_OFFERS_KEY)
-    if not isinstance(raw, dict):
-        return [], OfferWeights().model_dump()
-    items = raw.get("items")
-    weights = raw.get("weights")
-    valid_items = (
-        [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
-    )
+def _weights(user: User) -> dict[str, int]:
     try:
-        valid_weights = OfferWeights.model_validate(weights or {}).model_dump()
+        return OfferWeights.model_validate(user.offer_weights or {}).model_dump()
     except ValueError:
-        valid_weights = OfferWeights().model_dump()
-    return valid_items, valid_weights
+        return OfferWeights().model_dump()
 
 
-def _write_offers_blob(user, items: list[dict[str, Any]], weights: dict[str, int]) -> None:
-    prefs = dict(user.preferences) if isinstance(user.preferences, dict) else {}
-    prefs[_OFFERS_KEY] = {"items": items, "weights": weights}
-    user.preferences = prefs
+async def _items(db: AsyncSession, user: User) -> list[dict[str, Any]]:
+    rows = await db.scalars(
+        select(Offer)
+        .where(Offer.user_id == user.id)
+        .order_by(Offer.created_at, Offer.id)
+        .execution_options(populate_existing=True)
+    )
+    items = []
+    for row in rows:
+        try:
+            details = OfferItemInput.model_validate(row.details)
+        except ValueError:
+            # Keep corrupted legacy records in storage, out of scoring and model prompts.
+            continue
+        items.append(
+            {
+                **details.model_dump(),
+                "id": str(row.id),
+                "application_id": str(row.application_id) if row.application_id else None,
+                "created_at": row.created_at.isoformat(),
+                "updated_at": row.updated_at.isoformat(),
+            }
+        )
+    return items
+
+
+async def _owned_offer(db: AsyncSession, user: User, offer_id: str) -> Offer:
+    try:
+        key = UUID(offer_id)
+    except ValueError:
+        raise APIError(404, 40401, "Offer 记录不存在") from None
+    row = await db.scalar(
+        select(Offer)
+        .where(Offer.user_id == user.id, Offer.id == key)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if row is None:
+        raise APIError(404, 40401, "Offer 记录不存在")
+    return row
 
 
 def _enrich_offers(items: list[dict[str, Any]], weights: dict[str, int]) -> list[dict[str, Any]]:
@@ -139,8 +166,8 @@ def _enrich_offers(items: list[dict[str, Any]], weights: dict[str, int]) -> list
 
 
 @router.get("")
-async def list_offers(request: Request, user: CurrentUser) -> dict[str, Any]:
-    items, weights = _read_offers_blob(user)
+async def list_offers(request: Request, user: CurrentUser, db: Database) -> dict[str, Any]:
+    items, weights = await _items(db, user), _weights(user)
     return success_response(
         {"items": _enrich_offers(items, weights), "weights": weights},
         request_id=request.state.request_id,
@@ -154,17 +181,12 @@ async def create_offer(
     user: CurrentUser,
     db: Database,
 ) -> dict[str, Any]:
-    items, weights = _read_offers_blob(user)
-    new_item = {
-        "id": str(uuid4()),
-        **body.model_dump(),
-        "created_at": datetime.now(UTC).isoformat(),
-    }
-    items.append(new_item)
-    _write_offers_blob(user, items, weights)
+    offer = Offer(user_id=user.id, details=body.model_dump())
+    db.add(offer)
+    await db.flush()
+    enriched = _enrich_offers(await _items(db, user), _weights(user))
+    created = next(row for row in enriched if row["id"] == str(offer.id))
     await db.commit()
-    enriched = _enrich_offers(items, weights)
-    created = next((row for row in enriched if row["id"] == new_item["id"]), enriched[0])
     return success_response(created, request_id=request.state.request_id)
 
 
@@ -175,9 +197,9 @@ async def update_offer_weights(
     user: CurrentUser,
     db: Database,
 ) -> dict[str, Any]:
-    items, _ = _read_offers_blob(user)
+    items = await _items(db, user)
     weights = body.model_dump()
-    _write_offers_blob(user, items, weights)
+    user.offer_weights = weights
     await db.commit()
     return success_response(
         {"items": _enrich_offers(items, weights), "weights": weights},
@@ -192,11 +214,7 @@ async def delete_offer(
     user: CurrentUser,
     db: Database,
 ) -> dict[str, Any]:
-    items, weights = _read_offers_blob(user)
-    remaining = [item for item in items if item.get("id") != offer_id]
-    if len(remaining) == len(items):
-        raise APIError(404, 40401, "Offer 记录不存在")
-    _write_offers_blob(user, remaining, weights)
+    await db.delete(await _owned_offer(db, user, offer_id))
     await db.commit()
     return success_response({"deleted": True}, request_id=request.state.request_id)
 
@@ -238,7 +256,10 @@ def _analysis_input(rows, weights, note):
         "rank",
         "weighted_score",
     )
-    offers = [{"number": i, **{key: row[key] for key in fields}} for i, row in enumerate(rows, 1)]
+    offers = [
+        {"number": i, **{key: row[key] for key in fields if key in row}}
+        for i, row in enumerate(rows, 1)
+    ]
     data = json.dumps(
         {"weights": weights, "priority_note": note, "offers": offers}, ensure_ascii=False
     )
@@ -264,12 +285,12 @@ def _analysis_input(rows, weights, note):
 
 @router.post("/compare-ai")
 async def compare_offers_with_ai(
-    body: OfferAiCompareBody, request: Request, user: CurrentUser
+    body: OfferAiCompareBody, request: Request, user: CurrentUser, db: Database
 ) -> dict[str, Any]:
-    items, saved = _read_offers_blob(user)
+    items = await _items(db, user)
     if len(items) < 2:
         raise APIError(400, 40001, "至少需要录入 2 个 Offer 才能进行 AI 对比决策")
-    weights = body.weights.model_dump() if body.weights else saved
+    weights = body.weights.model_dump() if body.weights else _weights(user)
     rows = _enrich_offers(items, weights)
     result = _result(rows)
     settings = get_settings()

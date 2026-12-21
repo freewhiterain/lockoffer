@@ -21,6 +21,7 @@ from app.models import (
     MemoryIssue,
     MemoryObservation,
     MemorySource,
+    Offer,
     QuestionBankItem,
     QuestionCandidate,
     QuestionReview,
@@ -165,9 +166,32 @@ def test_chat_threads_and_messages_match_documented_links() -> None:
     assert messages.c.context_sources.nullable is True
 
 
+def test_offer_storage_keeps_details_separate_from_user_weights() -> None:
+    _assert_common_columns(Offer)
+    columns = Offer.__table__.c
+    assert set(columns.keys()) == {
+        "id",
+        "user_id",
+        "application_id",
+        "details",
+        "created_at",
+        "updated_at",
+    }
+    assert columns.user_id.index and not columns.user_id.nullable
+    _assert_foreign_key(columns.user_id, "users.id", "CASCADE")
+    assert columns.application_id.index and columns.application_id.nullable
+    _assert_foreign_key(columns.application_id, "applications.id", "SET NULL")
+    assert isinstance(columns.details.type, JSONB) and not columns.details.nullable
+    weights = User.__table__.c.offer_weights
+    assert isinstance(weights.type, JSONB) and not weights.nullable
+    assert weights.default.arg(None) == {}
+    assert weights.server_default.arg.text == "'{}'::jsonb"
+
+
 def test_all_tables_share_one_migration_metadata() -> None:
     models = (
         User,
+        Offer,
         AsyncJob,
         Resume,
         ResumeRevision,
@@ -193,6 +217,7 @@ def test_all_tables_share_one_migration_metadata() -> None:
     )
     expected_tables = {
         "users",
+        "offers",
         "async_jobs",
         "resumes",
         "resume_revisions",
@@ -216,7 +241,7 @@ def test_all_tables_share_one_migration_metadata() -> None:
         "question_candidates",
         "question_reviews",
     }
-    assert len(models) == 23
+    assert len(models) == 24
     review = QuestionReview.__table__.c
     assert review.fingerprint.unique and review.published_fingerprint.unique
     _assert_foreign_key(review.bank_question_id, "question_bank.id")

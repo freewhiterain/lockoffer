@@ -221,3 +221,14 @@ def test_politeness_is_not_a_new_question(prelude):
     assert checked_followup(prelude + question, [question], "我看过日志。") is None
     new = prelude + "如何验证写入失败？"
     assert checked_followup(new, [question], "我看过日志。") == new
+
+
+def test_grading_instruction_names_the_same_bands_as_the_schema():
+    from typing import get_args
+
+    from app.services.interview_engine.assessment import Band, score_instruction
+
+    allowed = "、".join(get_args(Band))
+    assert allowed in score_instruction(0)
+    assert allowed in score_instruction(0, "initial_score 和 retry_score 各自")
+    assert allowed not in score_instruction(3)

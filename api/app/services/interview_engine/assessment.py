@@ -53,7 +53,12 @@ def rubric_schema(base: type[_Model], count: int, *fields: str) -> type[_Model]:
 
 def score_instruction(count: int, fields: str = "score") -> str:
     if not count:
-        return f"{fields} 必须填写一个中文档名，不写数字。"
+        options = "、".join(BANDS)
+        return (
+            f"{fields} 必须填写一个中文档名，不写数字。"
+            f"合法值仅有「{options}」中的一项。"
+            "即使还需追问，也填当前最符合的档名，不能使用判断结论、分值或空值代替。"
+        )
     return (
         f"{fields} 必须按 rubric 原顺序给出 {count} 项，每项只填全、半、无。"
         "全表示已满足，半表示只答对其中一部分，无表示缺失或错误。"

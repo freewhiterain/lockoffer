@@ -375,8 +375,10 @@ export interface ApplicationCard {
   stage: string;
   position_order: number;
   resume_id: string | null;
+  resume_revision_id: string | null;
   resume_title: string | null;
   resume_version: number | null;
+  latest_resume_version: number | null;
   deadline_at: string | null;
   next_interview_at: string | null;
   notes?: string | null;

@@ -6,6 +6,7 @@ import { ArrowUpRight, Building2, ChevronRight, Pencil, Plus, Search, Trash2 } f
 import { ROLE_OPTIONS } from "@/lib/format";
 import type { ApplicationBoard, ApplicationCard } from "@/lib/types";
 import { Loading, Notice } from "@/components/kit";
+import { ApplicationResume, ApplicationResumePreview } from "@/components/career/ApplicationResume";
 import { JobEditor, employment, type Job } from "@/components/career/JobEditor";
 import {
   allCards,
@@ -31,6 +32,7 @@ export default function JobsPage() {
   const [pinned, setPinned] = useState<Job>();
   const [status, setStatus] = useState("");
   const [fresh, setFresh] = useState<ApplicationCard>();
+  const [preview, setPreview] = useState<ApplicationCard>();
   const action = useAction();
   const params = new URLSearchParams({ ...filters, page: String(page), page_size: "12" });
   const jobs = useResource<Page>("/jobs?" + params);
@@ -269,11 +271,8 @@ export default function JobsPage() {
                   定制简历
                 </Link>
               </div>
-              {application?.resume_id && (
-                <Link className="badge" href={"/resumes/" + application.resume_id}>
-                  已关联 {application.resume_title} · v{application.resume_version}
-                  <ArrowUpRight size={14} />
-                </Link>
+              {application && (
+                <ApplicationResume card={application} preview={() => setPreview(application)} />
               )}
               <section className={css.divided}>
                 <h3>岗位要求</h3>
@@ -306,6 +305,7 @@ export default function JobsPage() {
             </article>
           </div>
         ))}
+      {preview && <ApplicationResumePreview card={preview} close={() => setPreview(undefined)} />}
       {(dialog?.kind === "new" || dialog?.kind === "edit") && (
         <JobEditor
           job={dialog.kind === "edit" ? dialog.job : undefined}

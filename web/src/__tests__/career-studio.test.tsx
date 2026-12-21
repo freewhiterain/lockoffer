@@ -229,9 +229,184 @@ it("投递卡保存所用简历、备注和带时区的截止时间", async () =
   await screen.findByText("已保存投递记录");
   expect(requests.find((r) => r.method === "PATCH")?.data).toEqual({
     resume_id: "cv",
+    expected_resume_version: 2,
     notes: "已联系",
     deadline_at: new Date("2027-08-04T10:30").toISOString(),
   });
+});
+
+const submitted = {
+  ...card,
+  resume_id: "cv",
+  resume_revision_id: "sent",
+  resume_version: 2,
+  resume_title: "春招简历",
+  latest_resume_version: 4,
+};
+
+function withResume(item: Record<string, unknown> = submitted) {
+  return { ...board, columns: [{ ...board.columns[0], items: [item] }] };
+}
+
+it("编辑跟进记录保留固定版本，即便后来简历已改名", async () => {
+  const requests = mockApi((path) =>
+    path === "/resumes"
+      ? response([{ id: "cv", title: "最新稿", version: 4 }])
+      : response(withResume()),
+  );
+  render(<BoardPage />);
+  await screen.findByText("春招简历 · 固定 v2 · 编辑稿 v4");
+  fireEvent.click(screen.getByText("青山"));
+  expect(await screen.findByLabelText("投递简历")).toHaveDisplayValue("保留春招简历 · 固定 v2");
+  fill("跟进记录", "约好下周二面试");
+  click("保存记录");
+  await screen.findByText("已保存投递记录");
+  expect(requests.find((r) => r.method === "PATCH")?.data).toEqual({
+    notes: "约好下周二面试",
+    deadline_at: null,
+  });
+});
+
+it.each([
+  { label: "未关联", item: card },
+  { label: "版本未确认", item: { ...submitted, resume_revision_id: null, resume_version: null } },
+])("简历列表加载失败也能保存跟进记录，保留$label状态", async ({ item }) => {
+  const requests = mockApi((path) =>
+    path === "/resumes"
+      ? response(null, 500, 50001, "简历列表加载失败")
+      : response(withResume(item)),
+  );
+  render(<BoardPage />);
+  fireEvent.click(await screen.findByText("青山"));
+  await screen.findByText("简历列表加载失败");
+  fill("跟进记录", "已发邮件");
+  click("保存记录");
+  await screen.findByText("已保存投递记录");
+  expect(requests.find((r) => r.method === "PATCH")?.data).toEqual({
+    notes: "已发邮件",
+    deadline_at: null,
+  });
+});
+
+it("看板按投递时的模板和样式预览，关闭后仍可继续填表", async () => {
+  const requests = mockApi((path) => {
+    if (path === "/resumes") return response([{ id: "cv", title: "最新稿", version: 4 }]);
+    if (path === "/resumes/cv/revisions")
+      return response([{
+        id: "sent",
+        version: 2,
+        content_json: { basics: { name: "原内容" } },
+        template_id: "pine-banner",
+        style_config: { accent_color: "#003322" },
+      }]);
+    return response(withResume());
+  });
+  render(<BoardPage />);
+  fireEvent.click(await screen.findByText("青山"));
+  await screen.findByLabelText("投递简历");
+  fill("跟进记录", "待回访");
+  click("查看投递版 春招简历 · 固定 v2");
+  const paper = (await screen.findByText("原内容")).closest("article");
+  expect(paper).toHaveAttribute("data-template", "pine-banner");
+  expect(paper?.style.getPropertyValue("--accent")).toBe("#003322");
+  fireEvent.keyDown(screen.getByRole("dialog", { name: /只读预览/ }), { key: "Escape" });
+  expect(screen.queryByText("原内容")).toBeNull();
+  expect(screen.getByLabelText("跟进记录")).toHaveValue("待回访");
+  expect(requests.every((r) => r.method === "GET")).toBe(true);
+});
+
+it("旧投递没有版本凭据，主动确认后才关联当前稿", async () => {
+  const legacy = { ...submitted, resume_revision_id: null, resume_version: null };
+  const requests = mockApi((path) =>
+    path === "/resumes"
+      ? response([{ id: "cv", title: "春招简历", version: 4 }])
+      : response(withResume(legacy)),
+  );
+  render(<BoardPage />);
+  await screen.findByText("春招简历 · 版本未确认");
+  fireEvent.click(screen.getByText("青山"));
+  expect(await screen.findByLabelText("投递简历")).toHaveDisplayValue("保留春招简历 · 版本未确认");
+  expect(screen.queryByRole("button", { name: /查看投递版/ })).toBeNull();
+  fill("投递简历", "cv");
+  click("保存记录");
+  await screen.findByText("已保存投递记录");
+  expect(requests.find((r) => r.method === "PATCH")?.data).toMatchObject({
+    resume_id: "cv", expected_resume_version: 4,
+  });
+});
+
+it("换版发生冲突时刷新候选、保留备注，重新选择后才能再次提交", async () => {
+  let version = 4;
+  const requests = mockApi((path, method) => {
+    if (path === "/resumes") return response([{ id: "cv", title: "最新稿", version }]);
+    if (method === "PATCH" && version === 4) {
+      version++;
+      return response(null, 409, 40902, "简历已更新，请刷新后重新确认投递版本");
+    }
+    return response(withResume());
+  });
+  render(<BoardPage />);
+  fireEvent.click(await screen.findByText("青山"));
+  await screen.findByText("改用最新稿 · v4");
+  fill("投递简历", "cv");
+  fill("跟进记录", "下周再讨论");
+  fill("截止时间", "2027-08-04T10:30");
+  click("保存记录");
+  await screen.findByText("改用最新稿 · v5");
+  expect(screen.getByText("编辑稿 v5")).toHaveAttribute("href", "/resumes/cv");
+  expect(screen.getByRole("alert")).toHaveTextContent("简历已更新");
+  expect(screen.getByLabelText("跟进记录")).toHaveValue("下周再讨论");
+  expect(screen.getByLabelText("截止时间")).toHaveValue("2027-08-04T10:30");
+  expect(screen.getByRole("button", { name: "保存记录" })).toBeDisabled();
+  fill("投递简历", "cv");
+  click("保存记录");
+  await screen.findByText("已保存投递记录");
+  const attempts = requests.filter((r) => r.method === "PATCH");
+  expect(attempts).toHaveLength(2);
+  expect(attempts[0].data).toMatchObject({ resume_id: "cv", expected_resume_version: 4 });
+  expect(attempts[1].data).toMatchObject({
+    resume_id: "cv",
+    expected_resume_version: 5,
+    notes: "下周再讨论",
+    deadline_at: new Date("2027-08-04T10:30").toISOString(),
+  });
+});
+
+it("解除简历关联只传空 ID，即使旧简历已不在列表", async () => {
+  const requests = mockApi((path) =>
+    path === "/resumes" ? response([]) : response(withResume()),
+  );
+  render(<BoardPage />);
+  fireEvent.click(await screen.findByText("青山"));
+  expect(await screen.findByLabelText("投递简历")).toHaveDisplayValue("保留春招简历 · 固定 v2");
+  fill("投递简历", "");
+  click("保存记录");
+  await screen.findByText("已保存投递记录");
+  expect(requests.find((r) => r.method === "PATCH")?.data).toEqual({
+    resume_id: null, notes: null, deadline_at: null,
+  });
+});
+
+it.each([true, false])("岗位页按快照 ID 和版本只读展示，不用编辑稿替代 %s", async (available) => {
+  const requests = mockApi((path) => {
+    if (path === "/applications/board") return response(withResume());
+    if (path === "/resumes/cv/revisions")
+      return response([
+        { id: "wrong", version: 2, content_json: { basics: { name: "错误简历" } } },
+        { id: "latest", version: 4, content_json: { basics: { name: "新内容" } } },
+        { id: "sent", version: available ? 2 : 3, content_json: { basics: { name: "原内容" } } },
+      ]);
+    return response({ items: [job], total: 1 });
+  });
+  render(<JobsPage />);
+  await screen.findByText("编辑稿 v4");
+  expect(screen.getByText("编辑稿 v4")).toHaveAttribute("href", "/resumes/cv");
+  expect(requests.some((r) => r.path.includes("/revisions"))).toBe(false);
+  click("查看投递版 春招简历 · 固定 v2");
+  await screen.findByText(available ? "原内容" : "找不到对应的投递版本，请刷新后重试。");
+  expect(screen.queryByText("新内容")).toBeNull();
+  expect(screen.queryByText("错误简历")).toBeNull();
+  expect(requests.every((r) => r.method === "GET")).toBe(true);
 });
 
 const interval = {

@@ -15,6 +15,11 @@ import {
   type DragEndEvent,
 } from "@dnd-kit/core";
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
+import {
+  ApplicationResume,
+  ApplicationResumePreview,
+  resumeLabel,
+} from "@/components/career/ApplicationResume";
 import { employment } from "@/components/career/JobEditor";
 import Link from "next/link";
 import {
@@ -29,6 +34,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { Dialog, Notice, Loading } from "@/components/kit";
+import { ApiError } from "@/lib/api";
 import { STAGE_OPTIONS, formatShortDate } from "@/lib/format";
 import type { ApplicationBoard, ApplicationCard as Card } from "@/lib/types";
 import {
@@ -48,26 +54,49 @@ function CardEditor({
   close,
   updated,
   remove,
+  preview,
 }: {
   card: Card;
   close: () => void;
   updated: () => void;
   remove: () => void;
+  preview: () => void;
 }) {
   const resumes =
     useResource<{ id: string; title: string; version: number }[]>("/resumes");
   const action = useAction();
+  const [selection, setSelection] = useState("keep");
+  const selected = resumes.data?.find((item) => item.id === selection);
+  const current = resumes.data?.find((item) => item.id === card.resume_id);
+  const canSave =
+    !action.busy &&
+    (selection === "keep" || selection === "" || (!!selected && !resumes.pending));
+
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!resumes.data) return;
+    if (!canSave) return;
     const fields = new FormData(e.currentTarget);
     const deadline = String(fields.get("deadline") || "");
+    const binding = selected
+      ? { resume_id: selected.id, expected_resume_version: selected.version }
+      : selection === ""
+        ? { resume_id: null }
+        : {};
     void action.run(async () => {
-      await save("/applications/" + card.id, "PATCH", {
-        resume_id: fields.get("resume") || null,
-        deadline_at: deadline ? new Date(deadline).toISOString() : null,
-        notes: fields.get("notes") || null,
-      });
+      try {
+        await save("/applications/" + card.id, "PATCH", {
+          ...binding,
+          deadline_at: deadline ? new Date(deadline).toISOString() : null,
+          notes: fields.get("notes") || null,
+        });
+      } catch (error) {
+        if (selected && error instanceof ApiError && error.status === 409) {
+          setSelection("reselect");
+          resumes.reload();
+          throw new Error("简历已更新，请重新选择投递简历。跟进记录和截止时间已保留。");
+        }
+        throw error;
+      }
       updated();
     });
   }
@@ -100,6 +129,11 @@ function CardEditor({
             定制简历
           </Link>
         </div>
+        <ApplicationResume
+          card={card}
+          draftVersion={resumes.data ? current?.version ?? null : card.latest_resume_version}
+          preview={preview}
+        />
         {resumes.pending && <Loading />}
         {resumes.error && (
           <Notice retry={resumes.reload}>{resumes.error}</Notice>
@@ -110,14 +144,33 @@ function CardEditor({
             <select
               data-initial-focus
               name="resume"
-              defaultValue={card.resume_id ?? ""}
+              disabled={action.busy || resumes.pending}
+              value={selection}
+              onChange={(event) => {
+                setSelection(event.target.value);
+                action.clear();
+              }}
             >
-              <option value="">暂不关联</option>
-              {resumes.data.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.title} · v{r.version}
+              {selection === "reselect" && (
+                <option value="reselect" disabled>
+                  请重新选择投递简历
                 </option>
-              ))}
+              )}
+              <option value="keep">
+                {card.resume_id ? "保留" + resumeLabel(card) : "暂不关联"}
+              </option>
+              {resumes.data.map((r) => {
+                const same = r.id === card.resume_id;
+                if (same && card.resume_revision_id && r.version === card.resume_version)
+                  return null;
+                return (
+                  <option key={r.id} value={r.id}>
+                    {card.resume_id && (same && !card.resume_revision_id ? "确认使用" : "改用")}
+                    {r.title} · v{r.version}
+                  </option>
+                );
+              })}
+              {card.resume_id && <option value="">解除关联</option>}
             </select>
           </label>
         )}
@@ -150,7 +203,7 @@ function CardEditor({
             <Trash2 size={16} />
             移除投递
           </button>
-          <button disabled={action.busy || !resumes.data} className="button">
+          <button disabled={!canSave} className="button">
             保存记录
           </button>
         </div>
@@ -257,10 +310,10 @@ function Ticket({
               </Link>
             )}
           </div>
-          {card.resume_title && (
+          {card.resume_id && (
             <span>
               <FileText size={14} />
-              {card.resume_title} · v{card.resume_version}
+              {resumeLabel(card, true)}
             </span>
           )}
           <Link href={"/schedule?application_id=" + card.id}>
@@ -319,6 +372,7 @@ function Ticket({
 export default function BoardPage() {
   const board = useResource<ApplicationBoard>("/applications/board");
   const [editing, setEditing] = useState<Card>();
+  const [preview, setPreview] = useState<Card>();
   const [removing, setRemoving] = useState<Card>();
   const [schedule, setSchedule] = useState<Card>();
   const [status, setStatus] = useState("");
@@ -527,7 +581,11 @@ export default function BoardPage() {
           close={() => setEditing(undefined)}
           updated={() => changed("已保存投递记录")}
           remove={() => setRemoving(editing)}
+          preview={() => setPreview(editing)}
         />
+      )}
+      {preview && (
+        <ApplicationResumePreview card={preview} close={() => setPreview(undefined)} />
       )}
       {removing && (
         <ConfirmRemoval

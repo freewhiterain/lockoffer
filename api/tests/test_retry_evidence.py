@@ -482,3 +482,34 @@ async def test_retry_dates_require_stamped_mock_answers_with_explicit_evidence(d
             content_text=json.dumps({"session_id": str(ref_id), "observations": [answer]}),
         )
         assert await observe_source(db_session, source) == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "grade"),
+    [
+        ("mock", {"skipped": True}),
+        ("mock", {"provisional": True}),
+        ("real_audio_review", {"used_fallback": True}),
+        ("real_audio_review", {"skipped": True, "used_fallback": False}),
+    ],
+)
+async def test_skips_and_estimates_cannot_be_replayed_as_grades(
+    client, db_session, review, kind, grade
+):
+    headers, session, turns = review
+    original = turns[0]
+    session.session_kind = kind
+    original.evaluation_json = grade
+    original.retry_question_text = "请说明 AOF 的可靠性。"
+    await db_session.commit()
+    path = f"/api/v1/interviews/turns/{original.id}/retry"
+    start = await client.post(path + "/start", headers=headers)
+    submit = await client.post(
+        path + "/submit", headers=headers, json={"answer_text": original.answer_text}
+    )
+    assert start.status_code == submit.status_code == 409
+    await db_session.refresh(original)
+    assert original.retry_score is None and original.retry_answer_text is None
+    assert not await db_session.scalar(
+        select(MemorySource.id).where(MemorySource.user_id == session.user_id)
+    )

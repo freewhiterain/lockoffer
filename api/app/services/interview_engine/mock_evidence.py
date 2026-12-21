@@ -45,6 +45,8 @@ def _initial_quote(turn: InterviewTurn) -> str | None:
 
 def provisional_retry(turn: InterviewTurn) -> bool:
     grade = turn.evaluation_json or {}
+    if grade.get("skipped"):
+        return True
     if not grade.get("provisional"):
         return False
     # An exact re-submission preserves the original interim grade, even

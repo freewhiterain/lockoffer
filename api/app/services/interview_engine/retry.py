@@ -57,12 +57,19 @@ async def _retry_target(db: AsyncSession, *, turn_id: UUID, user_id: UUID):
     if row is None:
         raise APIError(404, 40401, "面试题目不存在")
     turn, session = row
-    if (session.report_json or {}).get("is_demo"):
+    if (session.report_json or {}).get("is_demo") or (session.blueprint_json or {}).get(
+        "demo_transcript"
+    ):
         raise APIError(409, 40901, "演示场次不能发起二刷，请选择自己的面试记录")
     if not session.is_mock and session.session_kind != "real_audio_review":
         raise APIError(409, 40901, "该面试来源不支持二刷")
     if session.status != "completed" or turn.score is None or turn.score >= 75:
         raise APIError(409, 40901, "只有已完成且低于 75 分的题目可以发起二刷")
+    grade = turn.evaluation_json or {}
+    if grade.get("skipped") or not (turn.answer_text or "").strip():
+        raise APIError(409, 40901, "本题未完成作答，请从专项练习开始")
+    if grade.get("provisional") or (not session.is_mock and grade.get("used_fallback")):
+        raise APIError(409, 40901, "本题只有估分，请先完成一次正式练习")
     if turn.retry_answer_text is not None or turn.retry_score is not None:
         raise APIError(409, 40901, "这道题已经完成二刷")
     return turn, session

@@ -72,11 +72,14 @@ def clarification(
         return None
     if finding == "仅现状":
         return "根据刚才的分析，你会选择哪种做法，为什么？"
-    if finding == "矛盾" or band == "主干错误":
-        # Anchor this to the question already shown, never the model's private answer key.
-        topic = previous.strip().rstrip("?？。")
-        if 2 <= len(topic) <= 48 and not re.search(r"[?？\r\n]", topic):
+    # Reuse only the public question. The private gap description may contain the answer.
+    topic = previous.strip().rstrip("?？。")
+    conflict = finding == "矛盾" or band == "主干错误"
+    if 2 <= len(topic) <= 48 and not re.search(r"[?？\r\n]", topic):
+        if conflict:
             return f"回到「{topic}」这一步，按题目条件怎样验证刚才的结论？"
+        return f"关于「{topic}」，能把刚才没说完整的部分补充一下吗？"
+    if conflict:
         return "按题目中的限制重新核对，刚才这一步的结论还成立吗？"
     return "对照原题，还有哪一项要求需要补充？"
 

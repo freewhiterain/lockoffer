@@ -14,7 +14,13 @@ ORIGINAL = "我按单位成本估算了方案 A。"
 
 
 async def grade(
-    *answers, score="完整", finding="矛盾", missing="最终成本", question=None, rubric=None
+    *answers,
+    score="完整",
+    finding="矛盾",
+    missing="最终成本",
+    question=None,
+    rubric=None,
+    previous="再说一些细节？",
 ):
     payload = dict(
         score=score,
@@ -32,7 +38,7 @@ async def grade(
     result = await evaluate_answer_with_llm(
         question_text=QUESTION,
         answer_text=ORIGINAL,
-        followups=[{"question": "再说一些细节？", "answer": answer} for answer in answers],
+        followups=[{"question": previous, "answer": answer} for answer in answers],
         rubric=rubric,
         llm_provider=model,
     )
@@ -61,6 +67,23 @@ async def test_contradiction_after_stop_is_not_high_credit(answers):
     result = await grade(*answers)
     assert not result.needs_followup and not result.followup_question
     assert result.score == 55 and result.improvements
+
+
+async def test_incomplete_clarification_keeps_public_context_without_revealing_solution():
+    previous = "如何比较两个方案的总成本？"
+    answer = "我只核算了方案 A 的单价。"
+    result = await grade(
+        answer, score="可行但漏项", finding="缺项", missing="方案 B 为 3750 元", previous=previous
+    )
+    question = result.next_question([QUESTION, previous], answer)
+    assert question and previous[:-1] in question and question != previous
+    assert "3750" not in question and not result.improvements and not result.evidence
+
+
+@pytest.mark.parametrize("previous", ["不应重复。" * 12, "先算什么？再选哪个？", "成本\n明细"])
+async def test_repair_does_not_quote_long_or_multi_part_prompts(previous):
+    result = await grade("先看单价。", finding="缺项", previous=previous)
+    assert result.needs_followup and previous[:3] not in result.followup_question
 
 
 async def test_analysis_is_not_a_decision():

@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import TypeVar
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from argon2 import PasswordHasher
@@ -32,6 +33,7 @@ from app.models import (
 )
 from app.providers.embedding import EmbeddingProvider, MockEmbeddingProvider
 from app.providers.storage import StorageProvider, create_storage_provider
+from app.services.resume_revisions import make_revision
 
 DEMO_EMAIL = "demo@lockoffer.ai"
 DEMO_PASSWORD = "Demo123456!"
@@ -189,12 +191,15 @@ def _stable_id(key: str) -> UUID:
     return uuid5(NAMESPACE_URL, f"https://lockoffer.ai/demo-seed/{key}")
 
 
+_Model = TypeVar("_Model")
+
+
 async def _upsert(
     session: AsyncSession,
-    model: type,
+    model: type[_Model],
     entity_id: UUID,
     values: dict[str, object],
-) -> object:
+) -> _Model:
     entity = await session.get(model, entity_id)
     if entity is None:
         entity = model(id=entity_id, **values)
@@ -417,7 +422,8 @@ async def _seed_jobs(session: AsyncSession, user_id: UUID) -> None:
     await session.flush()
 
 
-async def _seed_resumes(session: AsyncSession, user_id: UUID) -> None:
+async def _seed_resumes(session: AsyncSession, user_id: UUID) -> dict[UUID, UUID]:
+    revision_ids = {}
     resume_specs = (
         {
             "id": _PRIMARY_RESUME_ID,
@@ -437,7 +443,7 @@ async def _seed_resumes(session: AsyncSession, user_id: UUID) -> None:
         },
     )
     for spec in resume_specs:
-        await _upsert(
+        resume = await _upsert(
             session,
             Resume,
             spec["id"],
@@ -460,6 +466,8 @@ async def _seed_resumes(session: AsyncSession, user_id: UUID) -> None:
             },
         )
         revision_id = _stable_id(f"revision-{spec['id']}-v{spec['version']}")
+        revision = make_revision(resume, "演示简历初始版本")
+        revision_ids[resume.id] = revision_id
         await _upsert(
             session,
             ResumeRevision,
@@ -467,14 +475,17 @@ async def _seed_resumes(session: AsyncSession, user_id: UUID) -> None:
             {
                 "resume_id": spec["id"],
                 "version": spec["version"],
-                "content_json": spec["content_json"],
-                "change_summary": "演示简历初始版本",
+                "content_json": revision.content_json,
+                "change_summary": revision.change_summary,
             },
         )
     await session.flush()
+    return revision_ids
 
 
-async def _seed_applications(session: AsyncSession, user_id: UUID, anchor: datetime) -> None:
+async def _seed_applications(
+    session: AsyncSession, user_id: UUID, anchor: datetime, revision_ids: dict[UUID, UUID]
+) -> None:
     app_specs = (
         {
             "key": "application-bytedance",
@@ -510,6 +521,7 @@ async def _seed_applications(session: AsyncSession, user_id: UUID, anchor: datet
                 "user_id": user_id,
                 "job_id": _stable_id(spec["jd_key"]),
                 "resume_id": spec["resume_id"],
+                "resume_revision_id": revision_ids[spec["resume_id"]],
                 "stage": spec["stage"],
                 "position_order": spec["position_order"],
                 "deadline_at": anchor + timedelta(days=10 + spec["position_order"]),
@@ -920,8 +932,8 @@ async def seed_demo(
         user = await _upsert_user(session)
         await session.flush()
         await _seed_jobs(session, user.id)
-        await _seed_resumes(session, user.id)
-        await _seed_applications(session, user.id, anchor)
+        revision_ids = await _seed_resumes(session, user.id)
+        await _seed_applications(session, user.id, anchor, revision_ids)
         await _seed_interviews(session, user.id, anchor)
         await _seed_turns(session, user.id)
         await _seed_memory(session, user.id, anchor)

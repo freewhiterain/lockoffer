@@ -21,6 +21,7 @@ from app.models import (
     LibraryChunk,
     LibraryDocument,
     Resume,
+    ResumeRevision,
     User,
 )
 from app.providers.embedding import MockEmbeddingProvider
@@ -92,6 +93,21 @@ async def test_demo_seed_is_complete_and_idempotent(tmp_path: Path) -> None:
             assert notebook["total"] == 0
             assert await count(JobDescription, JobDescription.user_id == user.id) == 3
             assert await count(Application, Application.user_id == user.id) == 3
+            bindings = (
+                await session.execute(
+                    select(Resume, ResumeRevision)
+                    .select_from(Application)
+                    .join(Resume, Resume.id == Application.resume_id)
+                    .join(ResumeRevision, ResumeRevision.id == Application.resume_revision_id)
+                    .where(Application.user_id == user.id)
+                )
+            ).all()
+            assert len(bindings) == 3
+            for resume, revision in bindings:
+                assert revision.resume_id == resume.id
+                assert revision.version == resume.version
+                assert revision.content_json["title"] == resume.title
+                assert revision.content_json["content_json"] == resume.content_json
             assert (
                 await count(
                     InterviewSession,

@@ -150,6 +150,7 @@ def test_applications_match_documented_foreign_keys_and_defaults() -> None:
         "user_id",
         "job_id",
         "resume_id",
+        "resume_revision_id",
         "stage",
         "position_order",
         "deadline_at",
@@ -163,6 +164,9 @@ def test_applications_match_documented_foreign_keys_and_defaults() -> None:
     _assert_foreign_key(table.c.job_id, "job_descriptions.id", "CASCADE")
     assert table.c.resume_id.nullable is True
     _assert_foreign_key(table.c.resume_id, "resumes.id", "SET NULL")
+    assert table.c.resume_revision_id.nullable is True
+    assert table.c.resume_revision_id.index is True
+    _assert_foreign_key(table.c.resume_revision_id, "resume_revisions.id", "SET NULL")
     assert table.c.stage.type.length == 30
     assert isinstance(table.c.position_order.type, Integer)
     assert table.c.position_order.server_default.arg.text == "0"

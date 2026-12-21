@@ -2,11 +2,17 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
-from sqlalchemy import text
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from alembic.script import ScriptDirectory
+from sqlalchemy import delete, insert, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
+
+from app.models import Application, JobDescription, Resume, ResumeRevision, User
 
 API_ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_TABLES = {
@@ -202,3 +208,61 @@ async def test_initial_migration_round_trip_creates_schema_and_vector_index() ->
     assert downgrade.returncode == 0, downgrade.stdout + downgrade.stderr
     reupgrade = _run_alembic(database_url, "upgrade", "head")
     assert reupgrade.returncode == 0, reupgrade.stdout + reupgrade.stderr
+
+
+@pytest.mark.asyncio
+async def test_resume_revision_migration_preserves_unconfirmed_applications(test_engine) -> None:
+    """Exercise existing data in the same isolated schema as the other API tests."""
+    migration = ScriptDirectory(str(API_ROOT / "alembic")).get_revision("ced1c9f6cb10").module
+
+    def migrate(connection, operation):
+        with Operations.context(MigrationContext.configure(connection)):
+            operation()
+
+    user_id, job_id, resume_id, revision_id = (uuid4() for _ in range(4))
+    async with test_engine.begin() as db:
+        await db.run_sync(migrate, migration.downgrade)
+        await db.execute(
+            insert(User).values(id=user_id, email="seed@example.org", name="A", password_hash="x")
+        )
+        await db.execute(
+            insert(JobDescription).values(
+                id=job_id,
+                user_id=user_id,
+                title="Dev",
+                company="A",
+                role_category="backend",
+                raw_text="Dev",
+                parsed_requirements=[],
+            )
+        )
+        await db.execute(
+            insert(Resume).values(
+                id=resume_id, user_id=user_id, title="Draft", content_json={}, style_config={}
+            )
+        )
+        await db.execute(
+            insert(ResumeRevision).values(
+                id=revision_id, resume_id=resume_id, version=1, content_json={}
+            )
+        )
+        await db.execute(
+            insert(Application).values(
+                user_id=user_id, job_id=job_id, resume_id=resume_id, stage="applied"
+            )
+        )
+
+        await db.run_sync(migrate, migration.upgrade)
+        link = select(Application.resume_id, Application.resume_revision_id)
+        assert (await db.execute(link)).one() == (resume_id, None)
+        await db.execute(update(Application).values(resume_revision_id=revision_id))
+        assert (await db.execute(link)).one() == (resume_id, revision_id)
+        await db.run_sync(migrate, migration.downgrade)
+        assert await db.scalar(select(Application.resume_id)) == resume_id
+        assert await db.scalar(select(ResumeRevision.id)) == revision_id
+
+        await db.run_sync(migrate, migration.upgrade)
+        assert (await db.execute(link)).one() == (resume_id, None)
+        await db.execute(update(Application).values(resume_revision_id=revision_id))
+        await db.execute(delete(Resume).where(Resume.id == resume_id))
+        assert (await db.execute(link)).one() == (None, None)

@@ -38,6 +38,9 @@ class Application(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     resume_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("resumes.id", ondelete="SET NULL"), nullable=True
     )
+    resume_revision_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("resume_revisions.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     stage: Mapped[str] = mapped_column(String(30), nullable=False)
     position_order: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")

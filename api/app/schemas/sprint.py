@@ -26,6 +26,7 @@ class SprintRescueCard(StrictSprintModel):
 
 
 class SprintPackContent(StrictSprintModel):
+    job_revision: str | None = Field(default=None, exclude=True)
     application_id: UUID
     resume_revision_id: UUID | None
     resume_version: int | None

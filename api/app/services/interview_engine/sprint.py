@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import Text, and_, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.responses import APIError
@@ -40,6 +40,21 @@ _METRIC_RE = re.compile(
 )
 
 
+def _job_revision():
+    # Hash the inputs that shape the pack. Transaction timestamps can coincide,
+    # and changes to city or salary alone should not require another model call.
+    job = JobDescription
+    data = func.jsonb_build_array(
+        job.id,
+        job.company,
+        job.title,
+        job.role_category,
+        job.employment_type,
+        job.parsed_requirements,
+    )
+    return func.encode(func.sha256(func.convert_to(cast(data, Text), "UTF8")), "hex")
+
+
 async def _owned_application(db, *, application_id: UUID, user_id: UUID):
     application = await db.scalar(
         select(Application)
@@ -48,15 +63,16 @@ async def _owned_application(db, *, application_id: UUID, user_id: UUID):
     )
     if application is None:
         raise APIError(404, 40401, "投递记录不存在")
-    job = await db.scalar(
-        select(JobDescription).where(
-            JobDescription.id == application.job_id,
-            JobDescription.user_id == user_id,
+    row = (
+        await db.execute(
+            select(JobDescription, _job_revision())
+            .where(JobDescription.id == application.job_id, JobDescription.user_id == user_id)
+            .execution_options(populate_existing=True)
         )
-    )
-    if job is None:
+    ).one_or_none()
+    if row is None:
         raise APIError(404, 40401, "岗位 JD 不存在")
-    return application, job
+    return application, row[0], row[1]
 
 
 def _extract_resume_metrics(resume: Resume | None) -> list[str]:
@@ -331,7 +347,7 @@ async def _build_content(
 
 
 async def generate_sprint_pack(db, *, application_id: UUID, user_id: UUID) -> SprintPack:
-    application, job = await _owned_application(
+    application, job, revision = await _owned_application(
         db,
         application_id=application_id,
         user_id=user_id,
@@ -344,9 +360,19 @@ async def generate_sprint_pack(db, *, application_id: UUID, user_id: UUID) -> Sp
         resume=resume,
         user_id=user_id,
     )
-    # The parent exists even on the very first generation. Serialize only publication,
-    # keeping question generation outside the critical section.
+    # Lock parent before child, and only after the model request. A concurrent
+    # edit must not replace a newer pack with the result of an earlier request.
+    latest = await db.scalar(
+        select(_job_revision())
+        .where(JobDescription.id == job.id, JobDescription.user_id == user_id)
+        .with_for_update(read=True)
+    )
+    if latest is None:
+        raise APIError(404, 40401, "岗位 JD 不存在")
+    if latest != revision:
+        raise APIError(409, 40902, "生成期间岗位信息已变化，请刷新后重新生成")
     await lock_current_binding(db, application)
+    snapshot = {**content.model_dump(mode="json"), "job_revision": revision}
     pack = await _latest_pack(
         db, application_id=application_id, user_id=user_id, current_only=False
     )
@@ -354,11 +380,11 @@ async def generate_sprint_pack(db, *, application_id: UUID, user_id: UUID) -> Sp
         pack = SprintPack(
             user_id=user_id,
             application_id=application_id,
-            content_json=content.model_dump(mode="json"),
+            content_json=snapshot,
         )
         db.add(pack)
     else:
-        pack.content_json = content.model_dump(mode="json")
+        pack.content_json = snapshot
     await db.flush()
     await db.refresh(pack, attribute_names=["updated_at"])
     return pack
@@ -370,6 +396,7 @@ def current_sprint_packs(user_id: UUID):
     return (
         select(SprintPack)
         .join(Application, Application.id == SprintPack.application_id)
+        .join(JobDescription, JobDescription.id == Application.job_id)
         .outerjoin(Resume, and_(Resume.id == Application.resume_id, Resume.user_id == user_id))
         .outerjoin(
             ResumeRevision,
@@ -381,8 +408,11 @@ def current_sprint_packs(user_id: UUID):
         .where(
             SprintPack.user_id == user_id,
             Application.user_id == user_id,
+            JobDescription.user_id == user_id,
             SprintPack.content_json.contains(
                 func.jsonb_build_object(
+                    "job_revision",
+                    _job_revision(),
                     "resume_revision_id",
                     ResumeRevision.id,
                     "resume_version",

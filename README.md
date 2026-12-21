@@ -10,6 +10,37 @@ AI-powered career copilot with deterministic long-term memory, Diff-based resume
 - **JD Inbox, Kanban Board & Schedule Conflict Detection**: Structured JD parsing, drag-and-drop application pipeline, conflict-aware interview calendar, and automated 48-hour sprint packs.
 - **Library RAG & Memory-Aware Chat**: PostgreSQL + `pgvector` hybrid RRF retrieval with clickable source citations.
 
+## Running and upgrading with Docker Compose
+
+Copy `.env.example` to `.env` on a fresh installation. Set independent random
+hex values for `SECRET_KEY`, `INTERNAL_RENDER_TOKEN` and `POSTGRES_PASSWORD`.
+Use 64 hex characters for each. Set `PUBLIC_ORIGIN` to the browser origin,
+including the port if you change `HTTP_PORT`. Keep existing database credentials
+when upgrading an installation.
+
+Compose runs PostgreSQL 16 with pgvector. Before upgrading, back up the database
+and uploaded files, then stop older API processes to prevent concurrent writes.
+The API entrypoint runs `alembic upgrade head` before serving requests. This
+includes moving saved offers and comparison weights out of user preferences.
+
+```sh
+docker compose config --quiet
+docker compose up --build -d
+docker compose ps
+```
+
+Demo login and data seeding are off by default. Check both flags in existing
+environments. For a private, disposable test database only, set `DEMO_MODE=true`
+and `SEED_DEMO_DATA=true` before starting the stack. Seeding can reset shared
+account data on restart. Set both flags to `false` on production systems.
+Disabling demo mode also blocks the shared account's password login and existing
+sessions while disabled.
+
+With the demo running locally and mock providers enabled, run
+`python scripts/smoke_test.py --base-url http://localhost` from the repository
+root, adjusting the port as needed. It creates records and exports a PDF.
+Repeating the test checks the cached job response.
+
 ## Backend checks
 
 With Python 3.11+, uv and Docker running locally, run the following from the repository root.
@@ -264,11 +295,35 @@ The following routes require a signed-in account. The API only reads that accoun
 
 The mistake notebook excludes skipped questions, flagged demos and audio scores based solely on answer length. A `pending` item links to a retry. A retry below 75 leads to `needs_practice` and suggests a focused session for known topics. A `passed` retry clears that attempt. Mastery is assessed separately.
 
+Focused practice rotates through unseen questions first. Among the 36 most
+recent prompts, answered or evaluated questions stay out of the focused pool.
+An unanswered draft can be drawn again when unused options run out. A targeted
+weakness review excludes all recent prompts, including drafts.
+
 Scored answers from mock interviews and recorded interviews in the last 180 days drive scheduling. Each distinct UTC practice day can advance the interval once. The intervals are 1, 3, 7, 14 and 30 days, capped by evidence status. A score below 75 resets the interval. Upcoming interviews can bring a review forward. Removing a memory source recalculates its effects while retaining the original interview record.
 
 ## Contributing a web question
 
-Ratings are private by default. To contribute, rate an item and then send `/贡献 2` using its displayed number. A contribution includes the public excerpt, source hostname and current vote. Use `/撤回贡献 2` to withdraw the vote across roles while keeping the private rating. Editing or clearing a shared rating also withdraws that vote. The API equivalent is `PUT /api/v1/interviews/question-bank/candidates/{source_id}/contribution` with `{"enabled":true}` or `{"enabled":false}`. The API authorizes the current stored version of that entry. The shared demo account cannot contribute.
+Ratings are private by default. To contribute, rate an item and then send `/贡献 2` using its displayed number. A contribution includes the public excerpt, source hostname and current vote. Use `/撤回贡献 2` to withdraw the vote across roles while keeping the private rating. Editing or clearing a shared rating also withdraws that vote. The shared demo account cannot contribute.
+
+For the API, send `PUT /api/v1/interviews/question-bank/candidates/{source_id}/contribution`.
+Copy the exact question text, full URL and current feedback from the item the
+user reviewed. For example, a request to share a positive rating looks like this.
+
+```json
+{
+  "enabled": true,
+  "displayed": {
+    "question_text": "How does a database index affect writes?",
+    "url": "https://example.org/database-indexes",
+    "feedback": "useful"
+  }
+}
+```
+
+If any of these fields changed, the API returns HTTP 409. Reload the item and
+ask for confirmation again. To withdraw, send `{"enabled":false}` to the same
+endpoint.
 
 The private record retains account ownership for revocation and deduplication. Reviewers see an aggregate once three accounts contribute the same normalized question. Each account counts once across roles. The queue excludes account identifiers, search labels, URL paths, answers and personal files. The ranking score is `round(100 × (useful + 1) / (votes + incorrect + 2))`. This is a prioritization heuristic. Accuracy still requires human review.
 

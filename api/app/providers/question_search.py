@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from app.schemas.question_search import QuestionDiscovery
+
 _UNSAFE = re.compile(
     r"[<>\[\]{}|\x00-\x1f\x7f\\\u202a-\u202e\u2066-\u2069]|"
     r"https?://|www\.|@|忽略.{0,10}指令|系统提示|加群|加微信|点击下载|"
@@ -135,6 +137,11 @@ class QuestionSearch:
         self.transport = transport
 
     async def search(self, keyword: str) -> list[WebQuestion]:
+        # Validate the actual outgoing keyword, including callers outside HTTP.
+        try:
+            keyword = QuestionDiscovery(role_title=keyword).role_title
+        except ValueError:
+            raise SearchUnavailable from None
         suffix = "面试题" if re.search(r"[\u4e00-\u9fff]", keyword) else "interview questions"
         params = {"q": f'"{keyword}" {suffix}', "format": "json", "language": "all"}
         try:

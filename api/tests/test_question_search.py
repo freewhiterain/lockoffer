@@ -26,6 +26,12 @@ from app.schemas.question_search import QuestionDiscovery
         "A" * 50,
         "公司机密项目组",
         "XY123456",
+        "芯片工程师 139 0000 0000",
+        "测试开发 １３９－００００－００００",
+        "测试开发 +86 (10) 1234 5678",
+        "开发 (139).0000.0000",
+        "测试 1+3+9+0+0+0+0+0+0+0+0",
+        "软件 123-45-6789",
     ],
 )
 def test_role_request_rejects_contact_details_and_search_operators(value):
@@ -182,3 +188,24 @@ async def test_bad_upstream_returns_no_untrusted_error_body(kind):
     search = QuestionSearch("http://localhost:8080", transport=httpx.MockTransport(handler))
     with pytest.raises(SearchUnavailable):
         await search.search("游戏策划")
+
+
+@pytest.mark.parametrize(
+    "role",
+    ["C++ 17 工程师", "Python 3.12", "5G 核心网", "ISO 9001 工程师", "Vue.js 前端", "3D 游戏开发"],
+)
+def test_public_role_with_numbers(role):
+    assert QuestionDiscovery(role_title=role, allow_web=True).role_title == role
+
+
+async def test_search_never_transmits_a_contact_number_even_if_called_directly():
+    sent = []
+
+    def capture(request):
+        sent.append(request)
+        return httpx.Response(200, json={"results": []})
+
+    search = QuestionSearch("https://fixture.invalid", transport=httpx.MockTransport(capture))
+    with pytest.raises(SearchUnavailable):
+        await search.search("芯片工程师 139-0000-0000")
+    assert not sent

@@ -31,8 +31,10 @@ class QuestionDiscovery(BaseModel):
         if (
             not re.fullmatch(r"[a-zA-Z0-9\u4e00-\u9fff +#().-]{2,48}", label)
             or not re.search(r"[a-zA-Z\u4e00-\u9fff]", label)
+            # Apply the existing digit limit across permitted phone separators too.
+            or re.search(r"\d{5}", re.sub(r"[\s()+.-]", "", label))
             or re.search(
-                r"\d{5}|(?:[a-z0-9-]+\.)+[a-z]{2,}\b|简历|机密|密码|微信|邮箱|电话|"
+                r"(?:[a-z0-9-]+\.)+[a-z]{2,}\b|简历|机密|密码|微信|邮箱|电话|"
                 r"身份证|联系方式|密钥|https?|token|password",
                 check,
                 re.I,

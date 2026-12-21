@@ -8,7 +8,7 @@ from app.core.responses import APIError
 from app.providers.llm import LLMProvider, StructuredOutputError
 from app.schemas.jobs import JobParseOutput, ParsedRequirement
 from app.services.interview_engine.directions import match_role
-from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
+from app.services.memory_engine.taxonomy import TAXONOMY, Topic, normalize_topic, topic_mentions
 
 _TYPES = {
     "实习": "internship",
@@ -23,6 +23,30 @@ _TYPES = {
 
 def _label(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
+
+
+def requirement_topics(row: dict) -> list[Topic]:
+    """Keep the explicit or legacy tag first, then distinct skills in the JD text."""
+    topics: dict[str, Topic] = {}
+    for value in (
+        _label(row.get("skill_tag")) or _label(row.get("topic_key")),
+        _label(row.get("text")),
+    ):
+        if not value:
+            continue
+        if value in TAXONOMY:
+            topics[value] = TAXONOMY[value]
+            continue
+        # Avoid reading “事务隔离” as a second, Spring-specific skill inside
+        # the full label “事务隔离与 MVCC”. Shared aliases alone are ambiguous.
+        end = 0
+        for mention in sorted(topic_mentions(value), key=lambda m: (m.start, -m.end)):
+            if mention.start < end:
+                continue
+            if normalize_topic(value[mention.start : mention.end]) == mention.topic:
+                topics.setdefault(mention.topic.topic_key, mention.topic)
+                end = mention.end
+    return list(topics.values())
 
 
 def requirements_for_editor(rows: object) -> list[ParsedRequirement]:

@@ -27,7 +27,8 @@ _STAGE_COLUMNS = (
 INTERVIEW_STAGES = {"interview_1", "interview_2", "interview_3", "hr"}
 _CLOSED_STAGES = {"offer", "rejected", "archived"}
 _KNOWN_STAGES = {stage for column in _STAGE_COLUMNS for stage in column["stages"]}
-_ACTIVE_STAGES = _KNOWN_STAGES - _CLOSED_STAGES
+# SQL consumers see the legacy value before display_stage normalizes it.
+ACTIVE_APPLICATION_STAGES = (_KNOWN_STAGES - _CLOSED_STAGES) | {"resume_screen"}
 
 
 def display_stage(stage: str) -> str:
@@ -108,7 +109,7 @@ def board_metrics(stages: list[str]) -> dict[str, int | float]:
     interviewed = sum(stage in INTERVIEW_STAGES for stage in stages) + offers
     return {
         "total": total,
-        "active": sum(stage in _ACTIVE_STAGES for stage in stages),
+        "active": sum(stage in ACTIVE_APPLICATION_STAGES for stage in stages),
         "interviewed": interviewed,
         "offers": offers,
         "interview_rate": round(interviewed * 100 / total, 1) if total else 0.0,

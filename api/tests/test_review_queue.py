@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.security import create_token
 from app.models import Application, InterviewSchedule, JobDescription, KnowledgeState, User
+from app.services.job_intake import requirement_topics
 from app.services.memory_engine.review_queue import build_review_queue
 from app.services.memory_engine.taxonomy import TAXONOMY
 
@@ -177,3 +178,98 @@ async def test_matching_interview_prioritizes_one_click_practice(
     assert after["due_count"] == 1
     assert after["items"][1]["topic_key"] == "react.concurrent"
     assert after["items"][1]["review_at"] == now + timedelta(hours=1)
+
+
+async def test_auto_memory_slot_uses_due_order_within_severity_and_keeps_focus(
+    db_session, client, api_user
+):
+    now = datetime.now(UTC)
+    recent = _state(api_user, "mysql.index", "at_risk", now)
+    due = _state(api_user, "redis.persistence", "at_risk", now - timedelta(days=2))
+    other = await _user(db_session)
+    db_session.add_all(
+        [
+            recent,
+            due,
+            _state(other, "java.collections", "gap", now - timedelta(days=3)),
+            _state(api_user, "arch.rate_limit", "unassessed", now - timedelta(days=7), 0.8),
+            _state(api_user, "arch.system_design", "gap", now - timedelta(days=181)),
+        ]
+    )
+    await db_session.commit()
+
+    async def first_slot(*focus):
+        response = await client.post(
+            "/api/v1/interviews/sessions",
+            json={
+                "role_category": "backend",
+                "total_questions": 1,
+                "focus_topic_keys": list(focus),
+            },
+        )
+        assert response.status_code == 201
+        return response.json()["data"]["session"]["blueprint"]["slots"][0]
+
+    slot = await first_slot()
+    assert slot["quota_type"] == "memory"
+    assert slot["topic_key"] == due.topic_key
+    gap = _state(api_user, "network.tcp", "gap", now)
+    db_session.add(gap)
+    await db_session.commit()
+    # A due risk should not displace a higher-severity gap.
+    assert (await first_slot())["topic_key"] == gap.topic_key
+    selected = await first_slot(recent.topic_key)
+    assert selected["is_focus"] and selected["topic_key"] == recent.topic_key
+
+
+async def test_only_live_applications_bring_forward_all_matching_topics(db_session, api_user):
+    now = datetime.now(UTC)
+    topics = ["mysql.index", "redis.persistence", "kafka.idempotency"]
+    db_session.add_all(
+        [_state(api_user, key, "at_risk", now - timedelta(hours=4)) for key in topics]
+    )
+    job = JobDescription(
+        user_id=api_user.id,
+        title="后端工程师",
+        company="示例",
+        role_category="backend",
+        raw_text="后端",
+        parsed_requirements=[
+            {"skill_tag": "redis.persistence", "text": "熟悉 Redis 持久化和 MySQL 覆盖索引"},
+            {"topic_key": "kafka.idempotency"},
+        ],
+    )
+    db_session.add(job)
+    await db_session.flush()
+    for hours, stage in enumerate(["archived", "rejected", "offer", "resume_screen"], 1):
+        application = Application(user_id=api_user.id, job_id=job.id, stage=stage)
+        db_session.add(application)
+        await db_session.flush()
+        db_session.add(
+            InterviewSchedule(
+                title="技术面试",
+                event_type="interview",
+                status="upcoming",
+                start_at=now + timedelta(hours=hours),
+                end_at=now + timedelta(hours=hours + 1),
+                application_id=application.id,
+                user_id=api_user.id,
+            )
+        )
+    await db_session.flush()
+    queue = await build_review_queue(db_session, user_id=api_user.id, as_of=now, limit=5)
+    assert queue["due_count"] == 3
+    assert {item["practice"]["application_id"] for item in queue["items"]} == {str(application.id)}
+    application.stage = "archived"
+    await db_session.flush()
+    queue = await build_review_queue(db_session, user_id=api_user.id, as_of=now, limit=5)
+    assert queue["due_count"] == 0
+    assert all(item["interview_at"] is None for item in queue["items"])
+
+
+def test_requirement_topics_keep_distinct_skills_without_expanding_shared_or_nested_aliases():
+    row = {"skill_tag": "redis.persistence", "text": "熟悉事务隔离与 MVCC、Sentinel、AOF 和 RDB"}
+    assert [t.topic_key for t in requirement_topics(row)] == [
+        "redis.persistence",
+        "mysql.transaction",
+    ]

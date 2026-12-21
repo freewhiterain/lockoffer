@@ -62,8 +62,9 @@ from app.services.interview_engine.turn_progress import (
     lock_step,
     require_idle,
 )
-from app.services.memory_engine.current import current_states
-from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic, topic_mentions
+from app.services.job_intake import requirement_topics
+from app.services.memory_engine.review_queue import ranked_reviews
+from app.services.memory_engine.taxonomy import TAXONOMY, topic_mentions
 
 
 def _has_active_custom_profile(user: User | None) -> bool:
@@ -111,24 +112,18 @@ def _job_candidates(job: JobDescription) -> list[dict[str, Any]]:
     for requirement in job.parsed_requirements:
         if not isinstance(requirement, dict):
             continue
-        topic = normalize_topic(
-            str(requirement.get("skill_tag", "")) or str(requirement.get("text", ""))
-        )
-        if topic is None:
-            topic = normalize_topic(str(requirement.get("text", "")))
-        if topic is None:
-            continue
-        candidates.append(
-            {
-                "topic_key": topic.topic_key,
-                "topic_label": topic.topic_label,
-                "domain_group": topic.domain_group,
-                "quota_type": "jd",
-                "jd_excerpt": str(requirement.get("text", ""))[:600],
-                "difficulty_level": 2,
-                "priority": 4 if requirement.get("must_have") else 2,
-            }
-        )
+        for topic in requirement_topics(requirement):
+            candidates.append(
+                {
+                    "topic_key": topic.topic_key,
+                    "topic_label": topic.topic_label,
+                    "domain_group": topic.domain_group,
+                    "quota_type": "jd",
+                    "jd_excerpt": str(requirement.get("text", ""))[:600],
+                    "difficulty_level": 2,
+                    "priority": 4 if requirement.get("must_have") else 2,
+                }
+            )
 
     return candidates
 
@@ -166,15 +161,16 @@ async def _candidate_pools(
     pools: dict[str, list[dict[str, Any]]] = defaultdict(list)
     # The memory engine has already applied the direct-evidence gate. A low
     # score on its own, a resume claim or an issue title cannot trigger review.
-    for state in await current_states(db, user_id=user_id, as_of=datetime.now(UTC)):
-        if state.topic_key not in TAXONOMY or state.status not in {"gap", "at_risk"}:
-            continue
+    reviews = await ranked_reviews(
+        db, user_id=user_id, now=datetime.now(UTC), statuses={"gap", "at_risk"}
+    )
+    for item in reviews:
         pools["memory"].append(
             {
-                "topic_key": state.topic_key,
+                "topic_key": item["topic_key"],
                 "quota_type": "memory",
-                "previous_weakness": state.status,
-                "priority": 5 if state.status == "gap" else 3,
+                "previous_weakness": item["status"],
+                "priority": 5 if item["status"] == "gap" else 3,
             }
         )
 

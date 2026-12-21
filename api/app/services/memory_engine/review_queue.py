@@ -9,8 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Application, InterviewSchedule, JobDescription, KnowledgeState
 from app.schemas.interviews import InterviewSessionCreateBody
+from app.services.application_board import ACTIVE_APPLICATION_STAGES
+from app.services.job_intake import requirement_topics
 from app.services.memory_engine.current import current_states
-from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
+from app.services.memory_engine.taxonomy import TAXONOMY
 
 # These weights only order practice suggestions. They never update ability scores.
 _PRIORITIES = {
@@ -32,6 +34,7 @@ async def _upcoming_matches(
         .where(
             InterviewSchedule.user_id == user_id,
             Application.user_id == user_id,
+            Application.stage.in_(ACTIVE_APPLICATION_STAGES),
             JobDescription.user_id == user_id,
             InterviewSchedule.event_type == "interview",
             InterviewSchedule.status == "upcoming",
@@ -45,10 +48,7 @@ async def _upcoming_matches(
         for requirement in requirements:
             if not isinstance(requirement, dict):
                 continue
-            topic = normalize_topic(str(requirement.get("skill_tag", ""))) or normalize_topic(
-                str(requirement.get("text", ""))
-            )
-            if topic:
+            for topic in requirement_topics(requirement):
                 nearest.setdefault(topic.topic_key, schedule)
     return nearest
 
@@ -102,20 +102,20 @@ def _review_item(
     }
 
 
-async def build_review_queue(
+async def ranked_reviews(
     db: AsyncSession,
     *,
     user_id: UUID,
-    limit: int,
-    as_of: datetime | None = None,
-) -> dict[str, Any]:
-    now = as_of or datetime.now(UTC)
+    now: datetime,
+    statuses: set[str] | None = None,
+) -> list[dict[str, Any]]:
     cutoff = now - timedelta(days=180)
     states = [
         state
         for state in await current_states(db, user_id=user_id, as_of=now)
         if state.topic_key in TAXONOMY
         and state.status in _PRIORITIES
+        and (statuses is None or state.status in statuses)
         and state.direct_question_count_180d > 0
         and state.last_assessed_at is not None
         and cutoff <= state.last_assessed_at <= now
@@ -124,6 +124,17 @@ async def build_review_queue(
     matches = await _upcoming_matches(db, user_id, now) if states else {}
     items = [_review_item(state, matches.get(state.topic_key), now) for state in states]
     items.sort(key=lambda i: (not i["due"], -i["priority"], i["review_at"], i["topic_key"]))
+    return items
+
+
+async def build_review_queue(
+    db: AsyncSession,
+    *,
+    user_id: UUID,
+    limit: int,
+    as_of: datetime | None = None,
+) -> dict[str, Any]:
+    items = await ranked_reviews(db, user_id=user_id, now=as_of or datetime.now(UTC))
     return {
         "total": len(items),
         "due_count": sum(item["due"] for item in items),

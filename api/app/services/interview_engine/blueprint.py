@@ -214,9 +214,13 @@ def _coerce_candidates(
                 continue
             seen.add(identity)
             result[bucket].append(validated)
-        result[bucket].sort(
-            key=lambda item: (-item.priority, item.topic_key, item.experience_id or "")
-        )
+        if bucket == "memory":
+            # Stable ties retain the queue order (due date, interview urgency).
+            result[bucket].sort(key=lambda item: -item.priority)
+        else:
+            result[bucket].sort(
+                key=lambda item: (-item.priority, item.topic_key, item.experience_id or "")
+            )
     return result
 
 
@@ -355,7 +359,7 @@ class _SlotSelection:
                 self._experience_counts[item.experience_id or ""],
                 -item.priority,
                 self._recency.get(item.topic_key, 0) if bucket in self._baselines else 0,
-                self._domain_counts[item.domain_group],
+                self._domain_counts[item.domain_group] if bucket != "memory" else 0,
             ),
             default=None,
         )

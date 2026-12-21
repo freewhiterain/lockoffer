@@ -8,13 +8,14 @@ from sqlalchemy import func, select
 
 from app.api.v1.auth import CurrentUser, Database
 from app.core.responses import APIError, success_response
-from app.models import Application, JobDescription, Resume
+from app.models import Application, JobDescription
 from app.schemas.applications import (
     ApplicationCreateBody,
     ApplicationMoveBody,
     ApplicationPatchBody,
 )
 from app.services.application_board import CARD_ORDER, INTERVIEW_STAGES, board_data, load_cards
+from app.services.application_resumes import bind_application_resume
 
 router = APIRouter()
 
@@ -31,17 +32,16 @@ async def _lock_user_board(db, user_id: UUID) -> None:
 
 async def _owned_application(db, *, user_id: UUID, application_id: UUID) -> Application:
     application = await db.scalar(
-        select(Application).where(
-            Application.id == application_id,
-            Application.user_id == user_id,
-        )
+        select(Application)
+        .where(Application.id == application_id, Application.user_id == user_id)
+        .execution_options(populate_existing=True)
     )
     if application is None:
         raise APIError(404, 40401, "投递记录不存在")
     return application
 
 
-async def _check_associations(db, *, user_id: UUID, job_id: UUID, resume_id: UUID | None) -> None:
+async def _check_job(db, *, user_id: UUID, job_id: UUID) -> None:
     job_exists = await db.scalar(
         select(JobDescription.id).where(
             JobDescription.id == job_id,
@@ -50,12 +50,6 @@ async def _check_associations(db, *, user_id: UUID, job_id: UUID, resume_id: UUI
     )
     if job_exists is None:
         raise APIError(404, 40401, "JD 不存在")
-    if resume_id is not None:
-        resume_exists = await db.scalar(
-            select(Resume.id).where(Resume.id == resume_id, Resume.user_id == user_id)
-        )
-        if resume_exists is None:
-            raise APIError(404, 40401, "所选简历不存在")
 
 
 async def _save_card(db: Database, application: Application) -> dict[str, Any]:
@@ -83,7 +77,7 @@ async def create_application(
     user: CurrentUser,
     db: Database,
 ) -> dict[str, Any]:
-    await _check_associations(db, user_id=user.id, job_id=body.job_id, resume_id=body.resume_id)
+    await _check_job(db, user_id=user.id, job_id=body.job_id)
     await _lock_user_board(db, user.id)
     position = await db.scalar(
         select(func.coalesce(func.max(Application.position_order), -1) + 1).where(
@@ -94,11 +88,16 @@ async def create_application(
     application = Application(
         user_id=user.id,
         job_id=body.job_id,
-        resume_id=body.resume_id,
         stage=body.stage,
         position_order=position,
         deadline_at=body.deadline_at,
         notes=body.notes,
+    )
+    await bind_application_resume(
+        db,
+        application=application,
+        resume_id=body.resume_id,
+        expected_version=body.expected_resume_version,
     )
     db.add(application)
     return _success(request, {**(await _save_card(db, application)), "suggest_schedule": False})
@@ -152,14 +151,16 @@ async def patch_application(
     user: CurrentUser,
     db: Database,
 ) -> dict[str, Any]:
+    await _lock_user_board(db, user.id)
     application = await _owned_application(db, user_id=user.id, application_id=application_id)
-    if "resume_id" in body.model_fields_set and body.resume_id is not None:
-        resume_exists = await db.scalar(
-            select(Resume.id).where(Resume.id == body.resume_id, Resume.user_id == user.id)
+    if "resume_id" in body.model_fields_set:
+        await bind_application_resume(
+            db,
+            application=application,
+            resume_id=body.resume_id,
+            expected_version=body.expected_resume_version,
         )
-        if resume_exists is None:
-            raise APIError(404, 40401, "所选简历不存在")
-    for field in body.model_fields_set:
+    for field in body.model_fields_set & {"notes", "deadline_at"}:
         setattr(application, field, getattr(body, field))
     return _success(request, await _save_card(db, application))
 

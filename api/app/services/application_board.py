@@ -4,10 +4,10 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Application, InterviewSchedule, JobDescription, Resume
+from app.models import Application, InterviewSchedule, JobDescription, Resume, ResumeRevision
 
 # Older boards may have duplicate positions. Preserve their display order on moves and deletes.
 CARD_ORDER = (Application.position_order, Application.created_at, Application.id)
@@ -66,8 +66,13 @@ async def load_cards(
             Application.stage,
             Application.position_order,
             Resume.id.label("resume_id"),
-            Resume.title.label("resume_title"),
-            Resume.version.label("resume_version"),
+            ResumeRevision.id.label("resume_revision_id"),
+            case(
+                (ResumeRevision.id.is_(None), Resume.title),
+                else_=func.coalesce(ResumeRevision.content_json["title"].astext, "历史简历"),
+            ).label("resume_title"),
+            ResumeRevision.version.label("resume_version"),
+            Resume.version.label("latest_resume_version"),
             Application.deadline_at,
             interviews.c.next_interview_at,
             Application.notes,
@@ -78,6 +83,11 @@ async def load_cards(
             (JobDescription.id == Application.job_id) & (JobDescription.user_id == user_id),
         )
         .outerjoin(Resume, (Resume.id == Application.resume_id) & (Resume.user_id == user_id))
+        .outerjoin(
+            ResumeRevision,
+            (ResumeRevision.id == Application.resume_revision_id)
+            & (ResumeRevision.resume_id == Resume.id),
+        )
         .outerjoin(interviews, interviews.c.application_id == Application.id)
         .where(Application.user_id == user_id)
     )

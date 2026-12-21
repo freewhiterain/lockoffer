@@ -66,6 +66,7 @@ async def _home(client):
     ("session_args", "turn_args"),
     [
         ({"report_json": {"is_demo": True}}, {}),
+        ({"report_json": {"answered_count": 0}}, {"score": 0}),
         ({"blueprint_json": {"demo_transcript": True}}, {}),
         ({"status": "active"}, {}),
         ({"kind": "real_audio_review"}, {"evaluation_json": {"used_fallback": False}}),
@@ -110,6 +111,55 @@ async def test_weak_topics_use_effective_scores_without_changing_original_report
     assert row.report_json == {"weak_topics": [{"topic_key": TOPIC}]}
     book = (await client.get("/api/v1/interviews/mistakes")).json()["data"]
     assert book["counts"]["passed"] == 1
+
+
+@pytest.mark.parametrize(
+    ("kind", "report", "estimated_grade", "valid_grade"),
+    [
+        (
+            "mock_interview",
+            {"answered_count": 2, "has_provisional_grades": True},
+            {"provisional": True},
+            {"used_fallback": True},
+        ),
+        ("mock", {}, {"provisional": True}, {"used_fallback": True}),
+        (
+            "real_audio_review",
+            {"is_demo": False, "turns": [{"used_fallback": True}, {"used_fallback": False}]},
+            {"used_fallback": True},
+            {"used_fallback": False},
+        ),
+        (
+            "real_audio_review",
+            {"is_demo": False},
+            {"used_fallback": True},
+            {"used_fallback": False},
+        ),
+    ],
+)
+async def test_chat_excludes_mixed_estimates_but_keeps_verified_attempts_for_review(
+    db_session, api_user, kind, report, estimated_grade, valid_grade
+):
+    mixed = await _session(db_session, api_user, kind=kind, score=51, report_json=report)
+    db_session.add_all(
+        [
+            _turn(mixed, index=1, score=48, evaluation_json=estimated_grade),
+            _turn(mixed, index=2, topic=OTHER, score=54, evaluation_json=valid_grade),
+        ]
+    )
+    await db_session.commit()
+    assert await _latest_interview(db_session, api_user) is None
+    assert await recent_misses(db_session, user_id=api_user.id) == [(OTHER, 54)]
+
+    legacy = await _session(db_session, api_user, days=3, score=0, report_json={})
+    db_session.add(_turn(legacy, score=0))
+    await db_session.commit()
+    assert await _latest_interview(db_session, api_user) == {
+        "total_score": 0,
+        "weak_topics": [TOPIC],
+    }
+    await db_session.refresh(mixed)
+    assert mixed.report_json == report and mixed.total_score == 51
 
 
 async def test_recent_weak_topics_rank_the_latest_valid_answer_for_each_topic(

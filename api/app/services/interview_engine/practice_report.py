@@ -3,6 +3,7 @@
 import re
 from statistics import mean
 
+from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import InterviewSession, InterviewTurn
@@ -37,6 +38,12 @@ _TOPIC_AXIS = {
 }
 
 
+class PracticeTurnReport(AudioReviewTurnReport):
+    # Existing stored reports omit these flags. Replay leaves unset fields absent.
+    skipped: bool = False
+    provisional: bool = False
+
+
 class PracticeReport(AudioReviewReport):
     """Retain fields consumed by existing session summaries."""
 
@@ -44,24 +51,31 @@ class PracticeReport(AudioReviewReport):
     summary: str
     weak_topics: list[TopicRadarItem]
     turn_count: int
-    answered_count: int
+    answered_count: int | None = Field(default=None, ge=0)
     has_provisional_grades: bool = False
+    turns: list[PracticeTurnReport] = Field(max_length=40)
 
 
-def _turn_report(number: int, turn: InterviewTurn) -> AudioReviewTurnReport:
+def _answer_text(turn: InterviewTurn) -> str:
+    return (turn.answer_text or "").strip()
+
+
+def _turn_report(number: int, turn: InterviewTurn) -> PracticeTurnReport:
     evaluation = turn.evaluation_json or {}
     topic = TAXONOMY.get(turn.topic_key)
-    answer = turn.answer_text or ""
+    answer = _answer_text(turn)
     quote = evaluation.get("evidence_quote") or evaluation.get("quote")
     if not isinstance(quote, str) or quote not in answer or not verify_quote(quote, answer):
         quote = None
-    return AudioReviewTurnReport(
+    return PracticeTurnReport(
         turn_index=number,
         topic_key=turn.topic_key,
         topic_label=topic.topic_label if topic else turn.topic_key,
         question_text=turn.question_text,
         answer_text=answer or "本题未作答。",
         score=turn.score or 0,
+        skipped=not answer or bool(evaluation.get("skipped")),
+        provisional=bool(evaluation.get("provisional")),
         followups=[
             item["question"]
             for item in (turn.followups_json or [])
@@ -84,7 +98,7 @@ def _abilities(
     scores = {}
     for number, turn in numbered_turns:
         topic = TAXONOMY.get(turn.topic_key)
-        if topic is None or turn.score is None or not turn.answer_text:
+        if topic is None or turn.score is None or not _answer_text(turn):
             continue
         evaluation = turn.evaluation_json or {}
         if evaluation.get("skipped") or evaluation.get("provisional"):
@@ -109,7 +123,7 @@ def _abilities(
 
 def _speech_stats(turns: list[InterviewTurn], *, is_demo: bool) -> SpeechStats:
     spoken = [
-        t for t in turns if t.audio_duration_sec and t.audio_duration_sec > 0 and t.answer_text
+        t for t in turns if t.audio_duration_sec and t.audio_duration_sec > 0 and _answer_text(t)
     ]
     seconds = sum(t.audio_duration_sec for t in spoken)
     words = sum(len(re.findall(r"[A-Za-z0-9]+|[\u3400-\u9fff]", t.answer_text)) for t in spoken)
@@ -160,11 +174,8 @@ async def build_practice_report(
     # Early demo sessions started at zero. All report links use one-based numbers.
     offset = 1 if any(turn.turn_index == 0 for turn in turns) else 0
     numbered_turns = [(turn.turn_index + offset, turn) for turn in turns]
-    estimates = {
-        number for number, turn in numbered_turns if (turn.evaluation_json or {}).get("provisional")
-    }
-    history = await compare_sessions(db, session, is_demo=is_demo, provisional=bool(estimates))
     answers = [_turn_report(number, turn) for number, turn in numbered_turns]
+    estimates = {item.turn_index for item in answers if item.provisional}
     radar = [
         TopicRadarItem(
             turn_index=t.turn_index,
@@ -177,11 +188,18 @@ async def build_practice_report(
         for t in answers
     ]
     answered, skipped = [], []
-    for item, turn in zip(radar, turns, strict=True):
-        if turn.answer_text and not (turn.evaluation_json or {}).get("skipped"):
-            answered.append(item)
-        else:
+    for item, answer in zip(radar, answers, strict=True):
+        if answer.skipped:
             skipped.append(item)
+        else:
+            answered.append(item)
+
+    # Missing turns on an older summary do not prove the user skipped the session.
+    answered_count = len(answered) if turns or not old else old.get("answered_count")
+    provisional = bool(estimates) or old.get("has_provisional_grades") is True
+    history = await compare_sessions(
+        db, session, is_demo=is_demo, provisional=provisional, answered_count=answered_count
+    )
 
     # Keep the original summary and topic selection when replaying legacy reports.
     if session.is_mock and not old:
@@ -196,7 +214,7 @@ async def build_practice_report(
         summary = old.get("summary") or "本次练习已完成。复盘低分考点并用真实项目补充证据。"
         candidates = radar
     return PracticeReport(
-        has_provisional_grades=bool(estimates),
+        has_provisional_grades=provisional,
         overall_score=score,
         total_score=score,
         verdict="strong"
@@ -216,7 +234,7 @@ async def build_practice_report(
             (t for t in candidates if t.score < _REVIEW_SCORE), key=lambda t: t.score
         ),
         turn_count=len(turns),
-        answered_count=len(answered),
+        answered_count=answered_count,
         is_demo=is_demo,
         memory_updates=[],
         turns=answers,

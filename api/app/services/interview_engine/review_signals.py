@@ -8,6 +8,11 @@ from sqlalchemy import DateTime, and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import InterviewSession, InterviewTurn, MemoryIssue
+from app.services.interview_engine.reporting import (
+    comparable_practice_score,
+    estimated_recording,
+    practice_attempted,
+)
 from app.services.memory_engine.taxonomy import TAXONOMY
 
 REVIEW_THRESHOLD = 75
@@ -45,7 +50,11 @@ def scored_answer(user_id: UUID):
         turn.evaluation_json["provisional"].as_boolean().is_not(True),
         session.blueprint_json["demo_transcript"].as_boolean().is_not(True),
         or_(
-            and_(session.session_kind.in_(("mock", "mock_interview")), demo.is_not(True)),
+            and_(
+                session.session_kind.in_(("mock", "mock_interview")),
+                demo.is_not(True),
+                practice_attempted(),
+            ),
             # Audio fallback scores use word count alone.
             and_(
                 session.session_kind == "real_audio_review",
@@ -87,7 +96,6 @@ def _attempts(user_id: UUID, application_id: UUID | None, topics: set[str] | Non
             turn.topic_key,
             turn.turn_index,
             turn.session_id,
-            session.total_score,
             session.completed_at,
             score.label("score"),
             assessed.label("assessed_at"),
@@ -141,9 +149,17 @@ async def recent_misses(
 async def latest_interview(db: AsyncSession, user_id: UUID) -> dict | None:
     attempts = _attempts(user_id, None, None)
     a = attempts.c
+    session = InterviewSession
+    # Mixed sessions still contribute verified answers to the review queue.
+    # Only the chat's aggregate score requires an entirely verified report.
+    verified_total = case(
+        (session.session_kind.in_(("mock", "mock_interview")), comparable_practice_score()),
+        else_=~estimated_recording(),
+    )
     latest = (
-        select(a.session_id, a.total_score)
-        .where(a.total_score.between(0, 100))
+        select(a.session_id, session.total_score)
+        .join(session, session.id == a.session_id)
+        .where(session.total_score.between(0, 100), verified_total)
         .order_by(a.completed_at.desc(), a.session_id)
         .limit(1)
         .subquery()

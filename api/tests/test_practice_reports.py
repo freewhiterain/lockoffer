@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
 from app.models import InterviewSession, InterviewTurn, User
-from app.services.interview_engine.practice_report import build_practice_report
+from app.services.interview_engine.practice_report import PracticeReport, build_practice_report
 from app.services.interview_engine.reporting import ABILITY_DIMENSIONS, compare_sessions
 
 
@@ -74,6 +74,7 @@ async def test_only_prior_comparable_rounds_contribute_to_history(db_session):
 
     first = add(-15, 41, kind="mock", values=[None, None, 55, 41, None, None])
     second = add(-10, 0, values=[None, None, None, 0, None, None])
+    second.report_json["answered_count"] = 1
     add(-8, 72, user=other)
     add(-7, 72, role="frontend")
     add(-6, 73, round_type="hr")
@@ -82,8 +83,25 @@ async def test_only_prior_comparable_rounds_contribute_to_history(db_session):
     add(-3, 76, demo=True)
     estimate = add(-2, 20)
     estimate.report_json["has_provisional_grades"] = True
+    skipped = add(-1, 0, values=[99] * 6)
+    skipped.report_json["answered_count"] = 0
+    legacy_estimate = add(-9, 62, kind="mock", values=[77] * 6)
     current = add(0, 83)
     add(5, 85)
+    await db_session.flush()
+    db_session.add(
+        InterviewTurn(
+            session_id=legacy_estimate.id,
+            turn_index=1,
+            topic_key="mysql.index",
+            quota_type="memory",
+            difficulty_level=2,
+            question_text="如何验证索引生效？",
+            answer_text="检查执行计划。",
+            score=62,
+            evaluation_json={"provisional": True},
+        )
+    )
     await db_session.flush()
 
     result = await compare_sessions(db_session, current)
@@ -92,6 +110,14 @@ async def test_only_prior_comparable_rounds_contribute_to_history(db_session):
     assert [t.session_id for t in result.trend] == [first.id, second.id, current.id]
     assert [t.score for t in result.trend] == [41, 0, 83]
     assert result.historical_avg == [None, None, 55, 20, None, None]
+    legacy = await build_practice_report(db_session, current, [])
+    assert legacy.answered_count is None
+    assert legacy.previous_score == 0
+    assert legacy.mastery_trend == result.trend
+    for unavailable in (estimate, skipped):
+        result = await compare_sessions(db_session, unavailable)
+        assert not result.trend and result.previous_score is None
+        assert result.historical_avg == [None] * 6
     approx = InterviewTurn(
         turn_index=1,
         topic_key="mysql.index",
@@ -105,6 +131,43 @@ async def test_only_prior_comparable_rounds_contribute_to_history(db_session):
     assert report.previous_score is None and report.comparable_sessions == 0
     assert report.general_abilities.evidence_turns["专业深度"] == []
     assert report.general_abilities.current == [None] * 6
+
+
+async def test_turn_flags_preserve_raw_scores_and_legacy_report_fields(db_session):
+    session = InterviewSession(session_kind="mock_interview", total_score=16)
+    turns = [
+        InterviewTurn(
+            turn_index=index,
+            topic_key="mysql.index",
+            question_text="如何验证索引生效？",
+            answer_text="检查执行计划。",
+            score=score,
+            evaluation_json=grade,
+        )
+        for index, score, grade in [
+            (1, 0, {"skipped": True}),
+            (2, 48, {"provisional": True}),
+            (3, 0, {"used_fallback": True}),
+        ]
+    ]
+    report = await build_practice_report(db_session, session, turns)
+    assert report.overall_score == 16 and report.answered_count == 2
+    assert report.has_provisional_grades and not report.mastery_trend
+    assert [(t.score, t.skipped, t.provisional) for t in report.turns] == [
+        (0, True, False),
+        (48, False, True),
+        (0, False, False),
+    ]
+    assert [t.turn_index for t in report.weak_topics] == [3]
+    assert report.general_abilities.evidence_turns["专业深度"] == [3]
+    legacy = report.model_dump(mode="json")
+    legacy.pop("answered_count")
+    legacy.pop("has_provisional_grades")
+    for turn in legacy["turns"]:
+        turn.pop("skipped")
+        turn.pop("provisional")
+    replay = PracticeReport.model_validate(legacy)
+    assert replay.model_dump(mode="json", exclude_unset=True) == legacy
 
 
 async def test_evidence_is_limited_to_graded_answers_and_spoken_time(db_session):
@@ -124,13 +187,15 @@ async def test_evidence_is_limited_to_graded_answers_and_spoken_time(db_session)
     spoken = turn(1, "redis.persistence", 90, "这是语音。", audio_duration_sec=4)
     typed = turn(2, "beh.conflict", 96, "这段文字没有进入语速统计。")
     skipped = turn(3, "beh.tradeoff", 0, None)
-    report = await build_practice_report(db_session, session, [spoken, typed, skipped])
+    blank = turn(4, "mysql.index", 0, " \t ", audio_duration_sec=5)
+    report = await build_practice_report(db_session, session, [spoken, typed, skipped, blank])
     assert report.speech_stats.words_per_min == 60
     assert report.general_abilities.current == [None, None, None, 90, 96, None]
     assert report.general_abilities.evidence_turns["专业深度"] == [1]
     assert report.general_abilities.evidence_turns["协作影响"] == [2]
     assert report.turns[0].quote_verified
     assert not report.turns[2].quote_verified
+    assert report.turns[3].skipped and report.turns[3].answer_text == "本题未作答。"
     assert report.answered_count == 2
 
 
@@ -140,13 +205,20 @@ async def test_finish_matches_replay_and_text_has_no_speed(client):
         json={"email": "report@example.org", "name": "练习", "password": "LongPassword321"},
     )
     headers = {"Authorization": "Bearer " + res.json()["data"]["access_token"]}
+    base = "/api/v1/interviews/sessions"
+    payload = {"total_questions": 1, "focus_topic_keys": ["redis.persistence"]}
+    untouched = await client.post(base, headers=headers, json=payload)
+    skipped_id = untouched.json()["data"]["session"]["id"]
+    skipped = await client.post(f"{base}/{skipped_id}/finish", headers=headers)
+    blank = skipped.json()["data"]["report"]
+    assert blank["answered_count"] == blank["total_score"] == 0
+    assert blank["turns"][0]["skipped"] and not blank["turns"][0]["provisional"]
+    assert blank["mastery_trend"] == [] and blank["previous_score"] is None
+    replay = await client.get(f"{base}/{skipped_id}/report", headers=headers)
+    assert replay.json()["data"]["report"] == blank
     prior = None
     for _ in range(2):
-        res = await client.post(
-            "/api/v1/interviews/sessions",
-            headers=headers,
-            json={"total_questions": 1, "focus_topic_keys": ["redis.persistence"]},
-        )
+        res = await client.post(base, headers=headers, json=payload)
         data = res.json()["data"]
         path = "/api/v1/interviews/sessions/" + data["session"]["id"]
         turn_id = data["turns"][0]["id"]
@@ -170,6 +242,7 @@ async def test_finish_matches_replay_and_text_has_no_speed(client):
         assert report["turns"][0]["quote_verified"]
         assert report["previous_score"] == prior
         assert report["comparable_sessions"] == int(prior is not None)
+        assert skipped_id not in {point["session_id"] for point in report["mastery_trend"]}
         assert report["general_abilities"]["historical_avg"][3] == prior
         assert report["general_abilities"]["historical_avg"][4] is None
         prior = report["overall_score"]

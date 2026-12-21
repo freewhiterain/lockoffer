@@ -4,10 +4,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from statistics import mean
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import InterviewSession
+from app.models import InterviewSession, InterviewTurn
 from app.schemas.reviews import MasteryTrendPoint
 
 ABILITY_DIMENSIONS = ("表达清晰", "结构化思考", "分析判断", "专业深度", "协作影响", "反思学习")
@@ -25,6 +25,33 @@ class Comparison:
         return max(0, len(self.trend) - 1)
 
 
+def practice_attempted():
+    """A missing legacy count or a genuine score of zero still permits comparison."""
+    return InterviewSession.report_json["answered_count"].as_integer().is_distinct_from(0)
+
+
+def _has_flagged_turn(flag: str):
+    # Some older summaries omit grade provenance even though the turns retain it.
+    return (
+        select(InterviewTurn.id)
+        .where(
+            InterviewTurn.session_id == InterviewSession.id,
+            InterviewTurn.evaluation_json[flag].as_boolean().is_(True),
+        )
+        .exists()
+    )
+
+
+def comparable_practice_score():
+    provisional = InterviewSession.report_json["has_provisional_grades"].as_boolean()
+    return and_(practice_attempted(), ~func.coalesce(provisional, _has_flagged_turn("provisional")))
+
+
+def estimated_recording():
+    fallback = InterviewSession.report_json["turns"].contains([{"used_fallback": True}])
+    return func.coalesce(fallback, _has_flagged_turn("used_fallback"))
+
+
 async def compare_sessions(
     db: AsyncSession,
     session: InterviewSession,
@@ -32,10 +59,17 @@ async def compare_sessions(
     is_demo: bool = False,
     provisional: bool = False,
     audio_estimate: bool = False,
+    answered_count: int | None = None,
 ) -> Comparison:
     """Compare earlier completed rounds only. Never mix roles, modes or demo sources."""
     when = session.completed_at or session.created_at
-    if when is None or session.total_score is None or provisional:
+    stored = session.report_json or {}
+    invalid_practice = session.is_mock and (
+        answered_count == 0
+        or stored.get("answered_count") == 0
+        or stored.get("has_provisional_grades") is True
+    )
+    if when is None or session.total_score is None or provisional or invalid_practice:
         return Comparison(None, [], [None] * len(ABILITY_DIMENSIONS))
 
     row = InterviewSession
@@ -55,14 +89,13 @@ async def compare_sessions(
         row.id != session.id,
     )
     if session.is_mock:
-        query = query.where(row.report_json["has_provisional_grades"].as_boolean().is_not(True))
+        query = query.where(comparable_practice_score())
         blueprint = session.blueprint_json or {}
         for key in ("role_category", "mode"):
             query = query.where(row.blueprint_json[key].astext == blueprint.get(key))
     elif session.session_kind == "real_audio_review":
         # Legacy reports already identify provisional scores per answer.
-        estimates = row.report_json["turns"].contains([{"used_fallback": True}])
-        query = query.where(estimates.is_(True) if audio_estimate else estimates.is_not(True))
+        query = query.where(estimated_recording().is_(audio_estimate))
     # Legacy recordings lack reliable provenance. Keep them visible but do not
     # let an unknown recording contribute to real audio trends.
     demo = row.report_json["is_demo"].as_boolean()

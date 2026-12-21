@@ -48,6 +48,21 @@ async def test_only_final_score_and_answer_evidence_count_after_followup():
     assert case.reply in model.requests[1][-1]["content"]
 
 
+async def test_turn_prompt_separates_finding_from_score_and_specifies_feedback_shapes():
+    from typing import get_args
+
+    from app.services.interview_engine.turn_policy import Finding
+
+    group = load_suite(("controls",))[0]
+    model = MockLLMProvider([result("完整", finding="一致")])
+    obs = await grade(model, group, group.cases[0])
+    assert obs.score == 90
+    prompt = model.requests[0][0]["content"].split("JSON schema:")[0]
+    assert "finding 仅选「" + "、".join(get_args(Finding)) + "」" in prompt
+    assert "assessed_requirement 用一个字符串" in prompt
+    assert "improvements 是字符串数组" in prompt
+
+
 async def test_formula_hint_is_rejected_live_and_flagged_when_replaying_prior_runs():
     group = load_suite(("backend",))[0]
     case = group.cases[2]
@@ -110,6 +125,11 @@ async def test_invalid_grades_never_pass_or_use_local_fallback(bad):
         (0, "not-json-private", "InvalidJSON"),
         (0, result("private"), "InvalidGrade"),
         (0, result("零散", **{"private": "secret"}), "InvalidFeedback"),
+        (0, result("零散", finding="private"), "InvalidFinding"),
+        (0, result("零散", assessed_requirement=["secret"]), "InvalidRequirement"),
+        (0, result("零散", improvements="private"), "InvalidImprovements"),
+        (0, result("零散", review_hint=["secret"]), "InvalidReviewHint"),
+        (0, result("零散", evidence=[{"private": "secret"}]), "InvalidEvidence"),
         (1, result(["全"]), "RubricLengthMismatch"),
         (1, result(["无"] * 7), "RubricLengthMismatch"),
         (1, result(["全"] * 5 + ["private"]), "InvalidGrade"),

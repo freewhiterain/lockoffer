@@ -188,6 +188,18 @@ async def _exchange(provider: LLMProvider, group: Group, case: Case, obs: Observ
         history.append({"question": question, "answer": latest})
 
 
+_FEEDBACK_ERRORS = {
+    "assessed_requirement": "InvalidRequirement",
+    "finding": "InvalidFinding",
+    "missing_point": "InvalidGap",
+    "needs_followup": "InvalidFollowupDecision",
+    "followup_question": "InvalidFollowupQuestion",
+    "evidence": "InvalidEvidence",
+    "improvements": "InvalidImprovements",
+    "review_hint": "InvalidReviewHint",
+}
+
+
 def _failure_code(exc: StructuredOutputError) -> str:
     """Record a safe category, never the provider response, input or unknown field names."""
     cause = exc.__cause__
@@ -201,6 +213,10 @@ def _failure_code(exc: StructuredOutputError) -> str:
             return "RubricLengthMismatch"
     if any(error["loc"][:1] == ("score",) for error in errors):
         return "InvalidGrade"
+    for error in errors:
+        location = error["loc"]
+        if location and location[0] in _FEEDBACK_ERRORS:
+            return _FEEDBACK_ERRORS[location[0]]
     return "InvalidFeedback"
 
 

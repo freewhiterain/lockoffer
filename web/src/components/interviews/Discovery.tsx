@@ -207,7 +207,22 @@ function Personal() {
       ) : (
         <div className="panel stack">
           {!data.items.length ? (
-            <p className="empty">这里还没有题目。可先在「按岗位找题」开启联网补充。</p>
+            filter ? (
+              <div className="empty">
+                <p>当前筛选下没有题目。</p>
+                <button
+                  className="button secondary"
+                  onClick={() => {
+                    setFilter("");
+                    setPage(1);
+                  }}
+                >
+                  清除筛选
+                </button>
+              </div>
+            ) : (
+              <p className="empty">这里还没有题目。可先在「按岗位找题」开启联网补充。</p>
+            )
           ) : (
             <div className={s.rows}>
               {data.items.map((q) => (

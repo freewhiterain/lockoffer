@@ -41,6 +41,28 @@ afterEach(() => {
 });
 
 describe("面试题库", () => {
+  it("键盘切换保留专项链接，个人题库区分筛选为空和首次访问", async () => {
+    const user = userEvent.setup();
+    nav.params = new URLSearchParams("focus=redis.persistence&tab=discover");
+    vi.stubGlobal("fetch", async () => ok({ items: [], total: 0, page: 1, page_size: 12 }));
+    const view = render(<QuestionBankPage />);
+    screen.getByRole("tab", { name: "按岗位找题" }).focus();
+    await user.keyboard("{End}");
+    expect(screen.getByRole("tab", { name: "个人题库" })).toHaveFocus();
+    expect(nav.push).toHaveBeenCalledWith(
+      "/question-bank?focus=redis.persistence&tab=personal", { scroll: false },
+    );
+    nav.params.set("tab", "personal");
+    view.rerender(<QuestionBankPage />);
+    expect(await screen.findByText(/这里还没有题目/)).toBeVisible();
+    await user.selectOptions(screen.getByLabelText("评价筛选"), "shared");
+    expect(await screen.findByText("当前筛选下没有题目。")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "清除筛选" }));
+    expect(await screen.findByText(/这里还没有题目/)).toBeVisible();
+    screen.getByRole("tab", { name: "个人题库" }).focus();
+    await user.keyboard("{ArrowRight}");
+    expect(nav.push).toHaveBeenLastCalledWith("/question-bank?focus=redis.persistence", { scroll: false });
+  });
   it("组合筛选、选择题目、切换参考回答并保留专项练习入口", async () => {
     const user = userEvent.setup();
     const item = {

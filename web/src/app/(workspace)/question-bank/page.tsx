@@ -2,7 +2,7 @@
 
 import React, { Suspense, useRef, useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowUpRight, BookOpenCheck, ChevronDown, Search, X } from "lucide-react";
 import { Loading, Notice } from "@/components/kit";
 import { levels, Pager, roles, useData } from "@/components/interviews/shared";
@@ -218,9 +218,16 @@ function Bank({ focus }: { focus: string }) {
 function Catalogue() {
   const params = useSearchParams();
   const focus = params.get("focus") || "";
-  const [tab, setTab] = useState(
-    params.get("tab") === "personal" ? 2 : params.get("tab") === "discover" ? 1 : 0,
-  );
+  const router = useRouter();
+  const tabs = ["", "discover", "personal"];
+  const tab = Math.max(0, tabs.indexOf(params.get("tab") ?? ""));
+  function choose(index: number) {
+    if (tab === index) return;
+    const next = new URLSearchParams(params.toString());
+    if (index) next.set("tab", tabs[index]);
+    else next.delete("tab");
+    router.push("/question-bank" + (next.size ? "?" + next : ""), { scroll: false });
+  }
   return (
     <div className={"page " + s.workspace}>
       <header className="heading">
@@ -234,12 +241,34 @@ function Catalogue() {
       </header>
       <div className="tabs" role="tablist" aria-label="题目来源">
         {["精修题库", "按岗位找题", "个人题库"].map((v, i) => (
-          <button role="tab" key={v} aria-selected={i === tab} onClick={() => setTab(i)}>
+          <button
+            role="tab"
+            key={v}
+            id={"source-" + i}
+            aria-selected={i === tab}
+            aria-controls="question-panel"
+            tabIndex={i === tab ? 0 : -1}
+            onClick={() => choose(i)}
+            onKeyDown={(event) => {
+              const next = {
+                ArrowRight: (i + 1) % tabs.length,
+                ArrowLeft: (i + tabs.length - 1) % tabs.length,
+                Home: 0,
+                End: tabs.length - 1,
+              }[event.key];
+              if (typeof next !== "number") return;
+              event.preventDefault();
+              document.getElementById("source-" + next)?.focus();
+              choose(next);
+            }}
+          >
             {v}
           </button>
         ))}
       </div>
-      {tab === 0 ? <Bank focus={focus} key={focus} /> : <Discovery key={tab} personal={tab === 2} />}
+      <div id="question-panel" className="stack" role="tabpanel" aria-labelledby={"source-" + tab}>
+        {tab === 0 ? <Bank focus={focus} key={focus} /> : <Discovery key={tab} personal={tab === 2} />}
+      </div>
     </div>
   );
 }

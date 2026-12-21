@@ -8,6 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import BoardPage from "@/app/(workspace)/board/page";
 import Dashboard from "@/app/(workspace)/dashboard/page";
 import { apiRequest } from "@/lib/api";
 vi.mock("@/lib/api", () => ({ apiRequest: vi.fn() }));
@@ -41,6 +42,7 @@ const base = {
     title: "开始准备",
     primary_cta: { href: "/interviews" },
     secondary_cta: { href: "/resumes", label: "完善简历" },
+    practice_topics: [],
   },
   quick_cards: {},
   open_issues_count: 0,
@@ -128,4 +130,99 @@ it("guides first-time users without inventing activity", async () => {
     "href",
     "/reviews/upload",
   );
+});
+
+const topics = [
+  {
+    topic_key: "queue",
+    topic_label: "消息队列",
+    status: "proficient",
+    mastery_score: 73,
+    href: "/interviews?focus=queue",
+  },
+  {
+    topic_key: "r",
+    topic_label: "缓存穿透",
+    status: "at_risk",
+    mastery_score: 45,
+    href: "/interviews?focus=r",
+  },
+  {
+    topic_key: "c++",
+    topic_label: "C++",
+    status: "gap",
+    mastery_score: 32,
+    href: "/interviews?focus=c%2B%2B",
+  },
+];
+const recommended = {
+  ...base,
+  headline: {
+    ...base.headline,
+    primary_cta: { label: "专项练习 消息队列", href: topics[0].href },
+    secondary_cta: { label: "查看能力图谱", href: "/dashboard" },
+    practice_topics: topics,
+  },
+};
+
+it("今日练习沿用概览中的优先级和链接，首项与主按钮一致", async () => {
+  setup(null, [node]);
+  vi.mocked(apiRequest).mockResolvedValueOnce(recommended);
+  render(<Dashboard />);
+  const primary = await screen.findByRole("link", { name: "开始专项练习" });
+  const practice = within(screen.getByRole("region", { name: "今日练习" }));
+  const links = practice.getAllByRole("link", { name: /^练习/ });
+  expect(links.map((link) => link.getAttribute("href"))).toEqual(
+    topics.map((topic) => topic.href),
+  );
+  expect(links[0]).toHaveAttribute("href", primary.getAttribute("href"));
+  expect(practice.getAllByRole("button").map((item) => item.textContent)).toEqual(
+    topics.map((topic) => topic.topic_label),
+  );
+  fireEvent.click(practice.getByRole("button", { name: "缓存穿透" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(await within(dialog).findByText("缺少过滤策略")).toBeInTheDocument();
+  expect(apiRequest).toHaveBeenCalledWith("/dashboard/graph/node/r", expect.anything());
+});
+
+it("没有推荐时，即使图谱有薄弱考点也不自行添加练习", async () => {
+  setup(null, [node]);
+  render(<Dashboard />);
+  await screen.findByRole("button", { name: /缓存穿透.*45/ });
+  expect(screen.getByRole("link", { name: "选择第一道题" })).toHaveAttribute(
+    "href",
+    "/question-bank",
+  );
+  expect(screen.queryByRole("link", { name: "练习缓存穿透" })).not.toBeInTheDocument();
+});
+
+it("图谱失败时保留今日练习，重试只刷新图谱", async () => {
+  setup(null, [node]);
+  vi.mocked(apiRequest)
+    .mockResolvedValueOnce(recommended)
+    .mockRejectedValueOnce(new Error("图谱加载失败"));
+  render(<Dashboard />);
+  const alert = await screen.findByRole("alert");
+  expect(alert.closest("#skills")).not.toBeNull();
+  const first = screen.getByRole("link", { name: "练习消息队列" });
+  expect(first).toHaveAttribute("href", topics[0].href);
+  fireEvent.click(within(alert).getByRole("button", { name: "重试" }));
+  await screen.findByRole("button", { name: /缓存穿透.*45/ });
+  expect(screen.getByRole("link", { name: "练习消息队列" })).toBe(first);
+  expect(vi.mocked(apiRequest).mock.calls.map(([path]) => path)).toEqual([
+    "/dashboard/overview",
+    "/dashboard/graph",
+    "/dashboard/graph",
+  ]);
+});
+
+it("看板标明当前面试或 Offer 的数量及占全部记录的比例", async () => {
+  vi.mocked(apiRequest).mockResolvedValueOnce({
+    columns: [],
+    metrics: { total: 7, active: 3, interviewed: 2, interview_rate: 28.6, offers: 1 },
+  });
+  render(<BoardPage />);
+  expect(await screen.findByText("当前面试或 Offer 2 个，占全部记录 28.6%")).toBeInTheDocument();
+  expect(screen.getByText("其中 Offer 1 个")).toBeInTheDocument();
+  expect(screen.queryByText(/面试率|进入面试/)).not.toBeInTheDocument();
 });

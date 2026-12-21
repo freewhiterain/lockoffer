@@ -97,37 +97,30 @@ function NextStep({ overview }: { overview: DashboardOverview }) {
   );
 }
 function Practice({
-  graph,
+  topics = [],
   open,
 }: {
-  graph: KnowledgeGraph;
+  topics: DashboardOverview["headline"]["practice_topics"];
   open: (id: string) => void;
 }) {
-  const focus = graph.nodes
-    .filter((n) => n.data.status === "at_risk" || n.data.status === "gap")
-    .sort((a, b) => a.data.score - b.data.score);
-  const items = focus.length ? focus : graph.nodes;
   return (
-    <section className={"panel " + css.focus}>
+    <section className={"panel " + css.focus} aria-labelledby="practice-title">
       <div className="between">
-        <h2>今日练习</h2>
+        <h2 id="practice-title">今日练习</h2>
         <Link href="/question-bank">
           去题库 <ArrowUpRight size={15} />
         </Link>
       </div>
-      {items.slice(0, 3).map(({ data }, i) => (
-        <div className={css.lesson} key={data.topic_key}>
+      {topics.map((topic, i) => (
+        <div className={css.lesson} key={topic.topic_key}>
           <span>{String(i + 1).padStart(2, "0")}</span>
-          <button onClick={() => open(data.topic_key)}>{data.label}</button>
-          <Link
-            href={"/interviews?focus=" + encodeURIComponent(data.topic_key)}
-            aria-label={"练习" + data.label}
-          >
+          <button onClick={() => open(topic.topic_key)}>{topic.topic_label}</button>
+          <Link href={topic.href} aria-label={"练习" + topic.topic_label}>
             <Play size={14} fill="currentColor" />
           </Link>
         </div>
       ))}
-      {!items.length && (
+      {!topics.length && (
         <div className="stack">
           <p className="muted">
             先从熟悉的岗位选一道题。练习后，这里会按掌握情况推荐考点。
@@ -186,13 +179,7 @@ export default function Dashboard() {
       </header>
       <div className={css.columns}>
         <NextStep overview={overview} />
-        {graph.data ? (
-          <Practice graph={graph.data} open={open} />
-        ) : graph.error ? (
-          <Notice retry={graph.retry}>{graph.error}</Notice>
-        ) : (
-          <Loading />
-        )}
+        <Practice topics={overview.headline.practice_topics} open={open} />
       </div>
       <div className={"panel " + css.jumps}>
         {jumps.map(([key, Icon]) => {
@@ -213,7 +200,14 @@ export default function Dashboard() {
         {graph.data ? (
           <KnowledgeCompass graph={graph.data} open={open} />
         ) : (
-          <div />
+          <section id="skills" className={"panel stack " + css.skills}>
+            <h2>能力图谱</h2>
+            {graph.error ? (
+              <Notice retry={graph.retry}>{graph.error}</Notice>
+            ) : (
+              <Loading />
+            )}
+          </section>
         )}
         <section className={"panel " + css.history}>
           <h2>

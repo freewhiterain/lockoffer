@@ -4,6 +4,13 @@ export interface DashboardOverview {
     subtitle: string;
     primary_cta: { label: string; href: string };
     secondary_cta: { label: string; href: string };
+    practice_topics: Array<{
+      topic_key: string;
+      topic_label: string;
+      status: string;
+      mastery_score: number;
+      href: string;
+    }>;
   };
   urgent_interview: {
     event_id: string;

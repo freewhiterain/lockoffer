@@ -486,9 +486,10 @@ export default function BoardPage() {
             <div className={css.summary}>
               <strong>{metrics.active} 个进行中</strong>
               <span>共记录 {metrics.total}</span>
-              <span>进入面试 {metrics.interviewed}</span>
-              <span>面试率 {metrics.interview_rate}%</span>
-              <span>已获 Offer {metrics.offers}</span>
+              <span>
+                当前面试或 Offer {metrics.interviewed} 个，占全部记录 {metrics.interview_rate}%
+              </span>
+              <span>其中 Offer {metrics.offers} 个</span>
             </div>
             <div className="row between">
               <label className={css.search}>

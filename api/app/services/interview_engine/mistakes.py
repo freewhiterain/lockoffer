@@ -4,17 +4,20 @@ from datetime import datetime
 from typing import Any, Literal, get_args
 from uuid import UUID
 
-from sqlalchemy import and_, case, func, or_, select, true
+from sqlalchemy import and_, case, func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
 from app.models import InterviewSession, InterviewTurn
 from app.schemas.interviews import InterviewSessionCreateBody
+from app.services.interview_engine.review_signals import (
+    REVIEW_THRESHOLD,
+    scored_answer,
+    scored_retry,
+)
 from app.services.memory_engine.taxonomy import TAXONOMY
 
 MistakeStatus = Literal["pending", "needs_practice", "passed"]
-# Follow the report's weak-topic and retry eligibility cutoff, not a mastery score.
-_RETRY_THRESHOLD = 75
 
 
 def _next_action(turn: InterviewTurn, status: MistakeStatus) -> dict[str, Any] | None:
@@ -76,16 +79,9 @@ async def list_mistakes(
     session, turn = InterviewSession, InterviewTurn
     state = case(
         (and_(turn.retry_answer_text.is_(None), turn.retry_score.is_(None)), "pending"),
-        (
-            and_(
-                turn.retry_score.between(_RETRY_THRESHOLD, 100),
-                turn.retry_answer_text.regexp_match(r"\S"),
-            ),
-            "passed",
-        ),
+        (and_(scored_retry(), turn.retry_score >= REVIEW_THRESHOLD), "passed"),
         else_="needs_practice",
     )
-    demo = session.report_json["is_demo"].as_boolean()
     eligible = (
         select(
             turn.id,
@@ -96,25 +92,7 @@ async def list_mistakes(
             state.label("status"),
         )
         .join(session, session.id == turn.session_id)
-        .where(
-            session.user_id == user_id,
-            session.status == "completed",
-            turn.score.between(0, _RETRY_THRESHOLD - 1),
-            # Skips, including unfinished questions on early finish, score zero.
-            turn.evaluation_json["skipped"].as_boolean().is_not(True),
-            turn.evaluation_json["provisional"].as_boolean().is_not(True),
-            turn.answer_text.regexp_match(r"\S"),
-            session.blueprint_json["demo_transcript"].as_boolean().is_not(True),
-            or_(
-                and_(session.session_kind.in_(("mock", "mock_interview")), demo.is_not(True)),
-                # Audio fallback scores use word count alone and never exceed 70.
-                and_(
-                    session.session_kind == "real_audio_review",
-                    demo.is_(False),
-                    turn.evaluation_json["used_fallback"].as_boolean().is_(False),
-                ),
-            ),
-        )
+        .where(scored_answer(user_id), turn.score < REVIEW_THRESHOLD)
     )
     if topic_key:
         eligible = eligible.where(turn.topic_key == topic_key)

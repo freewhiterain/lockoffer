@@ -7,7 +7,7 @@ from math import ceil
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import case, func, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
@@ -15,37 +15,14 @@ from app.models import (
     ChatMessage,
     ChatThread,
     InterviewSchedule,
-    InterviewSession,
-    InterviewTurn,
     JobDescription,
     MemoryIssue,
     User,
 )
-
-
-async def open_memory_issues(db: AsyncSession, user_id: UUID) -> list[MemoryIssue]:
-    return list(
-        (
-            await db.scalars(
-                select(MemoryIssue)
-                .where(
-                    MemoryIssue.user_id == user_id,
-                    MemoryIssue.status.in_(["open", "recurred"]),
-                )
-                .order_by(
-                    case(
-                        (MemoryIssue.severity == "critical", 0),
-                        (MemoryIssue.severity == "high", 1),
-                        (MemoryIssue.severity == "medium", 2),
-                        else_=3,
-                    ),
-                    MemoryIssue.updated_at.desc(),
-                    MemoryIssue.id,
-                )
-                .limit(5)
-            )
-        ).all()
-    )
+from app.services.interview_engine.review_signals import (
+    latest_interview,
+    open_memory_issues,
+)
 
 
 def suggestions(user: User, issues: list[MemoryIssue]) -> list[str]:
@@ -111,36 +88,6 @@ async def _application(db: AsyncSession, user_id: UUID, application_id: UUID) ->
     return result
 
 
-async def _latest_interview(db: AsyncSession, user_id: UUID) -> dict | None:
-    # Limit sessions before joining turns. A scored interview may have no scored turns.
-    latest = (
-        select(InterviewSession.id, InterviewSession.total_score)
-        .where(InterviewSession.user_id == user_id, InterviewSession.total_score.is_not(None))
-        .order_by(
-            InterviewSession.completed_at.desc().nullslast(),
-            InterviewSession.created_at.desc().nullslast(),
-            InterviewSession.id,
-        )
-        .limit(1)
-        .subquery()
-    )
-    rows = (
-        await db.execute(
-            select(latest.c.total_score, InterviewTurn.topic_key)
-            .outerjoin(
-                InterviewTurn,
-                (InterviewTurn.session_id == latest.c.id) & InterviewTurn.score.is_not(None),
-            )
-            .order_by(InterviewTurn.score, InterviewTurn.turn_index)
-            .limit(3)
-        )
-    ).all()
-    if not rows:
-        return None
-    topics = dict.fromkeys(row.topic_key for row in rows if row.topic_key)
-    return {"total_score": rows[0].total_score, "weak_topics": list(topics)}
-
-
 async def memory_context(db: AsyncSession, *, user: User, thread: ChatThread) -> dict[str, Any]:
     issues = await open_memory_issues(db, user.id)
     context: dict[str, Any] = {
@@ -161,7 +108,7 @@ async def memory_context(db: AsyncSession, *, user: User, thread: ChatThread) ->
         application = await _application(db, user.id, thread.context_application_id)
         if application is not None:
             context["application"] = application
-    interview = await _latest_interview(db, user.id)
+    interview = await latest_interview(db, user.id)
     if interview is not None:
         context["latest_interview"] = interview
     return context

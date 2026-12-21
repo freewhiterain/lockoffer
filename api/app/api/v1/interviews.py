@@ -25,7 +25,6 @@ from app.core.responses import APIError, success_response
 from app.core.security import InvalidTokenError, decode_token
 from app.models import (
     InterviewSession,
-    MemoryIssue,
     MemorySource,
     User,
 )
@@ -54,6 +53,7 @@ from app.services.interview_engine.mistakes import MistakeStatus, list_mistakes
 from app.services.interview_engine.practice_report import PracticeReport, build_practice_report
 from app.services.interview_engine.question_bank import search_question_bank
 from app.services.interview_engine.retry import start_retry_question, submit_retry_answer
+from app.services.interview_engine.review_signals import open_memory_issues, recent_misses
 from app.services.interview_engine.sessions import (
     answer_turn,
     create_interview_session,
@@ -120,50 +120,18 @@ async def interview_home(
         ).all()
     )
     states = await current_states(db, user_id=user.id, as_of=datetime.now(UTC))
-    issues = list(
-        (
-            await db.scalars(
-                select(MemoryIssue)
-                .where(
-                    MemoryIssue.user_id == user.id,
-                    MemoryIssue.status.in_(("open", "recurred")),
-                )
-                .order_by(MemoryIssue.severity.desc(), MemoryIssue.updated_at.desc())
-                .limit(8)
-            )
-        ).all()
-    )
+    issues = await open_memory_issues(db, user.id, limit=8)
     latest = next((item for item in sessions if item.status == "active"), None)
-    recent_failure = next(
-        (item for item in sessions if item.report_json and item.report_json.get("weak_topics")),
+    misses = await recent_misses(db, user_id=user.id, limit=1)
+    fallback = next(
+        (
+            issue.topic_key
+            for issue in issues
+            if issue.topic_key in TAXONOMY and issue.issue_type != "resume_underclaim"
+        ),
         None,
     )
-
-    def _format_recommended_topic() -> dict[str, str] | None:
-        if recent_failure:
-            raw_topic = recent_failure.report_json["weak_topics"][0]
-            if isinstance(raw_topic, dict):
-                key = str(raw_topic.get("topic_key", ""))
-                topic_meta = TAXONOMY.get(key)
-                return {
-                    "topic_key": key,
-                    "label": str(
-                        raw_topic.get("label") or (topic_meta.topic_label if topic_meta else key)
-                    ),
-                }
-            key = str(raw_topic)
-            topic_meta = TAXONOMY.get(key)
-            return {
-                "topic_key": key,
-                "label": topic_meta.topic_label if topic_meta else key,
-            }
-        if issues:
-            topic_meta = TAXONOMY.get(issues[0].topic_key)
-            return {
-                "topic_key": issues[0].topic_key,
-                "label": topic_meta.topic_label if topic_meta else issues[0].title,
-            }
-        return None
+    recommended = misses[0].topic_key if misses else fallback
 
     return _success(
         request,
@@ -186,7 +154,11 @@ async def interview_home(
             "continue_session": (
                 {"id": str(latest.id), "status": latest.status} if latest else None
             ),
-            "recommended_topic": _format_recommended_topic(),
+            "recommended_topic": (
+                {"topic_key": recommended, "label": TAXONOMY[recommended].topic_label}
+                if recommended
+                else None
+            ),
             "sessions": [_session_summary(session) for session in sessions],
         },
     )

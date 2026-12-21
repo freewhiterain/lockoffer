@@ -14,7 +14,7 @@ from app.schemas.reviews import AudioReviewAssessment, AudioReviewTurnReport, Au
 from app.services.interview_engine.reporting import ABILITY_DIMENSIONS
 from app.services.interview_engine.transcript import RecordedTurn, has_omission
 from app.services.memory_engine.quotes import verify_quote
-from app.services.memory_engine.taxonomy import TAXONOMY, normalize_term
+from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic
 
 _WORD_RE = re.compile(r"[A-Za-z0-9]+|[\u3400-\u9fff]")
 
@@ -62,18 +62,8 @@ def word_count(text: str) -> int:
 
 
 def _guess_topic(text: str) -> str | None:
-    normalized = normalize_term(text)
-    matches: list[tuple[int, str]] = []
-    for topic in TAXONOMY.values():
-        for alias in (*topic.aliases, topic.topic_label):
-            candidate = normalize_term(alias)
-            if candidate and candidate in normalized:
-                matches.append((len(candidate), topic.topic_key))
-    if not matches:
-        return None
-    longest = max(length for length, _ in matches)
-    matching_topics = sorted({key for length, key in matches if length == longest})
-    return matching_topics[0] if len(matching_topics) == 1 else None
+    topic = normalize_topic(text)
+    return topic.topic_key if topic else None
 
 
 def _verified_grades(

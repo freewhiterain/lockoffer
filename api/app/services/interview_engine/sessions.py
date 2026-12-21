@@ -62,7 +62,7 @@ from app.services.interview_engine.turn_progress import (
     lock_step,
     require_idle,
 )
-from app.services.memory_engine.taxonomy import TAXONOMY, normalize_term, normalize_topic
+from app.services.memory_engine.taxonomy import TAXONOMY, normalize_topic, topic_mentions
 
 
 def _has_active_custom_profile(user: User | None) -> bool:
@@ -135,12 +135,9 @@ def _job_candidates(job: JobDescription) -> list[dict[str, Any]]:
 def _resume_candidates(resume: Resume | None, role_category: str) -> list[dict[str, Any]]:
     candidates = []
     for experience_id, excerpt in _resume_experiences(resume):
-        normalized_excerpt = normalize_term(excerpt)
-        for topic in TAXONOMY.values():
+        for mention in topic_mentions(excerpt):
+            topic = mention.topic
             if topic.role_category not in {role_category, "behavior"}:
-                continue
-            aliases = (*topic.aliases, topic.topic_label)
-            if not any(normalize_term(alias) in normalized_excerpt for alias in aliases):
                 continue
             candidates.append(
                 {

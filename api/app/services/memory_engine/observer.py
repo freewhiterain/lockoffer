@@ -5,7 +5,7 @@ from datetime import datetime
 from hashlib import sha256
 
 from pydantic import AwareDatetime
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -14,7 +14,13 @@ from app.providers.llm import LLMProvider, create_llm_provider
 from app.services.memory_engine.quotes import verify_quote
 from app.services.memory_engine.schemas import MemoryObservationBatch, MemoryObservationDraft
 from app.services.memory_engine.source import RELIABILITY_WEIGHTS
-from app.services.memory_engine.taxonomy import TAXONOMY, Topic, normalize_term, normalize_topic
+from app.services.memory_engine.taxonomy import (
+    TAXONOMY,
+    Mention,
+    Topic,
+    normalize_topic,
+    topic_mentions,
+)
 
 OBSERVER_VERSION = "v1.0"
 _SOURCE_OBSERVATION_TYPE = {
@@ -64,22 +70,16 @@ def build_observer_messages(source: MemorySource) -> list[dict[str, str]]:
     ]
 
 
-def _quote_for_topic(topic: Topic, source_text: str) -> str | None:
-    folded = source_text.casefold()
-    aliases = sorted((*topic.aliases, topic.topic_label), key=len, reverse=True)
-    for alias in aliases:
-        start = folded.find(alias.casefold())
-        if start < 0:
-            continue
-        end = start + len(alias)
-        quote_start = max(0, start - 48)
-        quote_end = min(len(source_text), end + 80)
-        quote = source_text[quote_start:quote_end].strip()
-        if len(quote) >= 4 and verify_quote(quote, source_text):
-            return quote
-    if len(source_text) <= 2000 and len(source_text.strip()) >= 4:
-        return source_text.strip()
-    return None
+def observer_version(source_type: str) -> str:
+    # Only invalidate cached rule matches, never re-run unrelated model calls.
+    if source_type in {"resume_claim", "self_check", "jd_target"}:
+        return "v1.1"
+    return OBSERVER_VERSION
+
+
+def _quote_for_topic(mention: Mention, source_text: str) -> str | None:
+    quote = source_text[max(0, mention.start - 48) : mention.end + 80].strip()
+    return quote if len(quote) <= 2000 and verify_quote(quote, source_text) else None
 
 
 def _interview_draft(
@@ -137,18 +137,10 @@ def _rule_based_candidates(source: MemorySource) -> list[MemoryObservationDraft]
         "self_check": "answer_eval",
         "jd_target": "jd_requirement",
     }[source.source_type]
-    normalized_text = normalize_term(source.content_text)
-    matched: dict[str, Topic] = {}
-    for topic in TAXONOMY.values():
-        if any(
-            normalize_term(alias) in normalized_text
-            for alias in (*topic.aliases, topic.topic_label)
-            if normalize_term(alias)
-        ):
-            matched[topic.topic_key] = topic
     candidates: list[MemoryObservationDraft] = []
-    for topic in matched.values():
-        quote = _quote_for_topic(topic, source.content_text)
+    for mention in topic_mentions(source.content_text):
+        topic = mention.topic
+        quote = _quote_for_topic(mention, source.content_text)
         if quote:
             candidates.append(
                 MemoryObservationDraft(
@@ -205,7 +197,8 @@ async def observe_source(
     if locked_source.source_type not in RELIABILITY_WEIGHTS:
         raise ValueError("unsupported memory source type")
 
-    input_hash = sha256((locked_source.content_text + OBSERVER_VERSION).encode("utf-8")).hexdigest()
+    version = observer_version(locked_source.source_type)
+    input_hash = sha256((locked_source.content_text + version).encode("utf-8")).hexdigest()
     cached = list(
         (
             await db.scalars(
@@ -214,7 +207,7 @@ async def observe_source(
                     MemoryObservation.user_id == locked_source.user_id,
                     MemoryObservation.source_id == locked_source.id,
                     MemoryObservation.input_hash == input_hash,
-                    MemoryObservation.observer_version == OBSERVER_VERSION,
+                    MemoryObservation.observer_version == version,
                 )
                 .order_by(MemoryObservation.topic_key, MemoryObservation.id)
             )
@@ -234,13 +227,21 @@ async def observe_source(
         )
         candidates = result.observations
 
+    # Removing the superseded cache also covers a corrected match yielding zero rows.
+    await db.execute(
+        delete(MemoryObservation).where(
+            MemoryObservation.user_id == locked_source.user_id,
+            MemoryObservation.source_id == locked_source.id,
+            MemoryObservation.observer_version != version,
+        )
+    )
     rows: list[MemoryObservation] = []
     for candidate, topic, observed_at in _validate_candidates(candidates, locked_source):
         row = MemoryObservation(
             user_id=locked_source.user_id,
             source_id=locked_source.id,
             input_hash=input_hash,
-            observer_version=OBSERVER_VERSION,
+            observer_version=version,
             topic_key=topic.topic_key,
             topic_label=topic.topic_label,
             domain_group=topic.domain_group,

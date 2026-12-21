@@ -1,3 +1,4 @@
+import "../instrumentation-client";
 // @vitest-environment jsdom
 import React from "react";
 import "@testing-library/jest-dom/vitest";
@@ -7,6 +8,8 @@ import Gallery from "@/app/(workspace)/templates/page";
 import Editor from "@/app/(workspace)/resumes/[id]/page";
 import Create from "@/app/(workspace)/resumes/new/page";
 import Documents from "@/app/(workspace)/resumes/page";
+import AppShell from "@/components/shell/AppShell";
+import { clearAuthSession, saveAuthSession } from "@/lib/auth";
 import {
   defaults,
   SAMPLE_RESUME_CONTENT,
@@ -17,6 +20,7 @@ const nav = vi.hoisted(() => ({ params: new URLSearchParams(), push: vi.fn(), re
 vi.mock("next/navigation", () => ({
   useRouter: () => nav,
   useParams: () => ({ id: "r" }),
+  usePathname: () => "/resumes/r",
   useSearchParams: () => nav.params,
 }));
 vi.mock("next/link", () => ({
@@ -133,6 +137,128 @@ async function openEditor() {
   await screen.findByLabelText("简历标题");
   await screen.findByText("澄海 · 研发");
 }
+
+describe("离开简历编辑页", () => {
+  beforeEach(() => {
+    history.replaceState({ page: "editor" }, "", "/resumes/r");
+    saveAuthSession({
+      user: { id: "u", email: "test@example.com", name: "林" },
+      access_token: "access",
+      refresh_token: "refresh",
+    });
+  });
+  afterEach(() => {
+    clearAuthSession();
+    history.replaceState(null, "", "/");
+  });
+
+  async function editNow() {
+    render(<AppShell><Editor /></AppShell>);
+    await screen.findByText("澄海 · 研发");
+    change("简历标题", "刚输入的标题");
+  }
+
+  function jump(method: string) {
+    fireEvent.keyDown(document, { key: "k", ctrlKey: true });
+    change("搜索页面与功能", "总览罗盘");
+    if (method === "回车") fireEvent.keyDown(screen.getByRole("searchbox"), { key: "Enter" });
+    else click("总览罗盘");
+  }
+
+  it.each(["回车", "点击"])("刚输入后通过 Ctrl+K %s跳转，只有确认一次才离开", async (method) => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await editNow();
+    jump(method);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(nav.push).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("简历标题")).toHaveValue("刚输入的标题");
+    confirm.mockReturnValue(true);
+    jump(method);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(nav.push).toHaveBeenCalledExactlyOnceWith("/dashboard");
+  });
+
+  it("保存失败后离开仍需确认，重试保存后可直接跳转", async () => {
+    mockApi((path, body) => path === "/resumes/r" && body && writes.length === 1
+      ? new Response(JSON.stringify({ message: "保存失败" }), { status: 503 })
+      : undefined);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await editNow();
+    click("保存");
+    await screen.findByText("保存失败");
+    expect(fireEvent.click(screen.getByRole("link", { name: "总览罗盘" }))).toBe(false);
+    expect(fireEvent.click(screen.getByLabelText("我的简历"))).toBe(false);
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(screen.getByLabelText("简历标题")).toHaveValue("刚输入的标题");
+    click("重试");
+    await screen.findByText(/已保存 · v6/);
+    expect(writes[1].body).toEqual({ title: "刚输入的标题", expected_version: 5 });
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
+    jump("回车");
+    expect(nav.push).toHaveBeenCalledWith("/dashboard");
+    expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it("页内跳转、下载和新标签页不打断编辑，取消退出不提交注销请求", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await editNow();
+    const follow = vi.fn((e: React.MouseEvent) => e.preventDefault());
+    render(<>
+      <a href="#content" onClick={follow}>正文</a>
+      <a href="/file" download onClick={follow}>下载</a>
+      <a href="/other" target="_blank" onClick={follow}>另开</a>
+      <a href="/other" onClick={follow}>新标签</a>
+    </>);
+    for (const label of ["正文", "下载", "另开"]) fireEvent.click(screen.getByText(label));
+    fireEvent.click(screen.getByText("新标签"), { ctrlKey: true });
+    expect(follow).toHaveBeenCalledTimes(4);
+    expect(confirm).not.toHaveBeenCalled();
+    click("打开账号与个人设置菜单");
+    fireEvent.click(screen.getByRole("menuitem", { name: "退出登录" }));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(writes).toHaveLength(0);
+    expect(screen.getByLabelText("简历标题")).toHaveValue("刚输入的标题");
+  });
+
+  it.each([-2, 1])("取消跨 %i 条历史记录的跳转时回到原条目，不重复确认", async (offset) => {
+    const entry = { index: 3 };
+    vi.stubGlobal("navigation", { currentEntry: entry });
+    const go = vi.spyOn(history, "go").mockImplementation(() => {});
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await editNow();
+    history.replaceState({}, "", "/resumes");
+    entry.index += offset;
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(go).toHaveBeenCalledExactlyOnceWith(-offset);
+    entry.index = 3;
+    history.replaceState({}, "", "/resumes/r");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(confirm).toHaveBeenCalledOnce();
+  });
+
+  it("取消浏览器返回时保留编辑器及路由状态，确认后交给路由处理", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const onRoute = vi.fn();
+    await editNow();
+    window.addEventListener("popstate", onRoute);
+    try {
+      history.replaceState({ page: "list" }, "", "/resumes");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(onRoute).not.toHaveBeenCalled();
+      expect(location.pathname).toBe("/resumes/r");
+      expect(history.state).toEqual({ page: "editor" });
+      expect(screen.getByLabelText("简历标题")).toHaveValue("刚输入的标题");
+      confirm.mockReturnValue(true);
+      history.replaceState({ page: "list" }, "", "/resumes");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      expect(onRoute).toHaveBeenCalledOnce();
+    } finally {
+      window.removeEventListener("popstate", onRoute);
+    }
+  });
+});
 
 describe("编辑简历", () => {
   it("保留成果编号并提交版式、顺序和版本号", async () => {

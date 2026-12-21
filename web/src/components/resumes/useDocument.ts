@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, apiRequest } from "@/lib/api";
+import { useLeaveGuard } from "@/components/shell/useLeaveGuard";
 import { message } from "./ResumeTools";
 import { editableContent } from "./resumeValidation";
 import type { DocumentRecord, Draft } from "./templates";
@@ -103,33 +104,7 @@ export function useDocument(id: string) {
     return () => clearTimeout(timeout);
   }, [dirty, document, problem, conflict, save, saving]);
 
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = true;
-    };
-    const navigate = (event: MouseEvent) => {
-      if (!(event.target instanceof Element)) return;
-      const anchor = event.target.closest("a");
-      if (
-        anchor &&
-        anchor.target !== "_blank" &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !window.confirm("仍有修改未保存，确定离开简历编辑页？")
-      ) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    };
-    window.addEventListener("beforeunload", warn);
-    window.document.addEventListener("click", navigate, true);
-    return () => {
-      window.removeEventListener("beforeunload", warn);
-      window.document.removeEventListener("click", navigate, true);
-    };
-  }, [dirty]);
+  useLeaveGuard(dirty, "仍有修改未保存，确定离开简历编辑页？");
 
   function markConflict(error: ApiError) {
     setProblem(message(error));

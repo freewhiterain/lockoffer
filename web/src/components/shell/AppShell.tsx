@@ -16,6 +16,7 @@ import { Dialog, Loading } from "@/components/kit";
 import { clearAuthSession, loadAuthSession, type AuthUser } from "@/lib/auth";
 import { apiRequest } from "@/lib/api";
 import { account, groups, shortcuts } from "./links";
+import { canLeavePage } from "./useLeaveGuard";
 import css from "./shell.module.css";
 
 function Palette({ close }: { close: () => void }) {
@@ -27,7 +28,7 @@ function Palette({ close }: { close: () => void }) {
   );
   const go = (href: string) => {
     close();
-    router.push(href);
+    if (canLeavePage()) router.push(href);
   };
   return (
     <Dialog title="快速前往" onClose={close}>
@@ -143,6 +144,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
   }, [layer]);
   async function logout() {
     close();
+    if (!canLeavePage()) return;
     try {
       await apiRequest("/auth/logout", { method: "POST" });
     } catch {

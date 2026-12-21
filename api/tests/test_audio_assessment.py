@@ -1,16 +1,21 @@
 import json
+from datetime import UTC, datetime
+from hashlib import sha256
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
-from app.models import InterviewSession, InterviewTurn, MemorySource
+from app.models import InterviewSession, InterviewTurn, MemoryObservation, MemorySource, User
 from app.providers.llm import MockLLMProvider
 from app.providers.speech import TranscriptSegment
 from app.schemas.reviews import AudioReviewAssessment, AudioTurnAssessment, ConfirmedSegment
 from app.services.interview_engine.audio_assessment import assess_recording, memory_evidence
 from app.services.interview_engine.audio_review import process_audio_review
 from app.services.interview_engine.transcript import Recording, assemble_confirmed
+from app.services.memory_engine.observer import observe_source
+from app.services.memory_engine.review_queue import build_review_queue
+from app.services.memory_engine.source import upsert_source
 
 TOPIC = "redis.persistence"
 ANSWER = "我用每秒落盘。"
@@ -104,6 +109,161 @@ async def test_assessor_receives_exact_pairs_and_escaped_boundaries():
     assert rows[0].quote == source
 
 
+async def test_recording_quotes_survive_json_storage_and_feed_review(api_user, db_session):
+    session = InterviewSession(
+        user_id=api_user.id,
+        session_kind="real_audio_review",
+        status="evaluating",
+        audio_file_url="test.mp3",
+    )
+    db_session.add(session)
+    await db_session.flush()
+    answers = ['SELECT "id" FROM "t"', "C:\\a\\b\nC:\\c\\d", "我核对了缓存数据。"]
+    parts = [
+        ("interviewer", "索引能覆盖吗？"),
+        ("candidate", answers[0]),
+        ("interviewer", "配置文件在哪？"),
+        ("candidate", answers[1]),
+        ("interviewer", "如何验证？"),
+        ("candidate", answers[2]),
+    ]
+    recording = Recording(
+        segments=[
+            TranscriptSegment(start_seconds=i, end_seconds=i + 1, speaker=role, text=text)
+            for i, (role, text) in enumerate(parts)
+        ],
+        confirmed=[ConfirmedSegment(id=i, role=role) for i, (role, _) in enumerate(parts, 1)],
+        duration=len(parts),
+        is_demo=False,
+    )
+    result = await process_audio_review(
+        db_session,
+        session_id=session.id,
+        user_id=api_user.id,
+        recording=recording,
+        llm_provider=model(
+            grade(1, answers[0], "mysql.index"), grade(2, answers[1]), grade(3, answers[2])
+        ),
+    )
+    report = result["report"]
+    assert [row["quote"] for row in report["turns"]] == answers
+    assert all(row["quote_verified"] and not row["used_fallback"] for row in report["turns"])
+    source = (await db_session.scalars(select(MemorySource))).one()
+    rows = await observe_source(db_session, source)
+    assert [row.quote for row in rows] == answers
+    assert [item["topic_key"] for item in report["memory_updates"]] == ["mysql.index", TOPIC]
+    queue = await build_review_queue(db_session, user_id=api_user.id, limit=10)
+    assert {item["topic_key"]: item["direct_evidence_weight_180d"] for item in queue["items"]} == {
+        "mysql.index": 1,
+        TOPIC: 1,
+    }
+    # Old rebuilds could cache the plain answer and silently lose both escaped quotes.
+    await db_session.execute(
+        delete(MemoryObservation).where(
+            MemoryObservation.source_id == source.id, MemoryObservation.id != rows[-1].id
+        )
+    )
+    rows[-1].observer_version = "v1.1"
+    rows[-1].input_hash = sha256((source.content_text + "v1.1").encode()).hexdigest()
+    await db_session.flush()
+    rebuilt = await observe_source(db_session, source)
+    assert [row.quote for row in rebuilt] == answers
+    assert [row.id for row in await observe_source(db_session, source)] == [r.id for r in rebuilt]
+
+
+async def test_recording_rebuild_requires_an_exact_quote_in_its_own_reply(api_user, db_session):
+    session = InterviewSession(
+        user_id=api_user.id, session_kind="real_audio_review", status="completed"
+    )
+    db_session.add(session)
+    await db_session.flush()
+    answer, supplement = "我做了恢复演练。", '我选择"每秒"落盘。'
+    for number, text in enumerate([answer, SECOND], 1):
+        db_session.add(
+            InterviewTurn(
+                session_id=session.id,
+                turn_index=number,
+                topic_key=TOPIC,
+                quota_type="real_audio",
+                difficulty_level=2,
+                question_text="如何验证？",
+                score=50,
+                answer_text=text + "\n" + supplement,
+                followups_json=[{"question": "如何安排落盘？", "answer": supplement}],
+            )
+        )
+    item = dict(turn_index=1, attempt="initial", topic_key=TOPIC, score_normalized=0.5)
+    payload = {
+        "session_id": str(session.id),
+        "transcript_hash": "a" * 64,
+        "observations": [
+            dict(item, quote=SECOND),
+            dict(item, quote=answer + "\n" + supplement),
+            dict(item, quote="我做了故障恢复演练。"),
+            dict(item, quote=supplement),
+        ],
+    }
+    source = await upsert_source(
+        db_session,
+        user_id=api_user.id,
+        source_type="real_interview",
+        ref_id=session.id,
+        occurred_at=datetime.now(UTC),
+        version=1,
+        content_text=json.dumps(payload, ensure_ascii=False),
+    )
+    assert [row.quote for row in await observe_source(db_session, source)] == [supplement]
+
+
+@pytest.mark.parametrize("condition", ["missing", "other_owner", "fallback", "unverified"])
+async def test_session_evidence_cannot_verify_itself(db_session, api_user, condition):
+    owner = api_user
+    if condition == "other_owner":
+        owner = User(name="其他用户", email="other@example.org", password_hash="unused")
+        db_session.add(owner)
+        await db_session.flush()
+    session = InterviewSession(
+        user_id=owner.id, session_kind="real_audio_review", status="completed"
+    )
+    db_session.add(session)
+    await db_session.flush()
+    if condition != "missing":
+        db_session.add(
+            InterviewTurn(
+                session_id=session.id,
+                turn_index=1,
+                topic_key=TOPIC,
+                quota_type="real_audio",
+                difficulty_level=2,
+                question_text="如何落盘？",
+                answer_text=ANSWER,
+                evaluation_json={
+                    "quote_verified": condition != "unverified",
+                    "used_fallback": condition == "fallback",
+                },
+            )
+        )
+    payload = {
+        "session_id": str(session.id),
+        "transcript_hash": "a" * 64,
+        "observations": [
+            dict(
+                turn_index=1, attempt="initial", topic_key=TOPIC, score_normalized=0.5, quote=ANSWER
+            )
+        ],
+    }
+    source = await upsert_source(
+        db_session,
+        user_id=api_user.id,
+        source_type="real_interview",
+        ref_id=session.id,
+        occurred_at=datetime.now(UTC),
+        version=1,
+        content_text=json.dumps(payload, ensure_ascii=False),
+    )
+    assert await observe_source(db_session, source) == []
+
+
 @pytest.mark.parametrize("quote", ["是的。", ""])
 async def test_short_reply_never_invalidates_a_neighboring_grade(quote):
     model_payload = {
@@ -151,7 +311,7 @@ PROJECT_TURN = {
     "replies": [
         "我参与过云雀商城项目。",
         "我就是跟着大家做。",
-        "大部分是团队定的。",
+        '大部分是"团队"定的。',
         "我核对订单并写了对账脚本。",
     ],
     "followups": ["你当时的角色是？", "你们如何分工？", "你亲自完成哪些任务？"],
@@ -249,3 +409,7 @@ async def test_recording_keeps_verified_replies_and_sends_only_last_pair_to_memo
         assert turn.evaluation_json["followup_clarity"] == CLARITY
         [item] = json.loads(source.content_text)["observations"]
         assert item["score_normalized"] == 0.84 and item["followup_clarity"] == CLARITY[-2:]
+        rows = await observe_source(db_session, source)
+        assert [r.quote for r in rows if r.observation_type == "experience_clarity"] == [
+            grade["quote"] for grade in CLARITY[-2:]
+        ]

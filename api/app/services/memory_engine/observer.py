@@ -8,11 +8,12 @@ from hashlib import sha256
 from typing import Literal
 
 from pydantic import AwareDatetime, Field
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.core.config import get_settings
-from app.models import MemoryObservation, MemorySource
+from app.models import InterviewSession, InterviewTurn, MemoryObservation, MemorySource
 from app.providers.llm import LLMProvider, create_llm_provider
 from app.services.interview_engine.story_clarity import ClarityGrades, clarity_pair
 from app.services.memory_engine.projector import FOLLOWUP_STRIDE
@@ -28,6 +29,7 @@ from app.services.memory_engine.taxonomy import (
 )
 
 OBSERVER_VERSION = "v1.0"
+_RecordingReplies = dict[tuple[int, str], tuple[str, ...]]
 _SOURCE_OBSERVATION_TYPE = {
     "real_interview": {"answer_eval"},
     "mock_interview": {"answer_eval"},
@@ -100,7 +102,9 @@ def build_observer_messages(source: MemorySource) -> list[dict[str, str]]:
 
 def observer_version(source_type: str, *, stored_interview: bool = False) -> str:
     # Only invalidate cached rule matches, never re-run unrelated model calls.
-    if stored_interview or source_type in {"resume_claim", "self_check", "jd_target"}:
+    if source_type == "self_check" or (stored_interview and source_type == "real_interview"):
+        return "v1.2"
+    if stored_interview or source_type in {"resume_claim", "jd_target"}:
         return "v1.1"
     return OBSERVER_VERSION
 
@@ -184,9 +188,42 @@ def _interview_candidates(
     return candidates
 
 
+def _checklist_topics(source: MemorySource) -> list[Topic] | None:
+    text = source.content_text
+    # Older checklists saved canonical labels in the first sentence. The notes
+    # may name other skills, even explicitly say a topic was never asked.
+    prefix = "本场真实面试实际考点："
+    if text.startswith(prefix):
+        labels, sep, _ = text.removeprefix(prefix).partition("。面试复盘说明：")
+        if sep:
+            selected = set(labels.split("、"))
+            return [t for t in TAXONOMY.values() if t.topic_label in selected]
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return None  # Unstructured historical self-assessment.
+    if not isinstance(data, dict) or "asked_topics" not in data:
+        return None
+    choices = data["asked_topics"]
+    if data.get("session_id") != str(source.ref_id) or not isinstance(choices, dict):
+        return []
+    return [
+        topic
+        for key, label in choices.items()
+        if (topic := TAXONOMY.get(key)) and topic.topic_label == label
+    ]
+
+
 def _rule_based_candidates(source: MemorySource) -> list[MemoryObservationDraft] | None:
     if source.source_type not in {"resume_claim", "self_check", "jd_target"}:
         return [] if source.source_type == "library_doc" else None
+    if source.source_type == "self_check" and (topics := _checklist_topics(source)) is not None:
+        return [
+            MemoryObservationDraft(
+                topic_key=topic.topic_key, observation_type="answer_eval", quote=topic.topic_label
+            )
+            for topic in topics
+        ]
     observation_type = {
         "resume_claim": "resume_claim",
         "self_check": "answer_eval",
@@ -210,7 +247,73 @@ def _rule_based_candidates(source: MemorySource) -> list[MemoryObservationDraft]
     return candidates
 
 
-def _clarity_rows(candidate: MemoryObservationDraft, source: MemorySource):
+def _turn_replies(turn: InterviewTurn) -> tuple[str, ...]:
+    grade = turn.evaluation_json or {}
+    if (
+        not turn.answer_text
+        or not isinstance(grade, dict)
+        or grade.get("used_fallback")
+        or grade.get("quote_verified") is False
+    ):
+        return ()
+    followups = turn.followups_json or []
+    if not isinstance(followups, list) or not all(
+        isinstance(item, dict) and isinstance(item.get("answer"), str) for item in followups
+    ):
+        return ()
+    answers = tuple(item["answer"] for item in followups)
+    suffix = "".join("\n" + answer for answer in answers)
+    if not turn.answer_text.endswith(suffix):
+        return ()
+    return (turn.answer_text.removesuffix(suffix), *answers)
+
+
+async def _recording_replies(db: AsyncSession, source: MemorySource) -> _RecordingReplies | None:
+    # Only standalone historical sources have no session. An existing session with
+    # no matching, owned replies must not fall back to checking a quote against itself.
+    turns = await db.scalars(
+        select(InterviewTurn)
+        .select_from(InterviewSession)
+        .outerjoin(
+            InterviewTurn,
+            and_(
+                InterviewTurn.session_id == InterviewSession.id,
+                InterviewSession.user_id == source.user_id,
+                InterviewSession.session_kind == "real_audio_review",
+            ),
+        )
+        .options(
+            load_only(
+                InterviewTurn.turn_index,
+                InterviewTurn.topic_key,
+                InterviewTurn.answer_text,
+                InterviewTurn.followups_json,
+                InterviewTurn.evaluation_json,
+            )
+        )
+        .where(InterviewSession.id == source.ref_id)
+    )
+    rows = turns.all()
+    if not rows:
+        return None
+    return {(t.turn_index, t.topic_key): _turn_replies(t) for t in rows if t is not None}
+
+
+def _verified_quote(
+    quote: str, source: MemorySource, replies: tuple[str, ...] | None, followup: int | None = None
+) -> bool:
+    if replies is None:
+        return verify_quote(quote, source.content_text)
+    # JSON escaping changes quotes, newlines and backslashes. A recording
+    # excerpt must occur verbatim in one reply, never across an interviewer turn.
+    if followup is not None:
+        replies = replies[followup : followup + 1]
+    return any(quote in reply and verify_quote(quote, reply) for reply in replies)
+
+
+def _clarity_rows(
+    candidate: MemoryObservationDraft, source: MemorySource, replies: tuple[str, ...] | None
+):
     # The pair was confirmed against the individual replies at grading time.
     # Generic model outputs and re-attempts may not mint additional story evidence.
     if not isinstance(candidate, _StoredTurn) or candidate.attempt != "initial":
@@ -218,9 +321,12 @@ def _clarity_rows(candidate: MemoryObservationDraft, source: MemorySource):
     grades = candidate.followup_clarity
     if len(grades) != 2 or candidate.turn_index > 1_000_000:
         return
-    if not clarity_pair(grades, count=max(item.followup_index for item in grades)):
+    count = len(replies) - 1 if replies is not None else max(item.followup_index for item in grades)
+    if not clarity_pair(grades, count=count):
         return
-    if not all(verify_quote(item.quote, source.content_text) for item in grades):
+    if not all(
+        _verified_quote(item.quote, source, replies, item.followup_index) for item in grades
+    ):
         return
     for item in grades:
         evidence = MemoryObservationDraft(
@@ -236,7 +342,10 @@ def _clarity_rows(candidate: MemoryObservationDraft, source: MemorySource):
 
 
 def _validate_candidates(
-    candidates: list[MemoryObservationDraft], source: MemorySource, batch: _InterviewBatch | None
+    candidates: list[MemoryObservationDraft],
+    source: MemorySource,
+    batch: _InterviewBatch | None,
+    recording: _RecordingReplies | None = None,
 ) -> list[tuple[MemoryObservationDraft, Topic, datetime, int | None]]:
     allowed_types = _SOURCE_OBSERVATION_TYPE.get(source.source_type, set())
     validated: list[tuple[MemoryObservationDraft, Topic, datetime, int | None]] = []
@@ -245,7 +354,12 @@ def _validate_candidates(
         if candidate.observation_type not in allowed_types:
             continue
         topic = normalize_topic(candidate.topic_key)
-        if topic is None or not verify_quote(candidate.quote, source.content_text):
+        replies = (
+            recording.get((candidate.turn_index, candidate.topic_key), ())
+            if recording is not None and isinstance(candidate, _StoredTurn)
+            else None
+        )
+        if topic is None or not _verified_quote(candidate.quote, source, replies):
             continue
         observed_at = source.occurred_at
         if isinstance(candidate, (_StoredMockRetry, _StoredTurn)):
@@ -270,7 +384,7 @@ def _validate_candidates(
             continue
         seen.add(identity)
         validated.append((candidate, topic, observed_at, order))
-        validated.extend(_clarity_rows(candidate, source))
+        validated.extend(_clarity_rows(candidate, source, replies))
     if batch and batch.marked:
         validated.sort(key=lambda row: row[3] or 0)
     return validated
@@ -342,9 +456,12 @@ async def observe_source(
             MemoryObservation.observer_version != version,
         )
     )
+    recording = None
+    if batch and batch.kind == "audio" and batch.marked:
+        recording = await _recording_replies(db, locked_source)
     rows: list[MemoryObservation] = []
     for candidate, topic, observed_at, order in _validate_candidates(
-        candidates, locked_source, batch
+        candidates, locked_source, batch, recording
     ):
         row = MemoryObservation(
             user_id=locked_source.user_id,

@@ -309,9 +309,15 @@ async def save_post_interview_checklist(
         "notes": notes,
         "updated_at": now.isoformat(),
     }
-    topic_labels = [TAXONOMY[key].topic_label for key in normalized]
-    notes_text = notes or "用户没有补充面试复盘说明。"
-    content_text = f"本场真实面试实际考点：{'、'.join(topic_labels)}。面试复盘说明：{notes_text}"
+    # Store the exact choices independently of free text and overlapping aliases.
+    content_text = json.dumps(
+        {
+            "asked_topics": {key: TAXONOMY[key].topic_label for key in normalized},
+            "notes": notes or "用户没有补充面试复盘说明。",
+            "session_id": str(session.id),
+        },
+        ensure_ascii=False,
+    )
     versions = list(
         (
             await db.scalars(

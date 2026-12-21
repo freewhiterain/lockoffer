@@ -28,7 +28,9 @@ from app.models import (
 )
 from app.providers.speech import TranscriptSegment
 from app.services.interview_engine.transcript import segment_transcript as _segment_transcript
+from app.services.memory_engine.observer import observe_source
 from app.services.memory_engine.quotes import verify_quote
+from app.services.memory_engine.source import upsert_source
 
 
 async def _register_audio_user(client: AsyncClient, email: str) -> dict[str, str]:
@@ -1075,6 +1077,59 @@ async def test_post_checklist_persists_and_updates_memory(
         )
         == 2
     )
+
+
+@pytest.mark.asyncio
+async def test_post_checklist_only_observes_selected_topics(client, db_session, api_user):
+    session = InterviewSession(
+        user_id=api_user.id,
+        session_kind="real_audio_review",
+        status="completed",
+        report_json={"is_demo": False},
+    )
+    db_session.add(session)
+    await db_session.flush()
+    notes = '没有问 Redis 持久化。\n本场真实面试实际考点：MySQL 索引与回表。面试复盘说明："无"'
+    response = await client.post(
+        f"/api/v1/interviews/sessions/{session.id}/post-checklist",
+        json={"asked_topics": ["spring.ioc", "js.event_loop", "spring.ioc"], "notes": notes},
+    )
+    assert response.status_code == 200
+    assert response.json()["data"]["asked_topics"] == ["spring.ioc", "js.event_loop"]
+    source = (await db_session.scalars(select(MemorySource))).one()
+    observations = await observe_source(db_session, source)
+    assert {row.topic_key for row in observations} == {"spring.ioc", "js.event_loop"}
+    assert len(observations) == 2
+    assert all(
+        row.score_normalized is None and row.quote == row.topic_label for row in observations
+    )
+    assert all(row.quote in source.content_text for row in observations)
+    assert session.post_checklist["notes"] == notes
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "本场真实面试实际考点：Spring IoC 与 Bean 生命周期。面试复盘说明：未问 Redis 持久化。",
+            ["spring.ioc"],
+        ),
+        ("我正在复习 Redis 持久化。", ["redis.persistence"]),
+    ],
+)
+async def test_legacy_checklist_and_freeform_self_checks(db_session, api_user, text, expected):
+    source = await upsert_source(
+        db_session,
+        user_id=api_user.id,
+        source_type="self_check",
+        ref_id=uuid4(),
+        version=1,
+        occurred_at=datetime.now(UTC),
+        content_text=text,
+    )
+    rows = await observe_source(db_session, source)
+    assert [row.topic_key for row in rows] == expected
+    assert all(row.score_normalized is None and row.quote in text for row in rows)
 
 
 @pytest.mark.asyncio

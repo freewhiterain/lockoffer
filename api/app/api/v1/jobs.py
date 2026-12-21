@@ -34,7 +34,7 @@ from app.schemas.jobs import (
 )
 from app.schemas.memory import AsyncJobResponse
 from app.services.application_board import display_stage
-from app.services.interview_engine.directions import match_role
+from app.services.interview_engine.directions import match_role, role_expression
 from app.services.jd_fetcher import extract_jd_text, fetch_jd_html
 from app.services.job_intake import parse_job_text, requirements_for_editor
 from app.services.memory_engine.source import upsert_source
@@ -66,6 +66,7 @@ def _job_data(
         company=job.company,
         title=job.title,
         role_category=job.role_category,
+        role_key=match_role(job.role_category) or match_role(job.title),
         employment_type=job.employment_type,
         city=job.city,
         salary_range=job.salary_range,
@@ -128,7 +129,6 @@ async def list_jobs(
     if not 1 <= page <= 1_000_000 or not 1 <= page_size <= 100:
         raise APIError(400, 40001, "分页参数无效")
     statement = select(JobDescription).where(JobDescription.user_id == user.id)
-    count_statement = select(func.count(JobDescription.id)).where(JobDescription.user_id == user.id)
     if q and q.strip():
         pattern = f"%{q.strip()}%"
         condition = (
@@ -137,13 +137,18 @@ async def list_jobs(
             | JobDescription.raw_text.ilike(pattern)
         )
         statement = statement.where(condition)
-        count_statement = count_statement.where(condition)
-    if role_category:
-        statement = statement.where(JobDescription.role_category == role_category)
-        count_statement = count_statement.where(JobDescription.role_category == role_category)
+    if role_category and role_category.strip():
+        role = match_role(role_category)
+        if role:
+            resolved = func.coalesce(
+                role_expression(JobDescription.role_category), role_expression(JobDescription.title)
+            )
+            statement = statement.where(resolved == role)
+        else:
+            statement = statement.where(JobDescription.role_category == role_category.strip())
     if employment_type:
         statement = statement.where(JobDescription.employment_type == employment_type)
-        count_statement = count_statement.where(JobDescription.employment_type == employment_type)
+    count_statement = statement.with_only_columns(func.count(JobDescription.id))
     total = int(await db.scalar(count_statement) or 0)
     rows = list(
         (

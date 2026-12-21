@@ -237,7 +237,7 @@ export default function JobsPage() {
                 <p className="muted">
                   {[
                     job.city,
-                    ROLE_OPTIONS.find((option) => option.value === job.role_category)?.label,
+                    ROLE_OPTIONS.find((option) => option.value === (job.role_key ?? job.role_category))?.label,
                     employment[job.employment_type],
                     job.salary_range,
                   ]

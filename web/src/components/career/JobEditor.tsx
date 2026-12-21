@@ -27,6 +27,7 @@ type JobFields = {
   parsed_requirements: Requirement[];
 };
 export type Job = JobFields & {
+  role_key?: string | null;
   id: string;
   raw_text: string;
   source_url: string | null;

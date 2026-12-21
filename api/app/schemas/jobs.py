@@ -79,6 +79,7 @@ class JobResponse(StrictJobModel):
     company: str
     title: str
     role_category: str
+    role_key: str | None
     employment_type: str
     city: str | None
     salary_range: str | None

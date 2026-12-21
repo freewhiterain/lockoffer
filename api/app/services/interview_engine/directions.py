@@ -6,6 +6,8 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from sqlalchemy import case, func
+
 from app.core.responses import APIError
 from app.services.memory_engine.taxonomy import TAXONOMY
 
@@ -14,11 +16,11 @@ ROLES = frozenset(topic.role_category for topic in TAXONOMY.values())
 _ROLE_PATTERNS = {
     "pm": r"产品经理|产品策划|product manager|\bpm\b",
     "ops": r"运营|operations|growth marketing",
-    "design": r"设计师|交互设计|视觉设计|designer|\b(ui|ux)\b",
+    "design": r"设计师|产品设计|交互设计|视觉设计|designer|\b(ui|ux)\b",
     "algorithm": r"算法|机器学习|大模型|智能体|人工智能|algorithm|machine learning|"
     r"\b(ai|llm|agent|rag|ml|nlp)\b",
     "frontend": r"前端|front ?end|\b(react|vue|javascript|typescript)\b",
-    "data": r"数据分析|数据科学|数据工程|大数据|数仓|数据开发|\b(data|bi)\b",
+    "data": r"数据分析|数据与分析|数据科学|数据工程|大数据|数仓|数据开发|\b(data|bi)\b",
     "backend": r"后端|服务端|后臺|后台开发|基础架构|back ?end|\b(java|python|golang|server)\b",
     "behavior": r"行为面|人力资源|\bhr\b",
 }
@@ -32,6 +34,20 @@ def match_role(label: str | None) -> str | None:
         if re.search(pattern, value, re.ASCII):
             return role
     return None
+
+
+def role_expression(column):
+    """Apply match_role before pagination, including to unmodified legacy labels."""
+    # PostgreSQL uses \y for a word boundary. C collation gives ASCII boundaries
+    # (so Python工程师 matches), as in the Python matcher above.
+    value = func.btrim(func.regexp_replace(func.lower(column.collate("C")), r"[_\s-]+", " ", "g"))
+    return case(
+        (value.in_(sorted(ROLES)), value),
+        *(
+            (value.regexp_match(pattern.replace(r"\b", r"\y")), role)
+            for role, pattern in _ROLE_PATTERNS.items()
+        ),
+    )
 
 
 @dataclass(frozen=True)

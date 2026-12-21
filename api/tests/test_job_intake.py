@@ -185,3 +185,46 @@ async def test_job_projection_preserves_real_fields_and_maps_legacy_stage(
     assert application.stage == "resume_screen"
     await db_session.refresh(job)
     assert job.parsed_requirements == stored
+
+
+async def test_job_filters_use_practice_directions_before_pagination(client, db_session, api_user):
+    rows = [
+        ("后端开发", "研发", "backend"),
+        (" BACK-End ", "研发", "backend"),
+        ("unspecified", "Python工程师", "backend"),
+        ("产品经理", "Java 后端研发", "pm"),
+        ("私有方向", "AI 产品经理", "pm"),
+        ("自定义", "硬件工程师", None),
+        ("前端研发", "Python工程师", "frontend"),
+    ]
+    for i, (label, title, _) in enumerate(rows):
+        db_session.add(
+            JobDescription(
+                user_id=api_user.id,
+                company=f"公司{i}",
+                role_category=label,
+                title=title,
+                raw_text=f"招聘{i}",
+                parsed_requirements=[],
+            )
+        )
+    await db_session.commit()
+
+    async def listing(role, **extra):
+        result = await client.get("/api/v1/jobs", params={"role_category": role, **extra})
+        assert result.status_code == 200
+        return result.json()["data"]
+
+    for alias in ("backend", "后端研发", "python"):
+        first = await listing(alias, page_size=2)
+        last = await listing(alias, page_size=2, page=2)
+        assert first["total"] == last["total"] == 3
+        assert len(last["items"]) == 1
+        items = first["items"] + last["items"]
+        assert {j["role_category"] for j in items} == {r[0].strip() for r in rows[:3]}
+        assert all(j["role_key"] == "backend" for j in items)
+    assert (await listing("pm"))["total"] == 2
+    assert (await listing("pm", q="Python"))["total"] == 0
+    assert (await listing("私有方向"))["total"] == 1
+    assert (await listing("自定义"))["items"][0]["role_key"] is None
+    assert (await listing("frontend"))["total"] == 1

@@ -28,6 +28,7 @@ from app.services.interview_engine.blueprint import (
 )
 from app.services.memory_engine.observer import observe_source
 from app.services.memory_engine.recompute import recompute_user_memory
+from app.services.resume_revisions import make_revision
 
 
 def _candidate(
@@ -380,10 +381,16 @@ async def test_retry_question_and_sprint_pack_generation(
     )
     db_session.add_all([job, resume])
     await db_session.flush()
+    submitted = make_revision(resume, "投递版")
+    db_session.add(submitted)
+    await db_session.flush()
+    resume.content_json = {"projects": [{"name": "草稿", "bullets": [{"text": "提升 99%"}]}]}
+    resume.version += 1
     application = Application(
         user_id=user.id,
         job_id=job.id,
         resume_id=resume.id,
+        resume_revision_id=submitted.id,
         stage="interview_1",
         position_order=0,
     )
@@ -477,6 +484,9 @@ async def test_retry_question_and_sprint_pack_generation(
     generated = await client.post(f"/api/v1/sprint/{application.id}/generate", headers=headers)
     assert generated.status_code == 200
     content = generated.json()["data"]["content"]
+    assert content["resume_revision_id"] == str(submitted.id)
+    assert content["resume_version"] == 1
+    assert "99%" not in content["resume_metrics"]
     assert any(card["topic_key"] == "redis.persistence" for card in content["rescue_cards"])
     assert any("38%" in metric for metric in content["resume_metrics"])
     assert content["top_questions"]

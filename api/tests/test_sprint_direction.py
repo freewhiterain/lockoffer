@@ -1,12 +1,173 @@
 import asyncio
+from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.models import Application, JobDescription, KnowledgeState, SprintPack, User
+from app.core.responses import APIError
+from app.models import Application, JobDescription, KnowledgeState, Resume, SprintPack, User
 from app.services.interview_engine import sprint
 from app.services.memory_engine.taxonomy import TAXONOMY
+from app.services.resume_revisions import make_revision
+
+
+async def _application_with_draft(db, user):
+    job = JobDescription(
+        user_id=user.id,
+        title="后端工程师",
+        role_category="backend",
+        company="测试",
+        raw_text="服务端研发",
+        parsed_requirements=[],
+    )
+    resume = Resume(
+        user_id=user.id, title="简历", content_json={"summary": "节省 31%"}, style_config={}
+    )
+    db.add_all([job, resume])
+    await db.flush()
+    submitted = make_revision(resume, "投递稿")
+    resume.version += 1
+    resume.content_json = {"summary": "节省 52%"}
+    draft = make_revision(resume, "编辑稿")
+    db.add_all([submitted, draft])
+    await db.flush()
+    application = Application(
+        user_id=user.id,
+        job_id=job.id,
+        stage="interview_1",
+        resume_id=resume.id,
+        resume_revision_id=submitted.id,
+    )
+    db.add(application)
+    await db.flush()
+    return application, draft
+
+
+async def test_schedule_and_pack_follow_only_confirmed_revisions(client, db_session, api_user):
+    application, draft = await _application_with_draft(db_session, api_user)
+    path = f"/api/v1/sprint/{application.id}"
+    start = datetime.now(UTC) + timedelta(days=1)
+    end = start + timedelta(hours=1)
+    event = await client.post(
+        "/api/v1/schedules",
+        json={
+            "application_id": str(application.id),
+            "event_type": "interview",
+            "title": "面试",
+            "start_at": start.isoformat(),
+            "end_at": end.isoformat(),
+        },
+    )
+    assert event.status_code == 201
+    assert not event.json()["data"]["has_sprint_pack"]
+
+    async def check_availability(expected):
+        schedules = await client.get(
+            "/api/v1/schedules", params={"from": start.isoformat(), "to": end.isoformat()}
+        )
+        assert schedules.json()["data"][0]["has_sprint_pack"] is (expected is not None)
+        cached = await client.get(path)
+        if expected is None:
+            assert cached.status_code == 404
+            assert "还没有生成" in cached.json()["message"]
+        else:
+            assert cached.status_code == 200
+            assert cached.json()["data"] == expected
+
+    original = (await client.post(f"{path}/generate")).json()["data"]
+    assert original["content"]["resume_metrics"] == ["31%"]
+    await check_availability(original)
+
+    application.resume_revision_id = draft.id
+    await db_session.commit()
+    await check_availability(None)
+    refreshed = (await client.post(f"{path}/generate")).json()["data"]
+    assert refreshed["id"] == original["id"]
+    assert refreshed["content"]["resume_metrics"] == ["52%"]
+    assert refreshed["content"]["resume_revision_id"] == str(draft.id)
+    assert refreshed["content"]["resume_version"] == 2
+    await check_availability(refreshed)
+
+    # A historical resume ID alone gives no evidence of the submitted version.
+    application.resume_revision_id = None
+    await db_session.commit()
+    await check_availability(None)
+    unknown = (await client.post(f"{path}/generate")).json()["data"]
+    assert unknown["content"]["resume_metrics"] == []
+    assert unknown["content"]["resume_revision_id"] is None
+    assert unknown["content"]["resume_version"] is None
+    await check_availability(unknown)
+
+    pack = await db_session.scalar(select(SprintPack))
+    pack.content_json = {**unknown["content"], "resume_metrics": ["52%"]}
+    await db_session.commit()
+    await check_availability(None)
+
+    # Even an unbound application must not expose a pre-versioning cached pack.
+    application.resume_id = None
+    legacy = dict(unknown["content"])
+    del legacy["resume_revision_id"], legacy["resume_version"]
+    pack.content_json = legacy
+    await db_session.commit()
+    await check_availability(None)
+    unbound = (await client.post(f"{path}/generate")).json()["data"]
+    assert unbound["content"]["resume_metrics"] == []
+    await check_availability(unbound)
+
+
+async def test_sprint_does_not_trust_a_revision_from_another_account(client, db_session, api_user):
+    application, _ = await _application_with_draft(db_session, api_user)
+    other = User(email="other@example.org", name="其他账号", password_hash="unused")
+    db_session.add(other)
+    await db_session.flush()
+    foreign, _ = await _application_with_draft(db_session, other)
+    application.resume_id = foreign.resume_id
+    application.resume_revision_id = foreign.resume_revision_id
+    await db_session.commit()
+
+    path = f"/api/v1/sprint/{application.id}"
+    generated = (await client.post(f"{path}/generate")).json()["data"]
+    assert generated["content"]["resume_metrics"] == []
+    assert generated["content"]["resume_revision_id"] is None
+    assert generated["content"]["resume_version"] is None
+    assert (await client.get(path)).json()["data"] == generated
+    cached = await db_session.scalar(select(SprintPack))
+    cached.content_json = {
+        **generated["content"],
+        "resume_revision_id": str(foreign.resume_revision_id),
+        "resume_version": 1,
+        "resume_metrics": ["31%"],
+    }
+    await db_session.commit()
+    assert (await client.get(path)).status_code == 404
+
+
+async def test_sprint_rebind_during_generation_cannot_publish_stale_pack(test_engine, monkeypatch):
+    factory = async_sessionmaker(test_engine, expire_on_commit=False)
+    async with factory.begin() as db:
+        user = User(email="race@example.org", name="测试", password_hash="unused")
+        db.add(user)
+        await db.flush()
+        application, draft = await _application_with_draft(db, user)
+    ids = {"application_id": application.id, "user_id": user.id}
+    generate = sprint.generate_questions
+
+    async def rebind(slots):
+        async with factory.begin() as other:
+            await other.execute(
+                update(Application)
+                .where(Application.id == application.id)
+                .values(resume_revision_id=draft.id)
+            )
+        return await generate(slots)
+
+    monkeypatch.setattr(sprint, "generate_questions", rebind)
+    async with factory() as db:
+        with pytest.raises(APIError) as failure:
+            await sprint.generate_sprint_pack(db, **ids)
+        assert failure.value.status_code == 409
+        assert await db.scalar(select(SprintPack.id)) is None
 
 
 async def test_concurrent_first_publish_and_failure_leave_one_role_specific_pack(

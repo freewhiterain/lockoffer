@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.responses import APIError
@@ -18,10 +18,12 @@ from app.models import (
     KnowledgeState,
     MemoryIssue,
     Resume,
+    ResumeRevision,
     SprintPack,
     User,
 )
 from app.schemas.sprint import SprintPackContent
+from app.services.application_resumes import load_application_resume, lock_current_binding
 from app.services.interview_engine.blueprint import (
     clamp_difficulty,
     generate_questions,
@@ -39,10 +41,9 @@ _METRIC_RE = re.compile(
 
 async def _owned_application(db, *, application_id: UUID, user_id: UUID):
     application = await db.scalar(
-        select(Application).where(
-            Application.id == application_id,
-            Application.user_id == user_id,
-        )
+        select(Application)
+        .where(Application.id == application_id, Application.user_id == user_id)
+        .execution_options(populate_existing=True)
     )
     if application is None:
         raise APIError(404, 40401, "投递记录不存在")
@@ -54,13 +55,7 @@ async def _owned_application(db, *, application_id: UUID, user_id: UUID):
     )
     if job is None:
         raise APIError(404, 40401, "岗位 JD 不存在")
-    resume_id = application.resume_id
-    resume = (
-        await db.scalar(select(Resume).where(Resume.id == resume_id, Resume.user_id == user_id))
-        if resume_id is not None
-        else None
-    )
-    return application, job, resume
+    return application, job
 
 
 def _extract_resume_metrics(resume: Resume | None) -> list[str]:
@@ -323,6 +318,8 @@ async def _build_content(
     return SprintPackContent.model_validate(
         {
             "application_id": application.id,
+            "resume_revision_id": application.resume_revision_id if resume else None,
+            "resume_version": resume.version if resume else None,
             "company": job.company,
             "job_title": job.title,
             "generated_at": now,
@@ -336,11 +333,12 @@ async def _build_content(
 
 
 async def generate_sprint_pack(db, *, application_id: UUID, user_id: UUID) -> SprintPack:
-    application, job, resume = await _owned_application(
+    application, job = await _owned_application(
         db,
         application_id=application_id,
         user_id=user_id,
     )
+    resume = await load_application_resume(db, application=application, user_id=user_id)
     content = await _build_content(
         db,
         application=application,
@@ -350,14 +348,10 @@ async def generate_sprint_pack(db, *, application_id: UUID, user_id: UUID) -> Sp
     )
     # The parent exists even on the very first generation. Serialize only publication,
     # keeping question generation outside the critical section.
-    owner = await db.scalar(
-        select(Application.id)
-        .where(Application.id == application_id, Application.user_id == user_id)
-        .with_for_update()
+    await lock_current_binding(db, application)
+    pack = await _latest_pack(
+        db, application_id=application_id, user_id=user_id, current_only=False
     )
-    if owner is None:
-        raise APIError(404, 40401, "投递记录不存在")
-    pack = await _latest_pack(db, application_id=application_id, user_id=user_id)
     if pack is None:
         pack = SprintPack(
             user_id=user_id,
@@ -372,21 +366,55 @@ async def generate_sprint_pack(db, *, application_id: UUID, user_id: UUID) -> Sp
     return pack
 
 
-async def _latest_pack(db, *, application_id: UUID, user_id: UUID) -> SprintPack | None:
-    return await db.scalar(
+def current_sprint_packs(user_id: UUID):
+    # Explicit JSON nulls identify a pack generated without a snapshot. Legacy
+    # packs have neither key and may have used a draft, so must be regenerated.
+    return (
         select(SprintPack)
+        .join(Application, Application.id == SprintPack.application_id)
+        .outerjoin(Resume, and_(Resume.id == Application.resume_id, Resume.user_id == user_id))
+        .outerjoin(
+            ResumeRevision,
+            and_(
+                ResumeRevision.id == Application.resume_revision_id,
+                ResumeRevision.resume_id == Resume.id,
+            ),
+        )
         .where(
             SprintPack.user_id == user_id,
-            SprintPack.application_id == application_id,
+            Application.user_id == user_id,
+            SprintPack.content_json.contains(
+                func.jsonb_build_object(
+                    "resume_revision_id",
+                    ResumeRevision.id,
+                    "resume_version",
+                    ResumeRevision.version,
+                )
+            ),
+            or_(ResumeRevision.id.is_not(None), SprintPack.content_json["resume_metrics"] == []),
         )
+    )
+
+
+async def _latest_pack(
+    db, *, application_id: UUID, user_id: UUID, current_only: bool
+) -> SprintPack | None:
+    query = (
+        current_sprint_packs(user_id)
+        if current_only
+        else select(SprintPack).where(SprintPack.user_id == user_id)
+    )
+    return await db.scalar(
+        query.where(SprintPack.application_id == application_id)
         .order_by(SprintPack.updated_at.desc(), SprintPack.id)
         .limit(1)
+        .execution_options(populate_existing=True)
     )
 
 
 async def get_sprint_pack(db, *, application_id: UUID, user_id: UUID) -> SprintPack:
     await _owned_application(db, application_id=application_id, user_id=user_id)
-    pack = await _latest_pack(db, application_id=application_id, user_id=user_id)
+    pack = await _latest_pack(db, application_id=application_id, user_id=user_id, current_only=True)
     if pack is None:
         raise APIError(404, 40401, "该投递还没有生成突击包")
     return pack

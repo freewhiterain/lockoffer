@@ -11,6 +11,7 @@ from app.api.v1.auth import CurrentUser, Database
 from app.core.responses import APIError, success_response
 from app.models import Application, InterviewSchedule, JobDescription, SprintPack
 from app.schemas.schedules import ScheduleCreateBody, SchedulePatchBody
+from app.services.interview_engine.sprint import current_sprint_packs
 
 router = APIRouter()
 
@@ -130,11 +131,9 @@ async def _ensure_available(
 
 def _schedule_query(user_id: UUID):
     has_pack = (
-        select(SprintPack.id)
-        .where(
-            SprintPack.user_id == user_id,
-            SprintPack.application_id == InterviewSchedule.application_id,
-        )
+        current_sprint_packs(user_id)
+        .where(SprintPack.application_id == InterviewSchedule.application_id)
+        .correlate(InterviewSchedule)
         .exists()
     )
     return (

@@ -27,6 +27,8 @@ class SprintRescueCard(StrictSprintModel):
 
 class SprintPackContent(StrictSprintModel):
     application_id: UUID
+    resume_revision_id: UUID | None
+    resume_version: int | None
     company: str = Field(min_length=1, max_length=120)
     job_title: str = Field(min_length=1, max_length=120)
     generated_at: datetime

@@ -204,6 +204,68 @@ async def test_hybrid_rrf_boosts_exact_keyword_and_semantic_hit(db_session) -> N
     assert [row["document_id"] for row in filtered] == [docs[1].id]
 
 
+async def test_hybrid_rrf_filters_unready_documents_before_both_rank_limits(
+    db_session, api_user
+) -> None:
+    query = [1.0] + [0.0] * 1023
+    # Stale chunks outrank the ready ones in both branches. With a one-row budget
+    # the semantic and keyword hits can only survive if filtering happens first.
+    samples = [
+        ("pending", "private", "Kafka Kafka", query),
+        ("failed", "system", "Kafka Kafka", query),
+        ("completed", "private", "Event streaming", [0.8, 0.6] + [0.0] * 1022),
+        ("indexed", "system", "Kafka", [0.0, 1.0] + [0.0] * 1022),
+    ]
+    documents = []
+    for status, visibility, content, vector in samples:
+        doc = LibraryDocument(
+            user_id=api_user.id if visibility == "private" else None,
+            visibility=visibility,
+            folder="notes",
+            title=status,
+            file_type="md",
+            file_url=f"notes/{status}.md",
+            file_size_bytes=len(content),
+            parse_status=status,
+            chunk_count=1,
+        )
+        db_session.add(doc)
+        await db_session.flush()
+        documents.append(doc.id)
+        db_session.add(
+            LibraryChunk(
+                document_id=doc.id,
+                user_id=doc.user_id,
+                visibility=visibility,
+                chunk_index=0,
+                content=content,
+                embedding=vector,
+                tsv=func.to_tsvector("simple", content),
+            )
+        )
+    await db_session.flush()
+
+    results = await hybrid_search_chunks(
+        db_session,
+        user_id=api_user.id,
+        query_text="Kafka",
+        query_embedding=query,
+        include_public=True,
+        require_positive_match=True,
+        over_fetch=1,
+    )
+    assert [row["doc_title"] for row in results] == ["completed", "indexed"]
+
+    selected = await hybrid_search_chunks(
+        db_session,
+        user_id=api_user.id,
+        query_text="Kafka",
+        query_embedding=query,
+        document_ids=documents,
+    )
+    assert [row["doc_title"] for row in selected] == ["completed"]
+
+
 async def test_document_index_job_persists_chunks_embeddings_and_source(
     db_session, monkeypatch, tmp_path
 ) -> None:

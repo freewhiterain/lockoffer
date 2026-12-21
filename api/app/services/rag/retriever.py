@@ -16,19 +16,23 @@ EMBEDDING_DIMENSIONS = 1024
 
 _HYBRID_SEARCH = text(
     """
-    WITH semantic AS (
+    WITH searchable_chunks AS NOT MATERIALIZED (
+        SELECT c.id, c.document_id, c.heading_path, c.content, c.embedding, c.tsv
+        FROM library_chunks AS c
+        JOIN library_documents AS d ON d.id = c.document_id
+        WHERE d.parse_status IN ('indexed', 'completed')
+          AND (d.user_id = :user_id OR (:include_public IS TRUE AND d.visibility = 'system'))
+          AND (c.user_id = :user_id OR (:include_public IS TRUE AND c.visibility = 'system'))
+          AND (:document_filter IS FALSE OR c.document_id = ANY(:document_ids))
+    ),
+    semantic AS (
         SELECT c.id, c.document_id, c.heading_path, c.content,
                c.embedding <=> CAST(:embedding AS vector) AS cosine_distance,
                ROW_NUMBER() OVER (
                    ORDER BY c.embedding <=> CAST(:embedding AS vector), c.id
                ) AS rank_sem
-        FROM library_chunks AS c
-        WHERE (
-            c.user_id = :user_id
-            OR (:include_public IS TRUE AND c.visibility = 'system')
-        )
-          AND c.embedding IS NOT NULL
-          AND (:document_filter IS FALSE OR c.document_id = ANY(:document_ids))
+        FROM searchable_chunks AS c
+        WHERE c.embedding IS NOT NULL
         ORDER BY c.embedding <=> CAST(:embedding AS vector), c.id
         LIMIT :over_fetch
     ),
@@ -44,16 +48,9 @@ _HYBRID_SEARCH = text(
                    ) DESC,
                    c.id
                ) AS rank_kw
-        FROM library_chunks AS c
-        WHERE (
-            c.user_id = :user_id
-            OR (:include_public IS TRUE AND c.visibility = 'system')
-        )
-          AND (:document_filter IS FALSE OR c.document_id = ANY(:document_ids))
-          AND (
-              c.content ILIKE '%' || :escaped_query || '%' ESCAPE '\'
-              OR c.tsv @@ plainto_tsquery('simple', :query)
-          )
+        FROM searchable_chunks AS c
+        WHERE c.content ILIKE '%' || :escaped_query || '%' ESCAPE '\'
+           OR c.tsv @@ plainto_tsquery('simple', :query)
         ORDER BY (
             CASE WHEN c.content ILIKE '%' || :escaped_query || '%' ESCAPE '\' THEN 2.0 ELSE 0.0 END
             + ts_rank_cd(c.tsv, plainto_tsquery('simple', :query))
@@ -76,9 +73,7 @@ _HYBRID_SEARCH = text(
     SELECT f.id, f.document_id, d.title AS doc_title,
            f.heading_path, f.content, f.rrf_score
     FROM fused AS f
-    JOIN library_documents AS d
-      ON d.id = f.document_id
-     AND (d.user_id = :user_id OR (:include_public IS TRUE AND d.visibility = 'system'))
+    JOIN library_documents AS d ON d.id = f.document_id
     ORDER BY
         CASE WHEN d.user_id = :user_id THEN 0.004 ELSE 0.0 END + f.rrf_score DESC,
         f.id

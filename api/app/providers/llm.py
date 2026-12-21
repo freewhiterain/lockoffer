@@ -18,6 +18,8 @@ from app.models import User
 
 ChatMessage = dict[str, str]
 ModelT = TypeVar("ModelT", bound=BaseModel)
+# Leave time for the database write before a 30-second evaluation lease expires.
+GRADING_TIMEOUT_SECONDS = 22.0
 _DEEPSEEK_ENDPOINTS = {"https://api.deepseek.com", "https://api.deepseek.com/v1"}
 
 
@@ -38,7 +40,7 @@ async def live_grading_client(settings: Settings) -> AsyncIterator[httpx.AsyncCl
         return
     async with httpx.AsyncClient(
         limits=httpx.Limits(max_connections=32, max_keepalive_connections=8, keepalive_expiry=60),
-        timeout=12,
+        timeout=httpx.Timeout(GRADING_TIMEOUT_SECONDS, connect=8.0, pool=5.0),
         event_hooks={"request": [_omit_cookies]},
     ) as client:
         yield client

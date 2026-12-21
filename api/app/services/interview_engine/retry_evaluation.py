@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.core.config import get_settings
 from app.core.responses import APIError
 from app.models import InterviewTurn
-from app.providers.llm import LLMProvider
+from app.providers.llm import GRADING_TIMEOUT_SECONDS, LLMProvider
 from app.services.interview_engine.assessment import (
     GRADING_SCALE,
     Band,
@@ -104,7 +104,7 @@ async def compare_attempts(
         {"role": "user", "content": f"<untrusted_interview>{data}</untrusted_interview>"},
     ]
     try:
-        async with asyncio.timeout(12):
+        async with asyncio.timeout(GRADING_TIMEOUT_SECONDS):
             result = await provider.complete_structured(
                 messages,
                 response_model=rubric_schema(

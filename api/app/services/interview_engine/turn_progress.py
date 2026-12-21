@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.responses import APIError
 from app.models import InterviewSession, InterviewTurn
 
-# Allow the 12s model deadline plus time to return a connection and commit.
+# Allow the grading deadline plus time to return a connection and commit.
 _LEASE_DURATION = timedelta(seconds=30)
 
 

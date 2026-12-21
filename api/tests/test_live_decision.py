@@ -7,7 +7,7 @@ import pytest
 
 from app.core.config import Settings, get_settings
 from app.models import InterviewTurn
-from app.providers.llm import OpenAICompatibleProvider, live_grading_client
+from app.providers.llm import GRADING_TIMEOUT_SECONDS, OpenAICompatibleProvider, live_grading_client
 from app.services.interview_engine.evaluation import (
     TurnEvalLLMResult,
     TurnGuidance,
@@ -31,6 +31,8 @@ async def test_default_live_pool_has_worker_lifetime_and_does_not_forward_cookie
             assert pool is None
             return
         assert pool and not pool.is_closed
+        assert pool.timeout.read == GRADING_TIMEOUT_SECONDS
+        assert pool.timeout.connect < GRADING_TIMEOUT_SECONDS
         pool.cookies.set("session", "first")
         req = pool.build_request("POST", endpoint + "/chat/completions")
         assert req.headers["Cookie"] == "session=first"

@@ -319,3 +319,34 @@ async def test_bank_retry_preserves_the_actual_question_without_giving_away_rubr
         q = await retry.start_retry_question(db, **target)
     assert q["initial_question"] in q["retry_question_text"]
     assert "私有评分细节" not in q["retry_question_text"]
+
+
+async def test_timed_out_retry_releases_turn_without_a_second_paid_request(completed, monkeypatch):
+    from app.services.interview_engine import retry_evaluation, turn_progress
+
+    timeout = retry_evaluation.GRADING_TIMEOUT_SECONDS
+    assert 12 < timeout < turn_progress._LEASE_DURATION.total_seconds()
+    factory, target = completed
+    calls = 0
+
+    class Delayed(MockLLMProvider):
+        async def complete_structured(self, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                await asyncio.Event().wait()
+            return await super().complete_structured(*args, **kwargs)
+
+    provider = Delayed([VALID])
+    monkeypatch.setattr(retry, "_evaluation_provider", lambda _: provider)
+    monkeypatch.setattr(retry_evaluation, "GRADING_TIMEOUT_SECONDS", 0.02)
+    with pytest.raises(APIError) as error:
+        await _submit(factory, target)
+    assert error.value.code == 50301 and calls == 1
+    async with factory() as reader:
+        turn = await reader.get(InterviewTurn, target["turn_id"])
+        assert turn.retry_answer_text is None and turn.evaluation_id is None
+        assert await reader.scalar(select(MemorySource)) is None
+    monkeypatch.setattr(retry_evaluation, "GRADING_TIMEOUT_SECONDS", timeout)
+    assert (await _submit(factory, target))["comparison"]["retry_score"] == 100
+    assert calls == 2

@@ -11,7 +11,12 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.core.config import get_settings
-from app.providers.llm import LLMProvider, OpenAICompatibleProvider, create_llm_provider
+from app.providers.llm import (
+    GRADING_TIMEOUT_SECONDS,
+    LLMProvider,
+    OpenAICompatibleProvider,
+    create_llm_provider,
+)
 from app.services.interview_engine.assessment import (
     Band,
     Credit,
@@ -286,7 +291,7 @@ async def evaluate_answer_with_llm(
             temperature=0.0,
             max_retries=0,
         ),
-        timeout=12.0,
+        timeout=GRADING_TIMEOUT_SECONDS,
     )
     repeated = bool(exchanges) and compact(exchanges[-1]["answer"]) in {
         compact(answer_text),

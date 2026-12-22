@@ -324,7 +324,9 @@
 }
 .chartLine {
   display: grid;
-  grid-template-columns: minmax(90px, 1fr) 1.7fr 28px;
+  width: 100%;
+  text-align: left;
+  grid-template-columns: minmax(90px, 1fr) 1.25fr 30px;
   gap: 12px;
   align-items: center;
   font-size: 14px;
@@ -414,7 +416,20 @@
     padding: 10px 6px;
   }
   .chartLine {
-    grid-template-columns: 90px 1fr 25px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px 12px;
+    padding-block: 10px;
+  }
+  .chartLine > strong {
+    grid-area: 1 / 2;
+    font-variant-numeric: tabular-nums;
+  }
+  .chartLine > .track {
+    grid-column: 1 / -1;
+    height: 7px;
+  }
+  .chartLine > .track b {
+    height: 15px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -475,9 +490,6 @@ button.chartLine:hover {
   max-height: 445px;
   overflow: auto;
   padding: 6px;
-}
-.chartLine {
-  text-align: left;
 }
 .evidence {
   grid-column: 1/-1;

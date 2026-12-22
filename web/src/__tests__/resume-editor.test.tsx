@@ -682,6 +682,28 @@ describe("岗位对照", () => {
     expect(writes).toHaveLength(1);
   });
 
+  it("从匹配结果创建副本时沿用已验证的分析", async () => {
+    const verified = { ...analysis, copy_proof: "verified" };
+    mockApi((path) => {
+      if (path.endsWith("/jd-match")) return reply(verified);
+      if (path.endsWith("/create-tailored-copy")) return reply({ resume: { id: "copy" } });
+    });
+    await openEditor();
+    click("岗位对照");
+    const picker = screen.getByLabelText("对照岗位");
+    await within(picker).findByRole("option", { name: "澄海 · 研发" });
+    change("对照岗位", "j");
+    click("分析匹配度");
+    await screen.findByText(analysis.summary_note);
+    click("创建定制副本");
+    await waitFor(() =>
+      expect(writes).toContainEqual({
+        path: "/resumes/r/create-tailored-copy",
+        body: { job_id: "j", previous_match: verified },
+      }),
+    );
+  });
+
   it("切换岗位或修改粘贴内容后清除上次对照结果", async () => {
     await analyze();
     change("粘贴职位描述（至少 30 字）", raw + "熟悉 Kafka。");

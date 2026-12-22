@@ -359,7 +359,11 @@ function Match({
         />
       )}
       {job ? (
-        <p className="muted">仅用于本次对照。创建副本时会关联所选岗位并保留原稿。</p>
+        <p className="muted">
+          {analysis?.copy_proof
+            ? "15 分钟内创建副本可沿用本次分析，原稿会保留。"
+            : "创建副本会分析所选岗位并保留原稿。"}
+        </p>
       ) : (
         <label className="field">
           粘贴职位描述（至少 30 字）
@@ -387,7 +391,7 @@ function Match({
             className="button secondary"
             onClick={() =>
               void run("正在创建副本", async () => {
-                const copy = await tailored(draft.id, job);
+                const copy = await tailored(draft.id, job, analysis);
                 router.push("/resumes/" + copy.resume.id + "?review=1");
               })
             }

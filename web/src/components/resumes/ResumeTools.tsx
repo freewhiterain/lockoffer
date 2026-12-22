@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { FileUp } from "lucide-react";
 import { Notice } from "@/components/kit";
 import { apiRequest } from "@/lib/api";
+import type { Analysis } from "./resumeMatch";
 import type { DocumentRecord, Target } from "./templates";
 
 export function message(error: unknown) {
@@ -14,8 +15,11 @@ export function post<T>(path: string, data?: unknown) {
   return apiRequest<T>(path, { method: "POST", body: JSON.stringify(data) });
 }
 
-export function tailored(id: string, jobId: string) {
-  return post<{ resume: DocumentRecord }>(`/resumes/${id}/create-tailored-copy`, { job_id: jobId });
+export function tailored(id: string, jobId: string, analysis?: Analysis) {
+  return post<{ resume: DocumentRecord }>(`/resumes/${id}/create-tailored-copy`, {
+    job_id: jobId,
+    previous_match: analysis?.copy_proof ? analysis : undefined,
+  });
 }
 
 export function ImportButton({

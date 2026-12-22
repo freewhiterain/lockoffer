@@ -17,6 +17,7 @@ type Clarification = Evidence & {
 
 export type Gap = { jd_requirement: string; advice: string; topic_key: string | null };
 export type Analysis = {
+  copy_proof?: string;
   summary_note: string;
   matched: (Evidence & { resume_evidence: string })[];
   needs_clarification: Clarification[];

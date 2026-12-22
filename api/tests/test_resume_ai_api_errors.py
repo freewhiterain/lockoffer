@@ -592,3 +592,27 @@ async def test_changed_job_during_analysis_leaves_no_writes(
     _error(response, 409, 40901)
     provider.assert_awaited_once()
     await _unchanged(db_session, resume)
+
+
+@pytest.mark.parametrize("problem", ["吞吐量提升 45%。", "我不会虚构经验。", "我应聘目标岗位。"])
+async def test_pitch_replaces_unsupported_claims_or_editorial_asides(
+    client, resume, provider, problem
+):
+    def complete(messages, *, response_model, **kwargs):
+        return response_model.model_validate(
+            {
+                "elevator_pitch_30s": LINE * 2,
+                "interview_intro_2m": LINE * 4,
+                "cover_letter": LINE * 4 + problem,
+                "key_highlights": ["订单服务", "Redis 缓存"],
+            }
+        )
+
+    provider.side_effect = complete
+    response = await client.post(f"{RESUMES}/{resume['id']}/pitch", json={"raw_jd_text": JD})
+    assert response.status_code == 200
+    assert response.json()["data"]["used_fallback"] is True
+    assert problem not in response.text
+    assert "负责核心模块" not in response.text
+    assert "目标岗位" not in response.text
+    provider.assert_awaited_once()

@@ -141,7 +141,9 @@ async def test_only_default_recording_retry_uses_low_latency_grading(
             session.session_kind = "real_audio_review"
             session.blueprint_json = {}
             turn.quota_type = "real_audio"
-        result.update(initial_score="颠倒", retry_score="完整")
+        result.update(
+            initial_score="颠倒", retry_score="完整", initial_finding="矛盾", retry_finding="一致"
+        )
     requests = []
 
     async def capture(request):
@@ -214,7 +216,12 @@ async def test_retry_cannot_borrow_positive_evidence_from_first_answer(completed
 
 
 async def test_open_retry_uses_the_same_bands_for_both_attempts():
-    output = json.loads(VALID) | {"initial_score": "颠倒", "retry_score": "完整"}
+    output = json.loads(VALID) | {
+        "initial_score": "颠倒",
+        "retry_score": "完整",
+        "initial_finding": "矛盾",
+        "retry_finding": "一致",
+    }
     provider = MockLLMProvider([json.dumps(output)])
     turn = InterviewTurn(
         question_text="解释持久化", answer_text=WRONG, retry_question_text="解释持久化"
@@ -350,3 +357,28 @@ async def test_timed_out_retry_releases_turn_without_a_second_paid_request(compl
     monkeypatch.setattr(retry_evaluation, "GRADING_TIMEOUT_SECONDS", timeout)
     assert (await _submit(factory, target))["comparison"]["retry_score"] == 100
     assert calls == 2
+
+
+@pytest.mark.parametrize(
+    "finding,grade",
+    [("缺项", 70), ("矛盾", 55), ("仅现状", 45), ("一致", 80)],
+)
+async def test_open_retry_reconciles_each_grade_with_its_own_question(finding, grade):
+    output = json.loads(VALID) | {
+        "initial_score": "深入",
+        "initial_finding": "缺项",
+        "retry_score": "含糊",
+        "retry_finding": finding,
+        "improvements": [],
+    }
+    provider = MockLLMProvider([json.dumps(output)])
+    turn = InterviewTurn(
+        question_text="解释持久化", answer_text=WRONG, retry_question_text="重写期间如何保留增量？"
+    )
+    result = await compare_attempts(provider, turn, RIGHT, [])
+    assert result["score"] == grade
+    assert result["same_scale"] == dict(
+        method="model", initial_score=70, retry_score=grade, delta=grade - 70
+    )
+    assert bool(result["improvements"]) == (grade < 75)
+    assert len(provider.requests) == 1

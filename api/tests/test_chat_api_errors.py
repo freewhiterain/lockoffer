@@ -1,12 +1,14 @@
 """Exercise normal HTTP failures separately from failures after SSE has started."""
 
 import json
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
 import pytest
 
 from app.api.v1.chat import get_chat_embedding, get_chat_llm
+from app.core.config import get_settings
 from app.core.responses import APIError
 from app.main import app
 from app.models import ChatMessage
@@ -34,6 +36,72 @@ async def _history(client, thread):
     response = await client.get(thread)
     assert response.status_code == 200
     return [(m["role"], m["content"]) for m in response.json()["data"]["items"]]
+
+
+@pytest.fixture
+async def chat_profile(client, thread, monkeypatch):
+    calls = []
+
+    async def stream(self, messages, *, model):
+        calls.append((type(self), model))
+        yield "收到"
+
+    monkeypatch.setattr(OpenAICompatibleProvider, "stream", stream)
+    monkeypatch.setattr(MockLLMProvider, "stream", stream)
+    created = await client.post(
+        "/api/v1/settings/models",
+        json={
+            "name": "个人配置",
+            "base_url": "https://example.test/v1",
+            "model_fast": "custom-fast",
+            "model_strong": "custom-strong",
+            "set_active": True,
+        },
+    )
+    assert created.status_code == 201
+    return created.json()["data"]["active_profile_id"], calls
+
+
+@pytest.mark.parametrize("invalid", ["deleted", "", "  "], ids=["deleted", "empty", "spaces"])
+async def test_invalid_chat_profile_rejected_before_retrieval_or_write(
+    client, thread, chat_profile, monkeypatch, invalid
+):
+    profile_id, calls = chat_profile
+    first = await client.post(thread, json={"content": "你好", "profile_id": profile_id})
+    assert _events(first)[-1][0] == "done"
+    if invalid == "deleted":
+        deleted = await client.delete(f"/api/v1/settings/models/{profile_id}")
+        assert deleted.status_code == 200
+        invalid = profile_id
+    embedding = AsyncMock()
+    embedding.embed.return_value = [[1.0] * 1024]
+    monkeypatch.setitem(app.dependency_overrides, get_chat_embedding, lambda: embedding)
+    response = await client.post(
+        thread, json={"content": "帮我查资料", "profile_id": invalid, "auto_retrieve": True}
+    )
+    assert response.status_code == 404
+    assert response.json()["code"] == 40401
+    embedding.embed.assert_not_awaited()
+    assert calls == [(OpenAICompatibleProvider, "custom-fast")]
+    assert await _history(client, thread) == [("user", "你好"), ("assistant", "收到")]
+
+
+async def test_chat_profile_distinguishes_active_explicit_and_system_default(
+    client, thread, chat_profile
+):
+    profile_id, calls = chat_profile
+    for selection in (
+        {},
+        {"profile_id": None},
+        {"profile_id": "default"},
+        {"profile_id": profile_id},
+    ):
+        reply = await client.post(
+            thread, json={"content": "再解释一下", "model": "strong", **selection}
+        )
+        assert _events(reply)[-1][0] == "done"
+    custom = (OpenAICompatibleProvider, "custom-strong")
+    assert calls == [custom, custom, (MockLLMProvider, get_settings().llm_model_strong), custom]
 
 
 async def test_thread_suggestions_failure_does_not_create_a_duplicate_on_retry(

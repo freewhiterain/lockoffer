@@ -275,17 +275,15 @@ def _chat_model(
     request: Request, user: CurrentUser, body: ChatMessageCreateBody, llm: LLMProvider
 ) -> tuple[LLMProvider, str]:
     settings = get_settings()
+    resolved = resolve_user_llm(user, settings, profile_id=body.profile_id)
+    # A stale tab must not send private conversation history to a different provider.
+    if body.profile_id is not None and resolved.profile_id != body.profile_id:
+        raise APIError(404, 40401, "模型配置不存在")
     if get_chat_llm in request.app.dependency_overrides:
-        resolved = None
-    else:
-        resolved = resolve_user_llm(user, settings, profile_id=body.profile_id)
-        llm = resolved.provider
-    if resolved is not None:
-        model = resolved.model_strong if body.model == "strong" else resolved.model_fast
-    else:
         model = settings.llm_model_strong if body.model == "strong" else settings.llm_model_fast
-
-    return llm, model
+        return llm, model
+    model = resolved.model_strong if body.model == "strong" else resolved.model_fast
+    return resolved.provider, model
 
 
 async def _stream_reply(
@@ -351,6 +349,7 @@ async def send_chat_message(
         if accessible_ids != set(referenced_ids):
             raise APIError(404, 40401, "引用资料不存在或尚未索引")
 
+    llm, model = _chat_model(request, user, body, llm)
     reply = await question_reply(db, thread=thread, body=body)
     # A pre-stream 503 can be retried. Do not persist the question until retrieval succeeds.
     candidates = []
@@ -385,7 +384,6 @@ async def send_chat_message(
         user_content=body.content,
         candidates=candidates,
     )
-    llm, model = _chat_model(request, user, body, llm)
     # Once streaming begins, keep the user's input even if the model is interrupted.
     await db.commit()
     return _event_response(

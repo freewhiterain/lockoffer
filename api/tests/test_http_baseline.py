@@ -132,3 +132,30 @@ async def test_authorized_requests_stay_on_loopback_and_do_not_record_user_data(
     assert paths.count("/api/v1/auth/demo-login") == 1
     assert paths.count("/api/v1/dashboard/overview") == paths.count("/api/v1/search") == 11
     assert "private" not in json.dumps(rows)
+
+
+def test_ramp_hits_requested_peak_and_ends_with_serial_recovery():
+    assert baseline._levels(8, True) == [1, 2, 4, 8, 1]
+    assert baseline._levels(5, True) == [1, 2, 4, 5, 1]
+    assert baseline._levels(4, False) == [1, 4]
+    assert baseline._levels(1, False) == [1]
+    with pytest.raises(SystemExit):
+        baseline.main(["--ramp", "--concurrency", "1", "--out", "unused.json"])
+
+
+@pytest.mark.parametrize("failures,rounds", [(0, 1), (1, 2), (4, 3)])
+async def test_recovery_requires_all_routes_in_the_same_round(monkeypatch, failures, rounds):
+    requests = []
+
+    async def request(client, route):
+        requests.append(route)
+        if route == "search" and requests.count(route) <= failures:
+            return None
+        return 0.0
+
+    monkeypatch.setattr(baseline, "_request", request)
+    result = await baseline._recovery(None)
+    assert result["rounds"] == rounds
+    assert (result["ready_ms"] is None) == (failures >= rounds)
+    for name in baseline.ROUTES:
+        assert requests.count(name) == rounds

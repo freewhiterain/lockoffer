@@ -1,6 +1,7 @@
 """Measure a disposable, seeded API on loopback. No live providers or existing stack.
 
 From api/: uv run --locked python -m scripts.http_baseline --out ../baseline.json
+Add --ramp --concurrency 8 to step from 1 to 2, 4 and 8, then check recovery at 1.
 The same demo session is reused for all tracks. One warm-up per client slot is
 excluded. P50/P95 use successful HTTP requests only; throughput includes time
 spent on failures. This is a small local comparison, not a capacity estimate.
@@ -163,7 +164,28 @@ async def measure(client: httpx.AsyncClient, route: str, samples: int, concurren
     )
 
 
-async def _run(url: str, samples: int, concurrency: int) -> list[dict]:
+def _levels(peak: int, ramp: bool) -> list[int]:
+    if not ramp or peak == 1:
+        return sorted({1, peak})
+    levels = [1]
+    while levels[-1] < peak:
+        levels.append(min(2 * levels[-1], peak))
+    return [*levels, 1]
+
+
+async def _recovery(client: httpx.AsyncClient) -> dict:
+    """Measure the first successful round across all routes before further warmups."""
+    start = time.perf_counter()
+    for attempt in range(1, 4):
+        results = await asyncio.gather(*(_request(client, route) for route in ROUTES))
+        if all(value is not None for value in results):
+            return {"rounds": attempt, "ready_ms": round((time.perf_counter() - start) * 1000, 2)}
+        if attempt < 3:
+            await asyncio.sleep(0.1)
+    return {"rounds": 3, "ready_ms": None}
+
+
+async def _run(url: str, samples: int, concurrency: int, *, ramp: bool = False) -> list[dict]:
     async with httpx.AsyncClient(base_url=url, timeout=5, trust_env=False) as client:
         for _ in range(100):
             try:
@@ -177,11 +199,17 @@ async def _run(url: str, samples: int, concurrency: int) -> list[dict]:
         login = await client.post("auth/demo-login")
         token = login.raise_for_status().json()["data"]["access_token"]
         client.headers["Authorization"] = f"Bearer {token}"
-        return [
-            await measure(client, route, samples, level)
-            for level in sorted({1, concurrency})
-            for route in ROUTES
-        ]
+        rows = []
+        for step, level in enumerate(_levels(concurrency, ramp)):
+            recovery = await _recovery(client) if step and level == 1 else None
+            for route in ROUTES:
+                row = await measure(client, route, samples, level)
+                if ramp:
+                    row["phase"] = "recovery" if recovery else "load" if step else "baseline"
+                    if recovery:
+                        row["probe"] = recovery
+                rows.append(row)
+        return rows
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -189,14 +217,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True, help="new JSON file")
     parser.add_argument("--concurrency", type=int, choices=range(1, 9), default=4)
     parser.add_argument("--samples", type=int, default=40)
+    parser.add_argument("--ramp", action="store_true", help="step up to peak and recheck at 1")
     args = parser.parse_args(argv)
     if not args.concurrency <= args.samples <= 100:
         parser.error("samples must be between concurrency and 100")
+    if args.ramp and args.concurrency < 2:
+        parser.error("ramp requires concurrency of at least 2")
     if args.out.exists():
         parser.error("choose a new output file")
     try:
         with _database() as env, _server(env) as url:
-            rows = asyncio.run(_run(url, args.samples, args.concurrency))
+            rows = asyncio.run(_run(url, args.samples, args.concurrency, ramp=args.ramp))
         with args.out.open("x", encoding="utf8") as output:
             json.dump(
                 {"fixture": "demo", "image": IMAGE, "provider": "mock", "results": rows},
@@ -204,7 +235,12 @@ def main(argv: list[str] | None = None) -> int:
                 indent=2,
             )
         print(json.dumps(rows))
-        return int(any(row["failures"] for row in rows))
+        return int(
+            any(
+                row["failures"] or ("probe" in row and row["probe"]["ready_ms"] is None)
+                for row in rows
+            )
+        )
     except (
         OSError,
         subprocess.SubprocessError,

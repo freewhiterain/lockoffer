@@ -13,7 +13,9 @@ _INLINE = re.compile(
 _MARKER = re.compile(r"\[([1-9][0-9]?)\](?!\()")
 _DEFINITION = re.compile(r"(?m)^ {0,3}\[([^\[\]\n]{1,999})\]:[ \t]*\S+")
 _LABEL = re.compile(r"\[([^\[\]\n]{1,999})\]")
+_CLAUSE_BREAK = re.compile(r"[。！？!?，,；;\n]+")
 _NO_ANSWER = re.compile(
+    r"(?:因此|所以|但是?|不过|也)?"
     r"(?:(?:根据|在|从)?(?:提供的|现有|当前|给定的|所给|该|这份)?"
     r"(?:资料|文档|材料|原文|片段)(?:中|里|内)?(?:不足)?，?)?"
     r"(?:并未|未|没有|无法)(?:直接|明确|具体)?"
@@ -33,7 +35,8 @@ def _prose(content: str) -> str:
             fence = match[1]
         elif not line.startswith(("    ", "\t")):
             lines.append(line)
-    return _INLINE.sub(" ", "\n".join(lines))
+    # Inline code can itself be an answer, but its brackets are never references.
+    return _INLINE.sub(lambda m: "code" if m[1] else " ", "\n".join(lines))
 
 
 def _answer_indices(content: str) -> set[int]:
@@ -44,7 +47,18 @@ def _answer_indices(content: str) -> set[int]:
     # A pair like [1][2] denotes two sources unless [2] is a defined link label.
     links = {label.casefold() for label in _DEFINITION.findall(prose)}
     indices = set()
+    cursor = 0
+    declined = False
     for marker in _MARKER.finditer(prose):
+        # Attach trailing markers to the preceding claim, including groups like 。[1][2].
+        text = re.sub(r"[ \t*_]", "", prose[cursor : marker.start()])
+        cursor = marker.end()
+        for clause in reversed(_CLAUSE_BREAK.split(text)):
+            if re.search(r"\w", clause):
+                declined = bool(_NO_ANSWER.fullmatch(clause.lstrip("-#>")))
+                break
+        if declined:
+            continue
         label = _LABEL.match(prose, marker.end())
         if marker[1] not in links and not (label and label[1].casefold() in links):
             indices.add(int(marker[1]))

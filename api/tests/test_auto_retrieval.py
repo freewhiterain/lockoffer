@@ -114,6 +114,10 @@ async def test_chat_only_cites_supported_sources(
     [
         ("资料未说明", []),
         ("资料未说明。[1]", []),
+        ("资料中未说明，无法确定。[1]", []),
+        ("资料未说明版本。[1] 资料未说明发布日期。[2]", []),
+        ("资料未说明版本。[1] Kafka 记录位置。[2]", [2]),
+        ("Kafka 记录位置。[2] 资料未说明版本。[1]", [2]),
         ("这是一条通用建议，不依赖参考资料。", []),
         ("编号错误 [0] [3] [01]", []),
         ("Kafka offset 表示分区内的消息位置。[2] 再次引用 [2]。", [2]),
@@ -149,8 +153,11 @@ async def test_only_references_in_the_answer_are_stored_and_streamed(
     assert [c["index"] for c in stored.citations_json] == indices
 
 
+@pytest.mark.parametrize(
+    "answer", ["Kafka 记录分区内的消息位置。[2]", "资料未说明。[1] Kafka 记录位置。[2]"]
+)
 async def test_replay_filters_old_retrieval_candidates_without_rewriting_them(
-    client, db_session, api_user
+    client, db_session, api_user, answer
 ):
     chunks = await _index_notes(db_session, api_user)
     created = await client.post("/api/v1/chat/threads", json={})
@@ -168,7 +175,7 @@ async def test_replay_filters_old_retrieval_candidates_without_rewriting_them(
     old = ChatMessage(
         thread_id=UUID(thread_id),
         role="assistant",
-        content="Kafka 记录分区内的消息位置。[2]",
+        content=answer,
         citations_json=candidates,
     )
     db_session.add(old)
@@ -216,3 +223,19 @@ def test_repeat_indices_and_mixed_answers():
     assert answer_citations("**资料未说明** [2]。", [item]) == []
     assert answer_citations("`everysec` [2]", [item]) == [item]
     assert answer_citations("[2]", [item]) == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "indices"),
+    [
+        ("资料未说明。[1] [2]。", []),
+        ("**资料未说明** [1][2]；文档里没有提及版本 [2]。", []),
+        ("资料未说明版本[1]，但可以追加写入[2]。", [2]),
+        ("资料没有说明版本。[1]\n\n`everysec` [2]", [2]),
+        ("资料未说明版本[1]。追加写入[1][2]。", [1, 2]),
+        ("没有提供参数时，采用默认值 [1]。", [1]),
+    ],
+)
+def test_citations_follow_their_own_claim(answer, indices):
+    candidates = [{"source_type": "library_doc", "index": n} for n in (1, 2)]
+    assert [c["index"] for c in answer_citations(answer, candidates)] == indices

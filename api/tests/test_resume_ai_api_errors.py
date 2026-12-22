@@ -5,13 +5,15 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from app.api.v1 import resume_ai
 from app.main import app
 from app.models import (
     AsyncJob,
     JobDescription,
+    LibraryChunk,
+    LibraryDocument,
     MemorySource,
     Resume,
     ResumeAiSuggestion,
@@ -401,3 +403,119 @@ async def test_import_rechecks_job_after_extraction(
     monkeypatch.setattr(resume_ai, "extract_resume_content", remove_job)
     _error(await _import_for_job(client, job_id), 404, 40401)
     await _unchanged(db_session, resume)
+
+
+@pytest.fixture
+async def reference(resume, db_session):
+    user_id = UUID(resume["user_id"])
+    doc = LibraryDocument(
+        user_id=user_id,
+        folder="other",
+        title="压测记录",
+        file_type="txt",
+        file_url="local",
+        file_size_bytes=100,
+        parse_status="indexed",
+        chunk_count=1,
+    )
+    db_session.add(doc)
+    await db_session.flush()
+    chunk = LibraryChunk(
+        user_id=user_id,
+        document_id=doc.id,
+        chunk_index=0,
+        content="订单缓存使吞吐量提升 45%。",
+        embedding=[0.0] * 1024,
+        tsv=func.to_tsvector("simple", "test"),
+    )
+    db_session.add(chunk)
+    await db_session.commit()
+    return doc, chunk
+
+
+@pytest.mark.parametrize("change", ["resume", "deleted", "rewritten", "reindex"])
+async def test_review_discards_stale_inference(
+    client, db_session, resume, provider, reference, change
+):
+    doc, chunk = reference
+    evidence = chunk.content
+
+    async def complete(messages, *, response_model, **kwargs):
+        if change == "resume":
+            await db_session.execute(update(Resume).values(version=2))
+        elif change == "deleted":
+            await db_session.delete(doc)
+        elif change == "rewritten":
+            chunk.content = "暂未压测。"
+        else:
+            doc.parse_status = "pending"
+        await db_session.commit()
+        return response_model.model_validate(
+            {
+                "summary_note": "已核实指标",
+                "suggestions": [
+                    {
+                        "section_path": PATH,
+                        "suggestion_type": "rewrite",
+                        "original_text": LINE,
+                        "suggested_text": evidence,
+                        "reason": "补充压测指标",
+                        "evidence_quote": evidence,
+                    }
+                ],
+            }
+        )
+
+    provider.side_effect = complete
+    response = await client.post(
+        f"{RESUMES}/{resume['id']}/ai-review", json={"ref_doc_ids": [str(doc.id)]}
+    )
+    _error(response, 409, 40901)
+    provider.assert_awaited_once()
+    assert await db_session.scalar(select(ResumeAiSuggestion.id)) is None
+    assert await db_session.scalar(select(Resume.version)) == (2 if change == "resume" else 1)
+
+
+@pytest.mark.parametrize("case", ["valid", "missing", "mismatch", "invalid", "unowned", "changed"])
+async def test_accept_rechecks_library_quote_but_reject_does_not(
+    client, db_session, resume, reference, case
+):
+    doc, chunk = reference
+    source = {
+        "type": "library",
+        "quote": chunk.content,
+        "document_id": str(doc.id),
+        "chunk_id": str(chunk.id),
+    }
+    draft = ResumeAiSuggestion(
+        resume_id=UUID(resume["id"]),
+        section_path=PATH,
+        suggestion_type="rewrite",
+        original_text=LINE,
+        suggested_text=chunk.content,
+        reason="补充指标",
+        evidence_source=source,
+    )
+    if case == "missing":
+        await db_session.delete(doc)
+    elif case == "mismatch":
+        source["chunk_id"] = str(uuid4())
+    elif case == "invalid":
+        source.pop("document_id")
+    elif case == "unowned":
+        doc.user_id = None
+    elif case == "changed":
+        chunk.content = "尚未压测。"
+    db_session.add(draft)
+    await db_session.commit()
+    path = f"{RESUMES}/{resume['id']}/suggestions/{draft.id}/decide"
+    response = await client.post(path, json={"action": "accept"})
+    if case == "valid":
+        assert response.status_code == 200
+        assert response.json()["data"]["resume"]["version"] == 2
+        return
+    _error(response, 409, 40901)
+    await _unchanged(db_session, resume, [(draft.id, "pending", "rewrite")])
+    rejected = await client.post(path, json={"action": "reject"})
+    assert rejected.status_code == 200
+    await _unchanged(db_session, resume, [(draft.id, "rejected", "rewrite")])

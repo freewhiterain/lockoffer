@@ -127,40 +127,81 @@ async def import_resume(
     return _success(request, _resume_data(resume))
 
 
+def _owned_chunks(user_id: UUID):
+    return (
+        select(LibraryDocument.id, LibraryDocument.title, LibraryChunk.id, LibraryChunk.content)
+        .join(LibraryChunk, LibraryChunk.document_id == LibraryDocument.id)
+        .where(
+            LibraryDocument.user_id == user_id,
+            LibraryChunk.user_id == user_id,
+            LibraryDocument.parse_status == "indexed",
+        )
+    )
+
+
 async def _reference_source_texts(
     db,
     *,
     user_id: UUID,
     document_ids: list[UUID],
+    recheck: bool = False,
 ) -> dict[str, str]:
     if not document_ids:
         return {}
     unique_ids = set(document_ids)
-    rows = (
-        await db.execute(
-            select(LibraryDocument, LibraryChunk)
-            .join(LibraryChunk, LibraryChunk.document_id == LibraryDocument.id)
-            .where(
-                LibraryDocument.user_id == user_id,
-                LibraryChunk.user_id == user_id,
-                LibraryDocument.id.in_(unique_ids),
-            )
-            .order_by(LibraryDocument.id, LibraryChunk.chunk_index)
-        )
-    ).all()
-    found_documents = {document.id for document, _ in rows}
-    if found_documents != unique_ids:
+    statement = (
+        _owned_chunks(user_id)
+        .where(LibraryDocument.id.in_(unique_ids))
+        .order_by(LibraryDocument.id, LibraryChunk.chunk_index, LibraryChunk.id)
+    )
+    if recheck:
+        statement = statement.with_for_update(read=True)
+    rows = (await db.execute(statement)).all()
+    if {row[0] for row in rows} != unique_ids:
+        if recheck:
+            raise APIError(409, 40901, "诊断期间参考资料已变更，请重新选择资料")
         raise APIError(404, 40401, "参考资料不存在")
     output: dict[str, str] = {}
     remaining_chars = 24000
-    for document, chunk in rows:
+    for doc_id, title, chunk_id, text in rows:
         if remaining_chars <= 0:
             break
-        content = chunk.content[:remaining_chars]
-        key = f"library:{document.id}:{quote(document.title, safe='')}:{chunk.id}"
+        content = text[:remaining_chars]
+        key = f"library:{doc_id}:{quote(title, safe='')}:{chunk_id}"
         output[key] = content
         remaining_chars -= len(content)
     return output
+
+
+async def _check_evidence(db, user_id: UUID, suggestion: ResumeAiSuggestion) -> None:
+    source = suggestion.evidence_source or {}
+    if source.get("type") != "library":
+        return
+    message = "建议引用的资料已失效，请重新运行诊断"
+    try:
+        doc_id = UUID(str(source.get("document_id")))
+        chunk_id = UUID(str(source.get("chunk_id")))
+    except ValueError as error:
+        raise APIError(409, 40901, message) from error
+    row = (
+        await db.execute(
+            _owned_chunks(user_id)
+            .where(LibraryDocument.id == doc_id, LibraryChunk.id == chunk_id)
+            .with_for_update(read=True)
+        )
+    ).one_or_none()
+    cited = source.get("quote")
+    if not row or not isinstance(cited, str) or not cited.strip() or cited not in row.content:
+        raise APIError(409, 40901, message)
+
+
+async def _unchanged_resume(
+    db, resume_id: UUID, user_id: UUID, version: int, job_id: UUID | None
+) -> Resume:
+    resume = await _owned_resume(db, resume_id, user_id, lock=True)
+    if resume.version != version or resume.target_job_id != job_id:
+        raise APIError(409, 40901, "分析期间简历或目标岗位已变更，请重新分析")
+    return resume
 
 
 def _serialize_suggestion(suggestion: ResumeAiSuggestion) -> dict[str, Any]:
@@ -193,7 +234,10 @@ async def review_resume(
             get_bullet_text(content.model_dump(mode="python"), section_path)
     except ValueError as error:
         raise APIError(400, 40001, str(error)) from error
-    source_texts = await _reference_source_texts(db, user_id=user.id, document_ids=body.ref_doc_ids)
+    user_id, version, job_id = user.id, resume.version, resume.target_job_id
+    source_texts = await _reference_source_texts(db, user_id=user_id, document_ids=body.ref_doc_ids)
+    # Inference can take tens of seconds. Validate the snapshot in a fresh transaction.
+    await db.commit()
     try:
         output, validated = await generate_resume_review(
             content,
@@ -207,6 +251,12 @@ async def review_resume(
     except Exception as error:
         raise APIError(502, 50201, "AI 简历诊断暂时不可用，请稍后重试") from error
 
+    resume = await _unchanged_resume(db, resume_id, user_id, version, job_id)
+    current_sources = await _reference_source_texts(
+        db, user_id=user_id, document_ids=body.ref_doc_ids, recheck=True
+    )
+    if current_sources != source_texts:
+        raise APIError(409, 40901, "诊断期间参考资料已变更，请重新选择资料")
     suggestions: list[ResumeAiSuggestion] = []
     for item in validated:
         suggestion = ResumeAiSuggestion(
@@ -291,6 +341,7 @@ async def decide_resume_suggestion(
         raise APIError(409, 40901, "建议指向的简历段落已不存在") from error
     if current_text != suggestion.original_text:
         raise APIError(409, 40901, "建议生成后原文已修改，请重新运行诊断")
+    await _check_evidence(db, user.id, suggestion)
     accepted_text = _suggestion_rewrite(suggestion, body.edited_text)
     new_content = replace_bullet_text(resume.content_json, suggestion.section_path, accepted_text)
     try:

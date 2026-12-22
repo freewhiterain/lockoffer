@@ -441,7 +441,7 @@ class ResolvedLLM:
 
 
 class ProfiledLLMProvider:
-    """Map legacy server model names onto a user's selected profile models."""
+    """Map default fast calls to the user profile. Strong calls bind their tier explicitly."""
 
     def __init__(self, resolved: ResolvedLLM, settings: Settings) -> None:
         self._resolved = resolved
@@ -450,9 +450,10 @@ class ProfiledLLMProvider:
     def _model(self, model: str | None) -> str | None:
         if model == self._settings.llm_model_fast:
             return self._resolved.model_fast
-        if model == self._settings.llm_model_strong:
-            return self._resolved.model_strong
         return model
+
+    def strong_target(self) -> tuple[LLMProvider, str]:
+        return self._resolved.provider, self._resolved.model_strong
 
     async def complete(self, messages, *, model=None, temperature=0.2) -> str:
         return await self._resolved.provider.complete(
@@ -475,6 +476,14 @@ class ProfiledLLMProvider:
             messages, model=self._model(model), temperature=temperature
         ):
             yield chunk
+
+
+def strong_target(provider: LLMProvider) -> tuple[LLMProvider, str]:
+    """Select the strong tier even if the server uses one model for both tiers."""
+    if isinstance(provider, ProfiledLLMProvider):
+        # Unwrap once so a custom name matching the server fast model isn't remapped.
+        return provider.strong_target()
+    return provider, get_settings().llm_model_strong
 
 
 def resolve_user_llm(

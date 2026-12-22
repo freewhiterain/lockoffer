@@ -209,3 +209,44 @@ async def test_single_topic_practice_uses_only_matching_difficulty(
     assert plan["coverage"]["focus_share"] == 1
     assert plan["slots"][0]["bank_question_id"]
     assert turns[0].question_text == prompt
+
+
+async def test_question_and_retry_use_strong_profile_with_one_shared_system_model(
+    api_user, db_session, monkeypatch
+):
+    from app.core.config import get_settings
+    from app.providers.llm import OpenAICompatibleProvider
+    from app.services.interview_engine.retry import _generate_retry_question
+    from app.services.interview_engine.sessions import _evaluation_provider
+
+    calls = []
+    topic = "redis.persistence"
+    label = TAXONOMY[topic].topic_label
+    first = f"关于{label}，如果服务发生意外重启，你会如何选择合适的恢复方案？"
+    retry = f"关于{label}，你会如何测试不同写入策略对恢复时长的实际影响？"
+
+    async def capture(self, messages, *, response_model, model, **kwargs):
+        calls.append((response_model.__name__, model))
+        if response_model.__name__ == "QuestionBatch":
+            return response_model(questions=[dict(order=1, topic_key=topic, question_text=first)])
+        return response_model(question_text=retry)
+
+    monkeypatch.setattr(OpenAICompatibleProvider, "complete_structured", capture)
+    monkeypatch.setattr(get_settings(), "llm_model_fast", "shared")
+    monkeypatch.setattr(get_settings(), "llm_model_strong", "shared")
+    profile = dict(
+        id="mine", base_url="https://test.invalid", model_fast="quick", model_strong="deep"
+    )
+    api_user.preferences = {"_llm_config": {"active_profile_id": "mine", "profiles": [profile]}}
+    session, (turn,) = await create_interview_session(
+        db_session,
+        user=api_user,
+        body=InterviewSessionCreateBody(total_questions=1, focus_topic_keys=[topic]),
+    )
+    assert turn.question_text == first
+    turn.answer_text = "先确认上次快照时间。"
+    question = await _generate_retry_question(
+        turn, session, provider=_evaluation_provider(api_user)
+    )
+    assert question == retry
+    assert calls == [("QuestionBatch", "deep"), ("RetryQuestion", "deep")]

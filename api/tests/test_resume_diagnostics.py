@@ -66,8 +66,16 @@ async def test_default_jd_comparison_uses_inline_requirements(client, resume):
     assert [item["topic_key"] for item in result["real_gaps"]] == ["devops.k8s"]
 
 
+@pytest.mark.parametrize(
+    ("global_strong", "custom_strong"),
+    [
+        ("default-strong", "strong-local"),
+        ("default-local", "strong-local"),
+        ("default-local", "default-local"),
+    ],
+)
 async def test_custom_profile_retains_model_mapping_and_reports_provider_failure(
-    client, resume, monkeypatch
+    client, resume, monkeypatch, global_strong, custom_strong
 ):
     headers, path = resume
     calls = []
@@ -89,7 +97,7 @@ async def test_custom_profile_retains_model_mapping_and_reports_provider_failure
     custom = ResolvedLLM(
         provider=Provider(),
         model_fast="fast-local",
-        model_strong="strong-local",
+        model_strong=custom_strong,
         profile_id="custom",
         profile_name="custom",
         provider_kind="openai_compatible",
@@ -97,11 +105,11 @@ async def test_custom_profile_retains_model_mapping_and_reports_provider_failure
     )
     monkeypatch.setattr(resume_ai, "resolve_user_llm", lambda *args: custom)
     monkeypatch.setattr(resume_ai.get_settings(), "llm_model_fast", "default-local")
-    monkeypatch.setattr(resume_ai.get_settings(), "llm_model_strong", "default-strong")
+    monkeypatch.setattr(resume_ai.get_settings(), "llm_model_strong", global_strong)
     review = await client.post(path + "/ai-review", headers=headers, json={})
     assert review.status_code == 502
     assert "private provider" not in review.text
     pitch = await client.post(path + "/pitch", headers=headers, json={})
     assert pitch.status_code == 200
     assert pitch.json()["data"]["used_fallback"] is False
-    assert calls == ["fast-local", "strong-local"]
+    assert calls == ["fast-local", custom_strong]

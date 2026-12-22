@@ -30,7 +30,13 @@ from app.models import (
     Resume,
     ResumeAiSuggestion,
 )
-from app.providers.llm import LLMProvider, MockLLMProvider, ProfiledLLMProvider, resolve_user_llm
+from app.providers.llm import (
+    LLMProvider,
+    MockLLMProvider,
+    ProfiledLLMProvider,
+    resolve_user_llm,
+    strong_target,
+)
 from app.schemas.resume import ResumeContent, ResumeStyleConfig
 from app.schemas.resume_ai import (
     CreateTailoredCopyBody,
@@ -526,7 +532,6 @@ async def generate_resume_pitch(
     elif body.raw_jd_text and body.raw_jd_text.strip():
         jd_context = body.raw_jd_text.strip()[:4000]
 
-    settings = get_settings()
     name = content.basics.name or user.name or "候选人"
     if isinstance(llm, MockLLMProvider):
         top_proj = (
@@ -561,7 +566,8 @@ async def generate_resume_pitch(
         )
 
     try:
-        output = await llm.complete_structured(
+        pitch_provider, model = strong_target(llm)
+        output = await pitch_provider.complete_structured(
             [
                 {
                     "role": "system",
@@ -582,7 +588,7 @@ async def generate_resume_pitch(
                 },
             ],
             response_model=ResumePitchOutput,
-            model=settings.llm_model_strong,
+            model=model,
             temperature=0.35,
         )
         return _success(

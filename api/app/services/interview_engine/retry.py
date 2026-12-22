@@ -13,10 +13,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
 from app.core.responses import APIError
 from app.models import InterviewSession, InterviewTurn, MemorySource, User
-from app.providers.llm import LLMProvider, OpenAICompatibleProvider, create_llm_provider
+from app.providers.llm import (
+    LLMProvider,
+    OpenAICompatibleProvider,
+    create_llm_provider,
+    strong_target,
+)
 from app.services.interview_engine.mock_evidence import (
     memory_quote,
     persist_mock_interview_memory,
@@ -258,7 +262,7 @@ async def _generate_retry_question(
         return _anchored_question(turn)
     scenario = _SCENARIOS.get(turn.topic_key, _SCENARIOS[role])
     fallback = f"关于「{label}」，{scenario}"
-    model_provider = provider or create_llm_provider()
+    model_provider, model = strong_target(provider or create_llm_provider())
     context = json.dumps(
         {
             "考点": label,
@@ -290,7 +294,7 @@ async def _generate_retry_question(
                     },
                 ],
                 response_model=RetryQuestion,
-                model=get_settings().llm_model_strong,
+                model=model,
                 temperature=0.3,
                 max_retries=0,
             ),

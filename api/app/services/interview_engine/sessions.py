@@ -334,11 +334,8 @@ async def _question_slots(
         await generate_questions(
             unmatched_slots,
             recent_questions=recent_questions.prompts,
-            provider=(
-                ProfiledLLMProvider(resolved_llm, get_settings())
-                if resolved_llm is not None
-                else None
-            ),
+            provider=resolved_llm.provider if resolved_llm else None,
+            model=resolved_llm.model_strong if resolved_llm else None,
         )
         if unmatched_slots
         else []

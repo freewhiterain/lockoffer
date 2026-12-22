@@ -175,164 +175,165 @@ export function JobEditor({
   return (
     <Dialog title={job ? "编辑岗位" : "收集岗位"} wide onClose={() => !action.busy && close()}>
       <form className="stack" onSubmit={submit}>
-        {!job && (
-          <div className={"tabs " + css.modes} role="group" aria-label="收集方式">
-            {(Object.keys(modes) as Mode[]).map((id) => (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={mode === id}
-                disabled={action.busy}
-                onClick={() => {
-                  setMode(id);
-                  action.clear();
-                }}
-              >
-                {modes[id]}
-              </button>
-            ))}
-          </div>
-        )}
-        {mode === "manual" && (
-          <>
-            <div className={css.grid}>
-              {Object.entries(titles).map(([key, title]) => {
-                const field = key as keyof typeof titles;
-                const required = field === "company" || field === "title";
-                return (
-                  <label key={field} className="field">
-                    {title}
-                    <input
-                      data-initial-focus={field === "company" ? "" : undefined}
-                      required={required}
-                      value={draft[field] ?? ""}
-                      maxLength={required ? 120 : 60}
-                      onChange={(e) => setDraft({ ...draft, [field]: e.target.value })}
-                    />
-                  </label>
-                );
-              })}
-              <label className="field">
-                职位方向
-                <select
-                  value={draft.role_category}
-                  onChange={(e) => setDraft({ ...draft, role_category: e.target.value })}
+        <fieldset disabled={action.busy} aria-busy={action.busy} className="stack">
+          {!job && (
+            <div className={"tabs " + css.modes} role="group" aria-label="收集方式">
+              {(Object.keys(modes) as Mode[]).map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={mode === id}
+                  onClick={() => {
+                    setMode(id);
+                    action.clear();
+                  }}
                 >
-                  <option value="unspecified">未指定</option>
-                  {!roleKnown && draft.role_category !== "unspecified" && (
-                    <option>{draft.role_category}</option>
-                  )}
-                  {ROLE_OPTIONS.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                用工类型
-                <select
-                  value={draft.employment_type}
-                  onChange={(e) => setDraft({ ...draft, employment_type: e.target.value })}
-                >
-                  {Object.entries(employment).map(([key, label]) => (
-                    <option key={key} value={key}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  {modes[id]}
+                </button>
+              ))}
             </div>
-            <Requirements
-              rows={draft.parsed_requirements}
-              change={(rows) => setDraft({ ...draft, parsed_requirements: rows })}
-            />
-          </>
-        )}
-        {job ? (
-          <>
-            <details className={css.disclosure}>
-              <summary>招聘原文</summary>
-              <p className={css.prose}>{job.raw_text}</p>
-            </details>
-            {proposal && (
-              <div className={css.soft}>
-                {Object.keys(proposal).length ? (
-                  <>
-                    <strong>建议调整的字段</strong>
-                    {Object.entries(proposal).map(([key, value]) => (
-                      <p key={key}>
-                        {
-                          {
-                            ...titles,
-                            role_category: "职位方向",
-                            employment_type: "用工类型",
-                            parsed_requirements: "岗位要求",
-                          }[key as keyof JobFields]
-                        }
-                        　
-                        {Array.isArray(value)
-                          ? value.map((r) => r.text).join("、")
-                          : value == null
-                            ? "未填写"
-                            : key === "role_category"
-                              ? (ROLE_OPTIONS.find((option) => option.value === value)?.label ?? value)
-                              : key === "employment_type"
-                                ? (employment[value] ?? value)
-                                : value}
-                      </p>
+          )}
+          {mode === "manual" && (
+            <>
+              <div className={css.grid}>
+                {Object.entries(titles).map(([key, title]) => {
+                  const field = key as keyof typeof titles;
+                  const required = field === "company" || field === "title";
+                  return (
+                    <label key={field} className="field">
+                      {title}
+                      <input
+                        data-initial-focus={field === "company" ? "" : undefined}
+                        required={required}
+                        value={draft[field] ?? ""}
+                        maxLength={required ? 120 : 60}
+                        onChange={(e) => setDraft({ ...draft, [field]: e.target.value })}
+                      />
+                    </label>
+                  );
+                })}
+                <label className="field">
+                  职位方向
+                  <select
+                    value={draft.role_category}
+                    onChange={(e) => setDraft({ ...draft, role_category: e.target.value })}
+                  >
+                    <option value="unspecified">未指定</option>
+                    {!roleKnown && draft.role_category !== "unspecified" && (
+                      <option>{draft.role_category}</option>
+                    )}
+                    {ROLE_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
                     ))}
-                    <button
-                      type="button"
-                      className="button secondary"
-                      onClick={() => {
-                        setDraft({ ...draft, ...proposal });
-                        setProposal(undefined);
-                      }}
-                    >
-                      填入表单，保存后生效
-                    </button>
-                  </>
-                ) : (
-                  <span>没有新的调整建议。</span>
-                )}
+                  </select>
+                </label>
+                <label className="field">
+                  用工类型
+                  <select
+                    value={draft.employment_type}
+                    onChange={(e) => setDraft({ ...draft, employment_type: e.target.value })}
+                  >
+                    {Object.entries(employment).map(([key, label]) => (
+                      <option key={key} value={key}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
-            )}
-          </>
-        ) : mode === "link" ? (
-          <label className="field">
-            招聘链接
-            <input
-              data-initial-focus
-              required
-              type="url"
-              maxLength={2048}
-              pattern="https?://.+"
-              placeholder="https://"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-            />
-          </label>
-        ) : (
-          <label className="field">
-            岗位描述
-            <textarea
-              data-initial-focus={mode === "paste" ? "" : undefined}
-              rows={mode === "manual" ? 4 : 9}
-              value={raw}
-              maxLength={40000}
-              required
-              minLength={mode === "manual" ? 1 : 30}
-              onChange={(e) => setRaw(e.target.value)}
-              placeholder={
-                mode === "manual"
-                  ? "记录职责和招聘要求"
-                  : "粘贴至少 30 字的招聘原文，包含公司、职位和岗位要求"
-              }
-            />
-            <span className="muted">{raw.length.toLocaleString()} / 40,000</span>
-          </label>
-        )}
+              <Requirements
+                rows={draft.parsed_requirements}
+                change={(rows) => setDraft({ ...draft, parsed_requirements: rows })}
+              />
+            </>
+          )}
+          {job ? (
+            <>
+              <details className={css.disclosure}>
+                <summary>招聘原文</summary>
+                <p className={css.prose}>{job.raw_text}</p>
+              </details>
+              {proposal && (
+                <div className={css.soft}>
+                  {Object.keys(proposal).length ? (
+                    <>
+                      <strong>建议调整的字段</strong>
+                      {Object.entries(proposal).map(([key, value]) => (
+                        <p key={key}>
+                          {
+                            {
+                              ...titles,
+                              role_category: "职位方向",
+                              employment_type: "用工类型",
+                              parsed_requirements: "岗位要求",
+                            }[key as keyof JobFields]
+                          }
+                        　
+                          {Array.isArray(value)
+                            ? value.map((r) => r.text).join("、")
+                            : value == null
+                              ? "未填写"
+                              : key === "role_category"
+                                ? (ROLE_OPTIONS.find((option) => option.value === value)?.label ?? value)
+                                : key === "employment_type"
+                                  ? (employment[value] ?? value)
+                                  : value}
+                        </p>
+                      ))}
+                      <button
+                        type="button"
+                        className="button secondary"
+                        onClick={() => {
+                          setDraft({ ...draft, ...proposal });
+                          setProposal(undefined);
+                        }}
+                      >
+                        填入表单，保存后生效
+                      </button>
+                    </>
+                  ) : (
+                    <span>没有新的调整建议。</span>
+                  )}
+                </div>
+              )}
+            </>
+          ) : mode === "link" ? (
+            <label className="field">
+              招聘链接
+              <input
+                data-initial-focus
+                required
+                type="url"
+                maxLength={2048}
+                pattern="https?://.+"
+                placeholder="https://"
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+              />
+            </label>
+          ) : (
+            <label className="field">
+              岗位描述
+              <textarea
+                data-initial-focus={mode === "paste" ? "" : undefined}
+                rows={mode === "manual" ? 4 : 9}
+                value={raw}
+                maxLength={40000}
+                required
+                minLength={mode === "manual" ? 1 : 30}
+                onChange={(e) => setRaw(e.target.value)}
+                placeholder={
+                  mode === "manual"
+                    ? "记录职责和招聘要求"
+                    : "粘贴至少 30 字的招聘原文，包含公司、职位和岗位要求"
+                }
+              />
+              <span className="muted">{raw.length.toLocaleString()} / 40,000</span>
+            </label>
+          )}
+        </fieldset>
         {action.error && <Notice>{action.error}</Notice>}
         <div className={css.actions}>
           {job && (

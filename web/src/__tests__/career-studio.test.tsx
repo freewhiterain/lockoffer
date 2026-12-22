@@ -63,7 +63,7 @@ function response(data: unknown, status = 200, code = 0, message = "") {
   return new Response(JSON.stringify({ data, code, message }), { status });
 }
 function mockApi(
-  handle: (path: string, method: string, data: unknown) => Response,
+  handle: (path: string, method: string, data: unknown) => Response | Promise<Response>,
 ) {
   const requests: { path: string; method: string; data: unknown }[] = [];
   vi.stubGlobal(
@@ -124,6 +124,45 @@ it.each([
   expect(window.location.search).toBe("?source=search");
   view.rerender(<JobsPage />);
   expect(await screen.findByRole("heading", { name: job.title })).toBeVisible();
+});
+
+it.each(["手动填写", "粘贴"])("%s提交期间锁定草稿，失败后保留内容并恢复编辑", async (mode) => {
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  const requests = mockApi((path, method) => {
+    if (path === "/applications/board") return response({ columns: [] });
+    return method === "POST" ? pending : response({ items: [], total: 0 });
+  });
+  render(<JobsPage />);
+  await screen.findByText("添加首个岗位");
+  click("收集岗位");
+  const manual = mode === "手动填写";
+  if (manual) {
+    click(mode);
+    fill("公司", job.company);
+    fill("职位", job.title);
+    click("添加要求");
+    fill("要求 1", "熟悉 React");
+    fill("技能 1", "React");
+  }
+  const raw = job.raw_text.repeat(5);
+  fill(/岗位描述/, raw);
+  click(manual ? "保存岗位" : "解析并保存");
+  const description = screen.getByLabelText(/岗位描述/);
+  expect(description).toBeDisabled();
+  if (manual) {
+    expect(screen.getByLabelText("职位")).toBeDisabled();
+    expect(screen.getByLabelText("要求 1")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "添加要求" })).toBeDisabled();
+  }
+  finish(response(null, 400, 40001, "提交失败，请修改后重试"));
+  await screen.findByRole("alert");
+  expect(description).toHaveValue(raw);
+  expect(description).toBeEnabled();
+  if (manual) expect(screen.getByLabelText("职位")).toHaveValue(job.title);
+  expect(requests.filter((r) => r.method === "POST")).toHaveLength(1);
 });
 
 it("新增岗位，保存要求并把对应岗位加入看板", async () => {

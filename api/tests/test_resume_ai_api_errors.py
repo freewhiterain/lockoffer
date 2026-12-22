@@ -616,3 +616,27 @@ async def test_pitch_replaces_unsupported_claims_or_editorial_asides(
     assert "负责核心模块" not in response.text
     assert "目标岗位" not in response.text
     provider.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "original, rewrite, unsupported",
+    [
+        ("使用压测脚本验证接口。", "编写压测脚本验证接口。", True),
+        ("没有开发测试工具。", "开发测试工具。", True),
+        ("参与项目交付。", "主导项目交付。", True),
+        ("自行编写了压测脚本。", "开发压测脚本。", False),
+        ("使用监控工具。", "我使用监控工具，未开发工具。", False),
+        ("实现订单缓存。", "实现订单缓存，并使用脚本压测。", False),
+    ],
+)
+def test_authorship_and_ownership_require_evidence(original, rewrite, unsupported):
+    assert resume_ai.adds_responsibility(original, rewrite) is unsupported
+
+
+async def test_review_drops_repeat_ownership_inflation(client, resume, db_session, review_upstream):
+    review_upstream.side_effect = [_review_response("主导订单系统开发。") for _ in range(2)]
+    response = await client.post(f"{RESUMES}/{resume['id']}/ai-review", json={})
+    assert response.status_code == 200
+    assert response.json()["data"]["suggestions"] == []
+    assert review_upstream.await_count == 2
+    await _unchanged(db_session, resume)

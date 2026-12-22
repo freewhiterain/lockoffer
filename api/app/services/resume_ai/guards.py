@@ -49,7 +49,7 @@ _RESUME_REVIEW_SYSTEM = "\n".join(
         "岗位要求和用户希望突出的方向不构成经历证据。明确否定的经验不得写成做过。",
         "3. 只调整已有事实的表达和顺序。不得根据技术常识补写具体场景、实现方式、验证过程或结果。",
         "例如只说做过测试时，不能推断覆盖了哪些故障、是否实际执行或通过。",
-        "材料没有明确分工时保留原来的角色和责任范围。",
+        "材料没有明确分工时保留原来的角色和责任范围。使用脚本或工具不代表本人编写、开发；参与不代表主导。",
         "4. 每条建议必须附带 evidence_quote（必须一字不差摘自简历原文或参考资料）。",
         "5. 严格按指定 JSON Schema 输出，不输出任何额外解释文本。",
         "",
@@ -155,6 +155,37 @@ def _unsupported_metrics(
     for match, key in _metrics(suggested_text):
         if key not in allowed:
             yield match
+
+
+_AUTHOR = re.compile(
+    r"(?:编写|撰写|开发|自研|自编|自己写|实现|设计|写了)(?:了|的|了一个|了一套)?"
+    r"(?:[a-zA-Z0-9+#. -]{1,32})?"
+    r"(?:自动化|性能|接口|数据|测试|压测|部署|监控|运维|构建|验证|分析|采集){0,3}"
+    r"(脚本|工具|插件)"
+)
+_LEAD = re.compile(r"主导|牵头|独立负责|全权负责")
+
+
+def _claims(text: str) -> set[str]:
+    claims = set()
+    for pattern in (_AUTHOR, _LEAD):
+        for match in pattern.finditer(text):
+            if re.search(
+                r"(?:并非|没有|并未|不是|未|不|无需)(?:本人|自己|亲自|我)?$", text[: match.start()]
+            ):
+                continue
+            claims.add(match[1] if pattern is _AUTHOR else "lead")
+    return claims
+
+
+def adds_responsibility(original: str, proposed: str, references: Sequence[str] = ()) -> bool:
+    """Catch explicit authorship and leadership upgrades, not general semantic equivalence."""
+    claimed = _claims(proposed)
+    if not claimed:
+        return False
+    for source in (original, *references):
+        claimed.difference_update(_claims(source))
+    return bool(claimed)
 
 
 def detect_fabricated_metrics(

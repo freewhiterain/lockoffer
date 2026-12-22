@@ -10,6 +10,7 @@ from app.providers.llm import LLMProvider, MockLLMProvider, create_llm_provider
 from app.schemas.resume import ResumeContent
 from app.schemas.resume_ai import ResumeAiReviewOutput, ResumeAiSuggestionDraft
 from app.services.resume_ai.guards import (
+    adds_responsibility,
     build_resume_review_messages,
     detect_fabricated_metrics,
     find_evidence_quote,
@@ -164,6 +165,10 @@ def _validate_candidates(
         # Metrics from another project or an uncited part of a document cannot
         # substantiate this bullet.
         reference_texts = [draft.evidence_quote] if source_id != path else []
+        if adds_responsibility(original, draft.suggested_text, reference_texts):
+            if not fallback:
+                needs_retry.append(draft)
+            continue
         fabricated = bool(
             detect_fabricated_metrics(original, draft.suggested_text, reference_texts)
         )
@@ -256,10 +261,10 @@ async def generate_resume_review(
                 {
                     "role": "user",
                     "content": (
-                        "上次输出含有编辑提示或未经证实的数字，请重新输出完整 JSON。"
+                        "请修正编辑提示、无依据的数字或职责，重新输出完整 JSON。"
                         "suggested_text 仅保留可核实的正文，补充建议只写入 reason，不留占位符。"
                         "请确保 evidence_quote 逐字来自目标原句或参考资料。"
-                        "每个数字必须出现在当前原句或该条建议引用的资料原文中。"
+                        "每个数字须有原句或引用依据。使用工具不等于开发工具，参与不等于主导。"
                     ),
                 }
             )

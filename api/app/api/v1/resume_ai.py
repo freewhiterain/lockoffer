@@ -50,6 +50,7 @@ from app.services.memory_recalculation import request_memory_recalculation
 from app.services.resume_ai.copy_proof import issue_proof, valid_proof
 from app.services.resume_ai.extractor import extract_resume_content
 from app.services.resume_ai.guards import (
+    adds_responsibility,
     detect_fabricated_metrics,
     get_bullet_text,
     normalize_bullet_path,
@@ -301,6 +302,8 @@ def _suggestion_rewrite(suggestion: ResumeAiSuggestion, edited_text: str | None)
     )
     if has_edit_marker(text):
         message = "改写中仍有编辑提示，请核实并替换或移除后再采纳。"
+    elif adds_responsibility(suggestion.original_text, text, references):
+        message = "原句和引用未说明这项职责，请核对分工后再采纳。"
     elif detect_fabricated_metrics(suggestion.original_text, text, references):
         message = "改写中有原句和引用未支持的数字。请移除该数字，或在简历正文中手动填写实测结果。"
     else:

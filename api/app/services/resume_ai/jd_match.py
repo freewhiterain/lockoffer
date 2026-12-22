@@ -20,7 +20,11 @@ from app.schemas.resume_ai import (
     JdUnresolvedItem,
 )
 from app.services.memory_engine.taxonomy import normalize_topic
-from app.services.resume_ai.guards import build_jd_match_messages, detect_fabricated_metrics
+from app.services.resume_ai.guards import (
+    adds_responsibility,
+    build_jd_match_messages,
+    detect_fabricated_metrics,
+)
 from app.services.resume_export import has_edit_marker
 
 _MAX_REQUIREMENTS = 40
@@ -113,7 +117,11 @@ def _rewrite(source: Evidence, decision: JdDecision) -> str | None:
     text = decision.suggested_rewrite
     if not source.editable or not text or text == source.text or len(text) > 1600:
         return None
-    if has_edit_marker(text) or detect_fabricated_metrics(source.text, text):
+    if (
+        has_edit_marker(text)
+        or detect_fabricated_metrics(source.text, text)
+        or adds_responsibility(source.text, text)
+    ):
         return None
     known = set(_IDENTIFIERS.findall(source.text.casefold()))
     if known.issuperset(_IDENTIFIERS.findall(text.casefold())):

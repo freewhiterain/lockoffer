@@ -154,7 +154,9 @@ describe("简历与模板", () => {
       ? failure("关联岗位不存在", 404) : undefined);
     render(<Create />);
     await screen.findByText("澄海 · 研发");
-    click("创建空白简历");
+    const create = screen.getByRole("button", { name: "创建空白简历" });
+    await waitFor(() => expect(create).toBeEnabled());
+    fireEvent.click(create);
     expect(await screen.findByRole("alert")).toHaveTextContent("关联岗位不存在");
     expect(screen.getByRole("button", { name: "创建空白简历" })).toBeDisabled();
     change("目标岗位", "");

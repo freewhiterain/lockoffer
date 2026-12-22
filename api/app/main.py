@@ -1,16 +1,15 @@
 from contextlib import asynccontextmanager
-from uuid import uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from starlette.types import ASGIApp
 
 from app.api.v1.router import api_v1_router
 from app.core.config import get_settings
+from app.core.http_metrics import HttpMetricsMiddleware
 from app.core.job_recovery import lifespan as job_lifespan
 from app.core.responses import APIError, error_response, success_response
 from app.providers.llm import live_grading_client
@@ -31,7 +30,13 @@ async def lifespan(app: FastAPI):
             await prepared_dictations.close()
 
 
-app = FastAPI(title="LockOffer API", version="0.1.0", lifespan=lifespan)
+class ObservedAPI(FastAPI):
+    def build_middleware_stack(self) -> ASGIApp:
+        # Capture the final 500 response generated outside normal user middleware, too.
+        return HttpMetricsMiddleware(super().build_middleware_stack())
+
+
+app = ObservedAPI(title="LockOffer API", version="0.1.0", lifespan=lifespan)
 app.include_router(api_v1_router, prefix="/api/v1")
 app.add_middleware(
     CORSMiddleware,
@@ -41,30 +46,6 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
     expose_headers=["Content-Disposition", "X-Resume-Pages", "X-Request-ID", "Server-Timing"],
 )
-
-
-class RequestIdMiddleware:
-    """Tag headers without re-streaming bodies or masking interrupted responses."""
-
-    def __init__(self, app: ASGIApp):
-        self.app = app
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
-        request_id = f"req_{uuid4().hex[:16]}"
-        scope.setdefault("state", {})["request_id"] = request_id
-
-        async def tag(message: Message) -> None:
-            if message["type"] == "http.response.start":
-                MutableHeaders(scope=message)["X-Request-ID"] = request_id
-            await send(message)
-
-        await self.app(scope, receive, tag)
-
-
-app.add_middleware(RequestIdMiddleware)
 
 
 @app.get("/api/v1/health")

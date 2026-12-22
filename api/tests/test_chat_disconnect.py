@@ -2,11 +2,13 @@
 
 import asyncio
 import json
+import logging
 
 import httpx
 import pytest
 
 from app.api.v1.chat import get_chat_llm
+from app.core.http_metrics import logger as http_logger
 from app.main import app
 from app.providers.llm import MockLLMProvider, OpenAICompatibleProvider
 
@@ -80,7 +82,7 @@ async def _history(client, path):
 
 @pytest.mark.parametrize("send_delta", [False, True], ids=["before-first-delta", "mid-reply"])
 async def test_chat_disconnect_cancels_upstream_and_allows_next_turn(
-    client, api_user, monkeypatch, send_delta
+    client, api_user, monkeypatch, send_delta, caplog
 ):
     thread = await client.post("/api/v1/chat/threads", json={})
     assert thread.status_code == 201
@@ -95,7 +97,14 @@ async def test_chat_disconnect_cancels_upstream_and_allows_next_turn(
             http_client=upstream,
         )
         monkeypatch.setitem(app.dependency_overrides, get_chat_llm, lambda: llm)
-        await _disconnect(client.build_request("POST", path, json={"content": "介绍索引"}), stream)
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger=http_logger.name):
+            await _disconnect(
+                client.build_request("POST", path, json={"content": "介绍索引"}), stream
+            )
+        (entry,) = [r.http for r in caplog.records if r.name == http_logger.name]
+        assert entry["outcome"] == "disconnected" and entry["status"] == 200
+        assert (entry["first_body_ms"] is not None) == send_delta
         assert stream.cancelled and stream.closed
 
     assert await _history(client, path) == [("user", "介绍索引")]

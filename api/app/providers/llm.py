@@ -15,6 +15,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.core.config import Settings, get_settings
 from app.models import User
+from app.providers.model_metrics import ModelAttempt, measure_attempt
 
 ChatMessage = dict[str, str]
 ModelT = TypeVar("ModelT", bound=BaseModel)
@@ -209,10 +210,11 @@ class _StreamChoice(BaseModel):
 
 class _StreamChunk(BaseModel):
     choices: list[_StreamChoice]
+    usage: Any = None
     error: None = None
 
 
-async def _stream_text(lines: AsyncIterator[str]) -> AsyncIterator[str]:
+async def _stream_text(lines: AsyncIterator[str], attempt: ModelAttempt) -> AsyncIterator[str]:
     stopped = False
     async for line in lines:
         if not line.startswith("data:"):
@@ -221,12 +223,15 @@ async def _stream_text(lines: AsyncIterator[str]) -> AsyncIterator[str]:
         if data == "[DONE]":
             return
         chunk = _StreamChunk.model_validate_json(data)
+        attempt.observe_usage(chunk.usage)
         if not chunk.choices:  # Usage-only frame
             continue
         choice = chunk.choices[0]
         if choice.delta and choice.delta.content:
             if stopped:
                 raise ValueError("Unexpected text after end of completion")
+            if attempt.first_text_ms is None:
+                attempt.first_text_ms = attempt.elapsed()
             yield choice.delta.content
         stopped |= choice.finish_reason == "stop"
     # Some gateways close immediately after a final stop frame.
@@ -308,6 +313,8 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
         }
         if stream:
             payload["stream"] = True
+            if self._base_url in _DEEPSEEK_ENDPOINTS:
+                payload["stream_options"] = {"include_usage": True}
         if structured:
             payload["response_format"] = {"type": "json_object"}
         effort = self._reasoning_effort
@@ -328,14 +335,35 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
         temperature: float = 0.2,
     ) -> str:
         payload = self._payload(messages, model=model, temperature=temperature)
-        async with self._client() as client:
-            response = await client.post(
-                f"{self._base_url}/chat/completions",
-                headers=self._headers(),
-                json=payload,
-            )
-        response.raise_for_status()
-        return self._extract_content(response.json())
+        return await self._request_content(payload, "complete")
+
+    def _metric_model(self, payload: dict[str, Any]) -> str:
+        # A custom deployment name may contain identifying information.
+        if self._base_url in _DEEPSEEK_ENDPOINTS:
+            if payload["model"] in (
+                "deepseek-flash",
+                "deepseek-pro",
+                "deepseek-chat",
+                "deepseek-reasoner",
+            ):
+                return payload["model"]
+            return "deepseek"
+        return "other"
+
+    async def _request_content(self, payload: dict[str, Any], operation: str) -> str:
+        with measure_attempt(operation, self._metric_model(payload)) as attempt:
+            async with self._client() as client:
+                response = await client.post(
+                    f"{self._base_url}/chat/completions",
+                    headers=self._headers(),
+                    json=payload,
+                )
+            attempt.status = response.status_code
+            response.raise_for_status()
+            data = response.json()
+            if isinstance(data, dict):
+                attempt.observe_usage(data.get("usage"))
+            return self._extract_content(data)
 
     async def _complete_response(
         self,
@@ -348,14 +376,7 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
         if not structured:
             return await self.complete(messages, model=model, temperature=temperature)
         payload = self._payload(messages, model=model, temperature=temperature, structured=True)
-        async with self._client() as client:
-            response = await client.post(
-                f"{self._base_url}/chat/completions",
-                headers=self._headers(),
-                json=payload,
-            )
-        response.raise_for_status()
-        return self._extract_content(response.json())
+        return await self._request_content(payload, "structured")
 
     @staticmethod
     def _extract_content(payload: Mapping[str, Any]) -> str:
@@ -375,16 +396,18 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
         temperature: float = 0.2,
     ) -> AsyncIterator[str]:
         payload = self._payload(messages, model=model, temperature=temperature, stream=True)
-        async with self._client() as client:
-            async with client.stream(
-                "POST",
-                f"{self._base_url}/chat/completions",
-                headers=self._headers(),
-                json=payload,
-            ) as response:
-                response.raise_for_status()
-                async for text in _stream_text(response.aiter_lines()):
-                    yield text
+        with measure_attempt("stream", self._metric_model(payload)) as attempt:
+            async with self._client() as client:
+                async with client.stream(
+                    "POST",
+                    f"{self._base_url}/chat/completions",
+                    headers=self._headers(),
+                    json=payload,
+                ) as response:
+                    attempt.status = response.status_code
+                    response.raise_for_status()
+                    async for text in _stream_text(response.aiter_lines(), attempt):
+                        yield text
 
 
 def create_llm_provider(

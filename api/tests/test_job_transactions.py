@@ -96,6 +96,130 @@ async def test_recovery_skips_active_worker_and_resumes_cancelled_one(pending, m
         assert await reader.scalar(select(func.count()).select_from(MemoryObservation)) == 1
 
 
+async def test_recovery_passes_a_slow_job_even_across_a_page_boundary(pending, monkeypatch):
+    factory, job, _ = pending
+    async with factory.begin() as db:
+        db.add_all(
+            AsyncJob(user_id=job.user_id, job_type="memory_recompute", status="pending")
+            for _ in range(64)
+        )
+        ids = (await db.scalars(select(AsyncJob.id).order_by(AsyncJob.id))).all()
+    blocked = asyncio.Event()
+    last = asyncio.Event()
+    release = asyncio.Event()
+    seen = []
+
+    async def process(db, row, report):
+        seen.append(row.id)
+        if row.id == ids[0]:
+            blocked.set()
+            await release.wait()
+        elif row.id == ids[-1]:
+            last.set()
+        return {}
+
+    monkeypatch.setattr(jobs, "_run_job", process)
+    recovery = asyncio.create_task(recover_jobs(factory))
+    try:
+        await asyncio.wait_for(blocked.wait(), 3)
+        await asyncio.wait_for(last.wait(), 5)
+    finally:
+        release.set()
+        await recovery
+    assert sorted(seen) == ids
+
+
+async def test_recovery_and_dispatch_share_capacity_before_opening_sessions(pending, monkeypatch):
+    factory, job, _ = pending
+    async with factory.begin() as db:
+        rows = [
+            AsyncJob(user_id=job.user_id, job_type="memory_recompute", status="pending")
+            for _ in range(3)
+        ]
+        db.add_all(rows)
+    release = asyncio.Event()
+    full = asyncio.Event()
+    reached = []
+
+    async def process(db, row, report):
+        reached.append(row.id)
+        if len(reached) == 4:
+            full.set()
+        await release.wait()
+        return {}
+
+    monkeypatch.setattr(jobs, "_run_job", process)
+    opened = []
+
+    def tracked_factory():
+        opened.append(True)
+        return factory()
+
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        tasks.create_task(recover_jobs(factory))
+        await full.wait()
+        waiting = [
+            tasks.create_task(jobs.execute_async_job(uuid4(), session_factory=tracked_factory))
+            for _ in range(12)
+        ]
+        await asyncio.sleep(0)
+        assert not opened
+        waiting[0].cancel()
+        release.set()
+    assert len(opened) == 11
+    assert set(reached) == {job.id, *(row.id for row in rows)}
+
+
+async def test_recovery_does_not_cancel_other_jobs_on_claim_failure(monkeypatch, caplog):
+    from app.core import job_recovery
+
+    interrupted, healthy = uuid4(), uuid4()
+    started = asyncio.Event()
+    finished = []
+
+    async def queued(factory):
+        yield interrupted
+        yield healthy
+
+    async def process(job_id, **kwargs):
+        if job_id == interrupted:
+            await started.wait()
+            raise RuntimeError("sensitive upstream message")
+        started.set()
+        await asyncio.sleep(0.01)
+        finished.append(job_id)
+
+    monkeypatch.setattr(job_recovery, "_unfinished", queued)
+    monkeypatch.setattr(job_recovery, "execute_async_job", process)
+    await asyncio.wait_for(recover_jobs(), timeout=3)
+    assert finished == [healthy]
+    assert "RuntimeError" in caplog.text and "sensitive" not in caplog.text
+
+
+async def test_failure_keeps_transaction_lock_until_failure_is_published(pending, monkeypatch):
+    factory, job, _ = pending
+    transactions = []
+    record = jobs._record_failure
+
+    async def fail(db, row, report):
+        transactions.append(await db.scalar(select(func.txid_current())))
+        await report(31)
+        raise RuntimeError("private")
+
+    async def observe(db, *args):
+        transactions.append(await db.scalar(select(func.txid_current())))
+        await record(db, *args)
+
+    monkeypatch.setattr(jobs, "_run_job", fail)
+    monkeypatch.setattr(jobs, "_record_failure", observe)
+    await jobs.execute_async_job(job.id, session_factory=factory)
+    assert len(transactions) == 2 and transactions[0] == transactions[1]
+    async with factory() as reader:
+        failed = await reader.get(AsyncJob, job.id)
+        assert failed.progress == 31 and failed.status == "failed"
+        assert "private" not in failed.error_message
+
+
 _WORKER = """
 import asyncio, sys
 from uuid import UUID

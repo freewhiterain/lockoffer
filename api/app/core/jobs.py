@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from uuid import UUID
+from weakref import WeakValueDictionary
 
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import TimeoutError as PoolTimeout
@@ -17,6 +18,18 @@ from app.services.memory_engine.recompute import recompute_user_memory
 from app.services.rag import indexer
 
 SessionFactory = async_sessionmaker[AsyncSession]
+
+# Reserve connections for HTTP traffic and the independent progress reporter.
+# A Uvicorn worker runs one loop. Do not bind subsequent loops to the first one.
+JOB_CONCURRENCY = 4
+_limits: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakValueDictionary()
+
+
+def _job_slots() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    if (limit := _limits.get(loop)) is None:
+        limit = _limits[loop] = asyncio.Semaphore(JOB_CONCURRENCY)
+    return limit
 
 
 def _target_id(job: AsyncJob, field: str) -> UUID | None:
@@ -76,7 +89,12 @@ async def _run_job(db: AsyncSession, job: AsyncJob, progress: _JobProgress) -> d
 async def _record_failure(
     db: AsyncSession, job_id: UUID, error: Exception, recording: Recording | None
 ) -> None:
-    job = await db.scalar(select(AsyncJob).where(AsyncJob.id == job_id).with_for_update())
+    job = await db.scalar(
+        select(AsyncJob)
+        .where(AsyncJob.id == job_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if job is None or job.status != "running":
         return
     # Partial output was rolled back. Never delete existing turns or invalidate
@@ -176,7 +194,7 @@ async def execute_async_job(
     *,
     session_factory: SessionFactory = AsyncSessionLocal,
 ) -> None:
-    async with session_factory() as db:
+    async with _job_slots(), session_factory() as db:
         claimed = await db.scalar(
             update(AsyncJob)
             .where(AsyncJob.id == job_id, AsyncJob.status == "pending")
@@ -195,12 +213,17 @@ async def execute_async_job(
 
         progress = _JobProgress(session_factory, job)
         try:
-            job.result = await _run_job(db, job, progress)
-            job.status = "succeeded" if job.job_type == "doc_index" else "completed"
-            job.progress = 100
-            job.error_message = None
+            # An ordinary business error must not release ownership between
+            # rolling back partial writes and recording failure.
+            async with db.begin_nested():
+                job.result = await _run_job(db, job, progress)
+                job.status = "succeeded" if job.job_type == "doc_index" else "completed"
+                job.progress = 100
+                job.error_message = None
             await db.commit()
         except Exception as error:
-            await db.rollback()
-            if await _owns_job(db, job_id):
-                await _record_failure(db, job_id, error, progress.recording)
+            if not db.is_active:
+                await db.rollback()
+                if not await _owns_job(db, job_id):
+                    return
+            await _record_failure(db, job_id, error, progress.recording)

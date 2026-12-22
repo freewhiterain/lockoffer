@@ -1,3 +1,4 @@
+import asyncio
 import json
 import math
 import wave
@@ -15,6 +16,7 @@ from app.providers.embedding import (
     create_embedding_provider,
 )
 from app.providers.llm import (
+    MODEL_CAPACITY,
     MockLLMProvider,
     OpenAICompatibleProvider,
     StructuredOutputError,
@@ -304,3 +306,77 @@ def test_storage_factory_selects_local_provider(tmp_path: Path) -> None:
     settings = Settings(storage_provider="local", local_storage_dir=tmp_path, _env_file=None)
 
     assert isinstance(create_storage_provider(settings), LocalStorageProvider)
+
+
+def _chat_answer(text: str) -> httpx.Response:
+    return httpx.Response(200, json={"choices": [{"message": {"content": text}}]})
+
+
+@pytest.mark.asyncio
+async def test_corrections_share_one_wall_clock_budget():
+    attempts = 0
+
+    async def slow(request):
+        nonlocal attempts
+        attempts += 1
+        await asyncio.sleep(0.08)
+        return _chat_answer("invalid" if attempts == 1 else '{"answer":"ok","score":1}')
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(slow)) as client:
+        llm = OpenAICompatibleProvider(
+            base_url="https://example.test",
+            api_key="",
+            default_model="fake",
+            http_client=client,
+            timeout=0.13,
+        )
+        with pytest.raises(TimeoutError):
+            await llm.complete_structured([], response_model=Answer)
+    assert attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_model_capacity_shared_across_clients_and_released_on_cancellation():
+    capacity = MODEL_CAPACITY.size
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+    attempts = 0
+
+    async def block(request):
+        nonlocal attempts
+        attempts += 1
+        if attempts == capacity:
+            entered.set()
+        await resume.wait()
+        return _chat_answer("ok")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(block)) as client:
+
+        def provider(timeout=3):
+            return OpenAICompatibleProvider(
+                base_url="https://example.test",
+                api_key="",
+                default_model="fake",
+                http_client=client,
+                timeout=timeout,
+            )
+
+        active = [asyncio.create_task(provider().complete([])) for _ in range(capacity)]
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            async with asyncio.timeout(1):
+                with pytest.raises(TimeoutError):
+                    await anext(provider(0.04).stream([]))
+            assert attempts == capacity
+            active[0].cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await active[0]
+            extra = asyncio.create_task(provider().complete([]))
+            active.append(extra)
+            async with asyncio.timeout(1):
+                while attempts != capacity + 1:
+                    await asyncio.sleep(0.001)
+        finally:
+            resume.set()
+            await asyncio.gather(*active, return_exceptions=True)
+        assert extra.result() == "ok"

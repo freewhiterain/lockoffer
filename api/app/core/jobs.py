@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from uuid import UUID
-from weakref import WeakValueDictionary
 
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.capacity import Capacity
 from app.core.database import AsyncSessionLocal
 from app.models import AsyncJob, InterviewSession, LibraryDocument
 from app.services.interview_engine import audio_review
@@ -22,14 +22,7 @@ SessionFactory = async_sessionmaker[AsyncSession]
 # Reserve connections for HTTP traffic and the independent progress reporter.
 # A Uvicorn worker runs one loop. Do not bind subsequent loops to the first one.
 JOB_CONCURRENCY = 4
-_limits: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakValueDictionary()
-
-
-def _job_slots() -> asyncio.Semaphore:
-    loop = asyncio.get_running_loop()
-    if (limit := _limits.get(loop)) is None:
-        limit = _limits[loop] = asyncio.Semaphore(JOB_CONCURRENCY)
-    return limit
+_job_capacity = Capacity(JOB_CONCURRENCY)
 
 
 def _target_id(job: AsyncJob, field: str) -> UUID | None:
@@ -194,7 +187,7 @@ async def execute_async_job(
     *,
     session_factory: SessionFactory = AsyncSessionLocal,
 ) -> None:
-    async with _job_slots(), session_factory() as db:
+    async with _job_capacity.slot(), session_factory() as db:
         claimed = await db.scalar(
             update(AsyncJob)
             .where(AsyncJob.id == job_id, AsyncJob.status == "pending")

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections import deque
@@ -13,6 +14,7 @@ from urllib.parse import urlparse
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from app.core.capacity import Capacity
 from app.core.config import Settings, get_settings
 from app.models import User
 from app.providers.model_metrics import ModelAttempt, measure_attempt
@@ -21,6 +23,7 @@ ChatMessage = dict[str, str]
 ModelT = TypeVar("ModelT", bound=BaseModel)
 # Leave time for the database write before a 30-second evaluation lease expires.
 GRADING_TIMEOUT_SECONDS = 22.0
+MODEL_CAPACITY = Capacity(16)
 _DEEPSEEK_ENDPOINTS = {"https://api.deepseek.com", "https://api.deepseek.com/v1"}
 
 
@@ -93,6 +96,8 @@ def _strip_json_fences(raw: str) -> str:
 
 
 class _StructuredOutputMixin:
+    _timeout: float = 90.0
+
     async def complete_structured(
         self,
         messages: Sequence[Mapping[str, str]],
@@ -118,13 +123,18 @@ class _StructuredOutputMixin:
 
         retries = min(max(max_retries, 0), 2)
         last_error: Exception | None = None
+        deadline = asyncio.get_running_loop().time() + self._timeout
         for attempt in range(retries + 1):
-            response = await self._complete_response(
-                request_messages,
-                model=model,
-                temperature=temperature,
-                structured=True,
-            )
+            # Backpressure and all schema corrections share the initial deadline.
+            if asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError("Structured output deadline exceeded")
+            async with asyncio.timeout_at(deadline):
+                response = await self._complete_response(
+                    request_messages,
+                    model=model,
+                    temperature=temperature,
+                    structured=True,
+                )
             try:
                 payload = json.loads(_strip_json_fences(response))
                 return response_model.model_validate(payload)
@@ -335,7 +345,8 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
         temperature: float = 0.2,
     ) -> str:
         payload = self._payload(messages, model=model, temperature=temperature)
-        return await self._request_content(payload, "complete")
+        async with asyncio.timeout(self._timeout):
+            return await self._request_content(payload, "complete")
 
     def _metric_model(self, payload: dict[str, Any]) -> str:
         # A custom deployment name may contain identifying information.
@@ -352,7 +363,7 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
 
     async def _request_content(self, payload: dict[str, Any], operation: str) -> str:
         with measure_attempt(operation, self._metric_model(payload)) as attempt:
-            async with self._client() as client:
+            async with MODEL_CAPACITY.slot(wait=self._timeout), self._client() as client:
                 response = await client.post(
                     f"{self._base_url}/chat/completions",
                     headers=self._headers(),
@@ -397,7 +408,7 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
     ) -> AsyncIterator[str]:
         payload = self._payload(messages, model=model, temperature=temperature, stream=True)
         with measure_attempt("stream", self._metric_model(payload)) as attempt:
-            async with self._client() as client:
+            async with MODEL_CAPACITY.slot(wait=self._timeout), self._client() as client:
                 async with client.stream(
                     "POST",
                     f"{self._base_url}/chat/completions",

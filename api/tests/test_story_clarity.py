@@ -104,7 +104,10 @@ def test_ambiguous_or_non_project_evidence_is_excluded():
     )
 
 
-@pytest.mark.parametrize("reply", ["我不知道", "请换下一题", "我不想补充了", "我放弃了"])
+@pytest.mark.parametrize(
+    "reply",
+    ["我不知道", "请换下一题", "我不想补充了", "我放弃了", "我没有补充了。", "请跳过这个追问。"],
+)
 def test_declining_is_not_evidence_of_unclear_expression(reply):
     assert _verified([FIRST | {"quote": reply}], replies=[REPLIES[0], reply, REPLIES[2]]) == []
 

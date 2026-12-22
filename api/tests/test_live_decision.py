@@ -195,6 +195,12 @@ def test_local_hints_obey_the_same_boundaries_as_live_questions(text, hint, expe
         "余下那一栏我就不答了，咱们换下一题吧。",
         "剩下这位我不做判断了，请问下一题。",
         "这道题我确实不会，请跳过。",
+        "我没有补充了。",
+        "请跳过这个追问。",
+        "这道题没什么要补充的了，下一题吧。",
+        "我没别的要补充了。",
+        "这个追问我先跳过。",
+        "不再补充了。",
     ],
 )
 def test_explicit_end_overrides_a_proposed_followup(reply):
@@ -209,6 +215,9 @@ def test_explicit_end_overrides_a_proposed_followup(reply):
         "跳过空行，进入下一题。",
         "暂时不清楚，但能先看日志。",
         "不要换下一题。",
+        "我没有补充了，但数据库用了唯一索引。",
+        "这个追问我先跳过校验步骤，讲一下缓存。",
+        "请跳过这个追问中的示例数据。",
     ],
 )
 def test_discussing_a_skip_is_not_a_request_to_end(reply):

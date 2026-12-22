@@ -519,3 +519,76 @@ async def test_accept_rechecks_library_quote_but_reject_does_not(
     rejected = await client.post(path, json={"action": "reject"})
     assert rejected.status_code == 200
     await _unchanged(db_session, resume, [(draft.id, "rejected", "rewrite")])
+
+
+@pytest.mark.parametrize("case", ["valid", "edited_report", "expired", "job", "resume"])
+async def test_copy_reuses_only_verified_current_match(
+    client, resume, job_id, db_session, provider, case, monkeypatch
+):
+    from app.services.resume_ai import copy_proof
+
+    def complete(messages, *, response_model, **kwargs):
+        return response_model.model_validate(
+            {
+                "decisions": [
+                    {
+                        "requirement_id": 1,
+                        "status": "needs_clarification",
+                        "evidence_id": 1,
+                        "quote": LINE,
+                        "reason": "需核实范围",
+                        "suggested_rewrite": "实现订单系统 Redis 缓存。",
+                    }
+                ]
+            }
+        )
+
+    provider.side_effect = complete
+    path = f"{RESUMES}/{resume['id']}"
+    review = await client.post(path + "/jd-match", json={"job_id": job_id})
+    assert review.status_code == 200
+    report = review.json()["data"]
+    assert report["copy_proof"]
+    if case == "edited_report":
+        report["summary_note"] = "修改内容"
+    elif case == "expired":
+        later = copy_proof.time() + 901
+        monkeypatch.setattr(copy_proof, "time", lambda: later)
+    elif case == "job":
+        await db_session.execute(update(JobDescription).values(raw_text=JD + "要求发生变化"))
+    elif case == "resume":
+        await db_session.execute(update(Resume).values(version=2))
+    await db_session.commit()
+    response = await client.post(
+        path + "/create-tailored-copy", json={"job_id": job_id, "previous_match": report}
+    )
+    provider.assert_awaited_once()
+    if case != "valid":
+        _error(response, 409, 40901)
+        assert (await db_session.scalars(select(Resume.id))).all() == [UUID(resume["id"])]
+        return
+    assert response.status_code == 201, response.text
+    result = response.json()["data"]
+    assert result["resume"]["id"] != resume["id"]
+    assert result["jd_match"]["summary_note"] == report["summary_note"]
+    assert "copy_proof" not in result["jd_match"]
+    [original] = report["needs_clarification"]
+    [copy] = result["jd_match"]["needs_clarification"]
+    assert original["suggestion_id"] and copy["suggestion_id"] != original["suggestion_id"]
+    assert copy["suggested_rewrite"] == original["suggested_rewrite"]
+
+
+@pytest.mark.parametrize("action", ["jd-match", "create-tailored-copy"])
+async def test_changed_job_during_analysis_leaves_no_writes(
+    client, resume, job_id, db_session, provider, action
+):
+    async def edit_job(messages, *, response_model, **kwargs):
+        await db_session.execute(update(JobDescription).values(raw_text=JD + "已经调整"))
+        return response_model.model_validate({"decisions": []})
+
+    provider.side_effect = edit_job
+    path = f"{RESUMES}/{resume['id']}/{action}"
+    response = await client.post(path, json={"job_id": job_id})
+    _error(response, 409, 40901)
+    provider.assert_awaited_once()
+    await _unchanged(db_session, resume)

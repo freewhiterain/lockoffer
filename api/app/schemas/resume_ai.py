@@ -111,8 +111,19 @@ class JdPrepareBody(StrictAiModel):
     topic_key: str = Field(min_length=3, max_length=80)
 
 
+class PreviousClarification(JdClarificationItem):
+    # A copy gets its own pending suggestions. Never import IDs from the original.
+    suggestion_id: UUID | None = Field(default=None, exclude=True)
+
+
+class PreviousMatch(JdMatchOutput):
+    copy_proof: str = Field(pattern=r"^[0-9]{1,12}\.[0-9a-f]{64}$")
+    needs_clarification: list[PreviousClarification] = Field(max_length=40)
+
+
 class CreateTailoredCopyBody(StrictAiModel):
     job_id: UUID
+    previous_match: PreviousMatch | None = None
 
 
 class ImportedResumeContent(StrictAiModel):

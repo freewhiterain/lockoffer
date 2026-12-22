@@ -16,6 +16,7 @@ from app.api.v1.resumes import (
     _create_document,
     _owned_resume,
     _refresh_document,
+    _require_version,
     _resume_data,
     _resume_plain_text,
     _validate_job_owner,
@@ -42,11 +43,13 @@ from app.schemas.resume_ai import (
     CreateTailoredCopyBody,
     JdClarificationItem,
     JdMatchBody,
+    JdMatchOutput,
     JdPrepareBody,
     ResumeAiDecisionBody,
     ResumeAiReviewBody,
 )
 from app.services.memory_recalculation import request_memory_recalculation
+from app.services.resume_ai.copy_proof import issue_proof, valid_proof
 from app.services.resume_ai.extractor import extract_resume_content
 from app.services.resume_ai.guards import (
     detect_fabricated_metrics,
@@ -196,9 +199,11 @@ async def _check_evidence(db, user_id: UUID, suggestion: ResumeAiSuggestion) -> 
 
 
 async def _unchanged_resume(
-    db, resume_id: UUID, user_id: UUID, version: int, job_id: UUID | None
+    db, resume_id: UUID, user_id: UUID, version: int, job_id: UUID | None, *, copying: bool = False
 ) -> Resume:
     resume = await _owned_resume(db, resume_id, user_id, lock=True)
+    if copying:
+        _require_version(resume.version, version)
     if resume.version != version or resume.target_job_id != job_id:
         raise APIError(409, 40901, "分析期间简历或目标岗位已变更，请重新分析")
     return resume
@@ -364,13 +369,59 @@ async def decide_resume_suggestion(
     )
 
 
-async def _get_jd_text(db, *, job_id: UUID, user_id: UUID) -> tuple[JobDescription, str]:
-    job = await db.scalar(
-        select(JobDescription).where(JobDescription.id == job_id, JobDescription.user_id == user_id)
+async def _get_jd_text(
+    db, *, job_id: UUID, user_id: UUID, lock: bool = False
+) -> tuple[JobDescription, str]:
+    stmt = select(JobDescription).where(
+        JobDescription.id == job_id, JobDescription.user_id == user_id
     )
+    if lock:
+        stmt = stmt.with_for_update(read=True).execution_options(populate_existing=True)
+    job = await db.scalar(stmt)
     if job is None:
         raise APIError(404, 40401, "目标岗位不存在")
     return job, job.raw_text
+
+
+async def _match_snapshot(
+    db,
+    user: CurrentUser,
+    resume_id: UUID,
+    body: JdMatchBody | CreateTailoredCopyBody,
+    llm: ResumeLlm,
+) -> tuple[Resume, JobDescription | None, JdMatchOutput]:
+    user_id = user.id
+    copying = isinstance(body, CreateTailoredCopyBody)
+    previous = body.previous_match if copying else None
+    resume = await _owned_resume(db, resume_id, user_id, lock=previous is not None)
+    version, target = resume.version, resume.target_job_id
+    if body.job_id is not None:
+        job, raw = await _get_jd_text(
+            db, job_id=body.job_id, user_id=user_id, lock=previous is not None
+        )
+        if previous is not None:
+            if not valid_proof(user, resume, job, previous):
+                raise APIError(409, 40901, "岗位分析已失效，请重新分析后再创建副本")
+            return (
+                resume,
+                job,
+                JdMatchOutput.model_validate(previous.model_dump(exclude={"copy_proof"})),
+            )
+    else:
+        raw = body.raw_jd_text or ""
+    content = ResumeContent.model_validate(resume.content_json)
+    await db.commit()
+    try:
+        result = await analyze_jd_match(content, raw, provider=llm)
+    except Exception as error:
+        raise APIError(502, 50201, "JD 对照分析暂时不可用，请稍后重试") from error
+    resume = await _unchanged_resume(db, resume_id, user_id, version, target, copying=copying)
+    job = None
+    if body.job_id is not None:
+        job, current = await _get_jd_text(db, job_id=body.job_id, user_id=user_id, lock=True)
+        if current != raw:
+            raise APIError(409, 40901, "分析期间岗位要求已变更，请重新分析")
+    return resume, job, result
 
 
 async def _persist_clarification_suggestions(
@@ -412,17 +463,8 @@ async def match_resume_to_jd(
     db: Database,
     llm: ResumeLlm,
 ) -> dict[str, Any]:
-    resume = await _owned_resume(db, resume_id, user.id)
-    job: JobDescription | None = None
-    if body.job_id:
-        job, raw_jd_text = await _get_jd_text(db, job_id=body.job_id, user_id=user.id)
-    else:
-        raw_jd_text = body.raw_jd_text or ""
-    try:
-        content = ResumeContent.model_validate(resume.content_json)
-        result = await analyze_jd_match(content, raw_jd_text, provider=llm)
-    except Exception as error:
-        raise APIError(502, 50201, "JD 对照分析暂时不可用，请稍后重试") from error
+    resume, job, result = await _match_snapshot(db, user, resume_id, body, llm)
+    proof = {"copy_proof": issue_proof(user, resume, job, result)} if job is not None else {}
     clarifications = await _persist_clarification_suggestions(
         db,
         resume=resume,
@@ -433,6 +475,7 @@ async def match_resume_to_jd(
     return _success(
         request,
         {
+            **proof,
             **result.model_dump(mode="json", exclude={"needs_clarification"}),
             "needs_clarification": clarifications,
         },
@@ -498,13 +541,9 @@ async def create_tailored_resume_copy(
     llm: ResumeLlm,
     background_tasks: BackgroundTasks,
 ) -> dict[str, Any]:
-    original = await _owned_resume(db, resume_id, user.id)
-    job, raw_jd_text = await _get_jd_text(db, job_id=body.job_id, user_id=user.id)
+    original, job, result = await _match_snapshot(db, user, resume_id, body, llm)
+    assert job is not None
     content = ResumeContent.model_validate(original.content_json)
-    try:
-        result = await analyze_jd_match(content, raw_jd_text, provider=llm)
-    except Exception as error:
-        raise APIError(502, 50201, "JD 对照分析暂时不可用，请稍后重试") from error
     duplicate = Resume(
         user_id=user.id,
         title=f"{original.title[:90]} · {job.company[:20]} 定制版",

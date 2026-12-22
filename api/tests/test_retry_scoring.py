@@ -1,10 +1,15 @@
 import json
+from unittest.mock import AsyncMock
 
 import pytest
 
 from app.models import InterviewSession, InterviewTurn
 from app.providers.llm import MockLLMProvider
-from app.services.interview_engine.retry import _evaluate_retry, _generate_retry_question
+from app.services.interview_engine.retry import (
+    RetryQuestion,
+    _evaluate_retry,
+    _generate_retry_question,
+)
 from app.services.interview_engine.sessions import score_answer
 
 
@@ -119,3 +124,34 @@ async def test_unrelated_criteria_are_not_used_for_the_comparison(bank_turn, inv
     assert evaluation["same_scale"]["initial_score"] == score_answer(turn.answer_text)[0]
     assert evaluation["score"] == score_answer(answer)[0]
     assert "reference_answer" not in evaluation
+
+
+@pytest.mark.parametrize("invalid", [None, "unrelated", "copy", "timeout"])
+async def test_open_retry_accepts_specific_terms_and_falls_back_to_original_task(invalid):
+    from app.providers.llm import OpenAICompatibleProvider
+
+    session = InterviewSession(interview_type="tech_1")
+    question = "你会怎样权衡 RDB 和 AOF 之间的数据丢失窗口和恢复速度？"
+    turn = InterviewTurn(
+        topic_key="redis.persistence",
+        turn_index=1,
+        question_text=question,
+        answer_text="我不知道。",
+    )
+    provider = OpenAICompatibleProvider(
+        base_url="https://example.test", api_key="", default_model="test"
+    )
+    variant = "如果 RDB 和 AOF 同时开启，重启时应该怎么读取数据？"
+    llm_question = {
+        "unrelated": "如果订单表需要增加一个新的索引，你打算如何设计并验证效果？",
+        "copy": question.replace("？", "。"),
+    }.get(invalid, variant)
+    provider.complete_structured = AsyncMock(return_value=RetryQuestion(question_text=llm_question))
+    if invalid == "timeout":
+        provider.complete_structured.side_effect = TimeoutError
+    text = await _generate_retry_question(turn, session, provider=provider)
+    provider.complete_structured.assert_awaited_once()
+    if invalid:
+        assert question in text and text != question
+    else:
+        assert text == variant

@@ -1,6 +1,9 @@
+import asyncio
+import json
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 from sqlalchemy import select, update
 
@@ -14,6 +17,8 @@ from app.models import (
     ResumeAiSuggestion,
     ResumeRevision,
 )
+from app.providers.llm import OpenAICompatibleProvider
+from app.services.resume_ai import review
 
 RESUMES = "/api/v1/resumes"
 LINE = "为订单系统实现 Redis 缓存。"
@@ -219,6 +224,93 @@ async def test_model_outage_creates_no_copy_or_suggestion(
         assert "private provider failure" not in response.text
     else:
         _error(response, 502, 50201)
+    await _unchanged(db_session, resume)
+
+
+@pytest.fixture
+async def review_upstream(monkeypatch):
+    send = AsyncMock()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as http:
+        llm = OpenAICompatibleProvider(
+            base_url="https://example.invalid", api_key="", default_model="fast", http_client=http
+        )
+        monkeypatch.setitem(app.dependency_overrides, resume_ai.get_resume_ai_llm, lambda: llm)
+        yield send
+
+
+def _review_response(suggestion=None):
+    text = "private provider failure"
+    if suggestion:
+        draft = {
+            "section_path": PATH,
+            "original_text": LINE,
+            "suggested_text": suggestion,
+            "evidence_quote": LINE,
+            "suggestion_type": "rewrite",
+            "reason": "润色",
+        }
+        text = json.dumps({"suggestions": [draft]})
+    return httpx.Response(200, json={"choices": [{"message": {"content": text}}]})
+
+
+@pytest.mark.parametrize("invalid_first, expected", [(0, 2), (1, 3), (2, 2)])
+async def test_review_format_and_fact_repairs_do_not_multiply(
+    client, db_session, resume, review_upstream, invalid_first, expected
+):
+    review_upstream.side_effect = [
+        *[_review_response() for _ in range(invalid_first)],
+        _review_response("优化缓存，提升 45%。"),
+        *[_review_response() for _ in range(3)],
+    ]
+    response = await client.post(f"{RESUMES}/{resume['id']}/ai-review", json={})
+    _error(response, 502, 50201)
+    assert review_upstream.await_count == expected
+    await _unchanged(db_session, resume)
+
+
+async def test_third_review_attempt_can_still_repair_an_unverified_claim(
+    client, resume, review_upstream
+):
+    clean = "使用 Redis 为订单系统实现缓存。"
+    review_upstream.side_effect = [
+        _review_response(),
+        _review_response("优化缓存，提升 45%。"),
+        _review_response(clean),
+    ]
+    response = await client.post(f"{RESUMES}/{resume['id']}/ai-review", json={})
+    assert response.status_code == 200
+    [item] = response.json()["data"]["suggestions"]
+    assert item["suggested_text"] == clean
+    assert review_upstream.await_count == 3
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_review_correction_shares_initial_deadline_and_respects_cancellation(
+    client, db_session, resume, monkeypatch, review_upstream, cancel
+):
+    # Expire the original scope on demand so the test doesn't depend on clock resolution.
+    deadline = asyncio.timeout(60)
+    monkeypatch.setattr(review, "timeout", lambda seconds: deadline)
+
+    async def serve(request):
+        if review_upstream.await_count == 1:
+            return _review_response("优化缓存，提升 45%。")
+        if cancel:
+            asyncio.current_task().cancel()
+        else:
+            deadline.reschedule(0)
+        await asyncio.Event().wait()
+
+    review_upstream.side_effect = serve
+    async with asyncio.timeout(5):
+        task = asyncio.create_task(client.post(f"{RESUMES}/{resume['id']}/ai-review", json={}))
+        if cancel:
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            _error(await task, 502, 50201)
+            assert deadline.expired()
+    assert review_upstream.await_count == 2
     await _unchanged(db_session, resume)
 
 

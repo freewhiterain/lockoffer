@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from asyncio import timeout
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
@@ -16,6 +17,9 @@ from app.services.resume_ai.guards import (
     sanitize_fabricated_metrics,
 )
 from app.services.resume_export import has_edit_marker
+
+# Share the provider's default 90-second window across the entire review.
+REVIEW_TIMEOUT_SECONDS = 90.0
 
 
 @dataclass(frozen=True)
@@ -228,44 +232,37 @@ async def generate_resume_review(
                 "content": (f"只重写这一条经历，section_path={requested_path}。"),
             }
         )
-    output = await model_provider.complete_structured(
-        messages,
-        response_model=ResumeAiReviewOutput,
-        model=settings.llm_model_fast,
-        temperature=0.1,
-    )
-    accepted, retry = _validate_candidates(
-        output,
-        content=content,
-        source_texts=source_texts,
-        fallback=False,
-        requested_path=requested_path,
-    )
-    if retry:
-        correction = {
-            "role": "user",
-            "content": (
-                "上次输出含有编辑提示或未经证实的数字，请重新输出完整 JSON。"
-                "suggested_text 仅保留可核实的正文，补充建议只写入 reason，不留占位符。"
-                "请确保 evidence_quote 逐字来自目标原句或参考资料。"
-                "每个数字必须出现在当前原句或该条建议引用的资料原文中。"
-            ),
-        }
-        output = await model_provider.complete_structured(
-            [*messages, correction],
-            response_model=ResumeAiReviewOutput,
-            model=settings.llm_model_fast,
-            temperature=0.0,
-        )
-        accepted, _ = _validate_candidates(
-            output,
-            content=content,
-            source_texts=source_texts,
-            fallback=True,
-            requested_path=requested_path,
-        )
-    if mode == "one_issue":
-        accepted = accepted[:1]
-    elif mode == "rewrite_bullet":
+    # Only the first draft can retry a malformed response. A correction for
+    # unverified facts is one final request, so a review uses at most three calls.
+    async with timeout(REVIEW_TIMEOUT_SECONDS):
+        for correcting in (False, True):
+            output = await model_provider.complete_structured(
+                messages,
+                response_model=ResumeAiReviewOutput,
+                model=settings.llm_model_fast,
+                temperature=0.0 if correcting else 0.1,
+                max_retries=0 if correcting else 1,
+            )
+            accepted, retry = _validate_candidates(
+                output,
+                content=content,
+                source_texts=source_texts,
+                fallback=correcting,
+                requested_path=requested_path,
+            )
+            if not retry:
+                break
+            messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        "上次输出含有编辑提示或未经证实的数字，请重新输出完整 JSON。"
+                        "suggested_text 仅保留可核实的正文，补充建议只写入 reason，不留占位符。"
+                        "请确保 evidence_quote 逐字来自目标原句或参考资料。"
+                        "每个数字必须出现在当前原句或该条建议引用的资料原文中。"
+                    ),
+                }
+            )
+    if mode in {"one_issue", "rewrite_bullet"}:
         accepted = accepted[:1]
     return output, accepted

@@ -769,9 +769,80 @@ const audioReport = {
   },
 };
 describe("面试报告", () => {
+  it("面后记录有修改时拦截跳转和刷新，恢复原笔记和考点后解除提醒", async () => {
+    const user = userEvent.setup();
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    vi.stubGlobal("fetch", async () => ok({
+      ...audioReport,
+      post_checklist: { asked_topics: ["db.index", "db.plan", "unclassified"], notes: "原笔记" },
+    }));
+    render(<InterviewReport />);
+    const notes = await screen.findByRole("textbox", { name: "面试补充记录" });
+    const save = screen.getByRole("button", { name: "保存面后记录" });
+    const canReload = () => window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    expect(canLeavePage()).toBe(true);
+    await user.type(notes, "补充");
+    expect(canLeavePage()).toBe(false);
+    expect(canReload()).toBe(false);
+    expect(notes).toHaveValue("原笔记补充");
+    await user.keyboard("{Backspace}{Backspace}");
+    expect(canLeavePage()).toBe(true);
+    expect(canReload()).toBe(true);
+    const index = screen.getByRole("checkbox", { name: "索引" });
+    await user.click(index);
+    expect(canLeavePage()).toBe(false);
+    await user.click(screen.getByRole("link", { name: "返回录音复盘" }));
+    expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining("面后记录"));
+    expect(index).not.toBeChecked();
+    expect(save).toBeEnabled();
+    await user.click(index);
+    expect(canLeavePage()).toBe(true);
+    expect(save).toBeDisabled();
+    expect(screen.getByText("已保存")).toBeVisible();
+    expect(confirm).toHaveBeenCalledTimes(3);
+  });
+  it("保存中不重复提交，失败保留草稿和离开提醒，重试成功后按新记录判断", async () => {
+    const user = userEvent.setup();
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    const save = vi.fn().mockReturnValueOnce(pending).mockResolvedValueOnce(ok({}));
+    vi.stubGlobal("confirm", () => false);
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) =>
+      url.endsWith("/post-checklist") ? save(JSON.parse(String(init?.body))) : ok(audioReport),
+    );
+    render(<InterviewReport />);
+    const notes = await screen.findByRole("textbox", { name: "面试补充记录" });
+    const plan = screen.getByRole("checkbox", { name: "执行计划" });
+    await user.clear(notes);
+    await user.type(notes, "查看执行计划 ");
+    await user.click(plan);
+    await user.dblClick(screen.getByRole("button", { name: "保存面后记录" }));
+    expect(save).toHaveBeenCalledOnce();
+    expect(notes).toBeDisabled();
+    expect(plan).toBeDisabled();
+    expect(canLeavePage()).toBe(false);
+    finish(Response.json({ message: "面后记录保存失败" }, { status: 503 }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("面后记录保存失败");
+    expect(notes).toHaveValue("查看执行计划 ");
+    expect(plan).toBeChecked();
+    expect(canLeavePage()).toBe(false);
+    await user.click(screen.getByRole("button", { name: "保存面后记录" }));
+    expect(await screen.findByText("已保存")).toBeVisible();
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenLastCalledWith({
+      asked_topics: ["db.index", "db.plan"], notes: "查看执行计划",
+    });
+    expect(canLeavePage()).toBe(true);
+    await user.click(plan);
+    expect(canLeavePage()).toBe(false);
+    await user.click(plan);
+    expect(canLeavePage()).toBe(true);
+  });
   it("只提交词表内的考点，支持手动补充未识别的问题", async () => {
     const user = userEvent.setup();
     const save = vi.fn();
+    vi.stubGlobal("confirm", () => false);
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
       if (url.endsWith("/post-checklist")) {
         save(JSON.parse(String(init?.body)));
@@ -790,9 +861,20 @@ describe("面试报告", () => {
     render(<InterviewReport />);
     const select = await screen.findByRole("combobox", { name: /补充考点/ });
     expect(screen.queryByRole("checkbox", { name: "未知" })).toBeNull();
+    expect(canLeavePage()).toBe(true);
+    const notes = screen.getByRole("textbox", { name: "面试补充记录" });
+    await user.type(notes, "仅记录追问");
+    expect(screen.getByText("保存面后记录")).toBeDisabled();
+    expect(canLeavePage()).toBe(false);
+    await user.clear(notes);
+    expect(canLeavePage()).toBe(true);
+    expect(screen.queryByText("已保存")).toBeNull();
     await user.selectOptions(select, "spring.ioc");
+    expect(canLeavePage()).toBe(false);
     await user.click(screen.getByText("保存面后记录"));
     await waitFor(() => expect(save).toHaveBeenCalledWith({asked_topics:["spring.ioc"], notes:""}));
+    expect(await screen.findByText("已保存")).toBeVisible();
+    expect(canLeavePage()).toBe(true);
   });
   it.each([true, false])("跳过和估分不作为正式低分，全部跳过为 %s", async (allSkipped) => {
     const user = userEvent.setup();

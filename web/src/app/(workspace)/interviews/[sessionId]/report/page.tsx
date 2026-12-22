@@ -16,6 +16,7 @@ import { Loading, Notice } from "@/components/kit";
 import ReportCharts, { type Breakdown } from "@/components/interviews/ReportCharts";
 import { post, useData, useTask } from "@/components/interviews/shared";
 import s from "@/components/interviews/practice.module.css";
+import { useLeaveGuard } from "@/components/shell/useLeaveGuard";
 import { formatShortDate, INTERVIEW_TYPE_LABELS, topicLabel } from "@/lib/format";
 import type { InterviewReportPayload } from "@/lib/types";
 
@@ -61,14 +62,24 @@ function Checklist({ data }: { data: Payload }) {
   const available = data.checklist_topics;
   const valid = (key: string) =>
     key !== "unclassified" && (!available || Object.hasOwn(available, key));
-  const [topics, setTopics] = useState(() => (initial?.asked_topics ?? []).filter(valid));
-  const [notes, setNotes] = useState(initial?.notes ?? "");
-  const [saved, setSaved] = useState(Boolean(initial));
-  const { busy, error, run } = useTask();
+  const [baseline, setBaseline] = useState(() => ({
+    topics: new Set((initial?.asked_topics ?? []).filter(valid)),
+    notes: initial?.notes?.trim() ?? "",
+    saved: Boolean(initial),
+  }));
+  const [topics, setTopics] = useState(() => [...baseline.topics]);
+  const [notes, setNotes] = useState(baseline.notes);
+  const { busy, error, clearError, run } = useTask();
+  const dirty =
+    notes.trim() !== baseline.notes ||
+    topics.length !== baseline.topics.size ||
+    topics.some((key) => !baseline.topics.has(key));
+  const canSave = dirty && topics.length > 0 && !busy;
+  useLeaveGuard(dirty, "面后记录尚未保存，确定离开复盘报告？");
   const labels = new Map(
     data.report.turns.filter((turn) => valid(turn.topic_key)).map((t) => [t.topic_key, t.topic_label]),
   );
-  for (const key of [...(initial?.asked_topics ?? []), ...topics]) {
+  for (const key of [...baseline.topics, ...topics]) {
     if (valid(key) && !labels.has(key)) labels.set(key, available?.[key] ?? topicLabel(key));
   }
   const options = Object.entries(available ?? {}).filter(([key]) => valid(key) && !labels.has(key));
@@ -78,19 +89,20 @@ function Checklist({ data }: { data: Payload }) {
       className="panel stack"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!topics.length) return;
+        if (!canSave) return;
         void run(async () => {
+          const trimmed = notes.trim();
           await post("/interviews/sessions/" + data.session.id + "/post-checklist", {
             asked_topics: topics,
-            notes: notes.trim(),
+            notes: trimmed,
           });
-          setSaved(true);
+          setBaseline({ topics: new Set(topics), notes: trimmed, saved: true });
         });
       }}
     >
       <div className="between">
         <h2>面后考点确认</h2>
-        {saved && (
+        {baseline.saved && !dirty && (
           <span className="badge" role="status">
             <Check size={14} />
             已保存
@@ -108,7 +120,7 @@ function Checklist({ data }: { data: Payload }) {
                 checked={topics.includes(key)}
                 onChange={(e) => {
                   setTopics(e.target.checked ? [...topics, key] : topics.filter((k) => k !== key));
-                  setSaved(false);
+                  clearError();
                 }}
               />
               {label}
@@ -123,7 +135,7 @@ function Checklist({ data }: { data: Payload }) {
               onChange={(event) => {
                 if (!event.target.value) return;
                 setTopics([...topics, event.target.value]);
-                setSaved(false);
+                clearError();
               }}
             >
               <option value="">从其他考点中选择</option>
@@ -143,7 +155,7 @@ function Checklist({ data }: { data: Payload }) {
           value={notes}
           onChange={(e) => {
             setNotes(e.target.value);
-            setSaved(false);
+            clearError();
           }}
           placeholder="还被追问了什么？有哪些细节下次想讲得更好？"
         />
@@ -153,7 +165,7 @@ function Checklist({ data }: { data: Payload }) {
         <small className="muted">
           {topics.length ? notes.length + " / 2000" : "至少勾选一个考点"}
         </small>
-        <button className="button" disabled={!topics.length || saved || busy}>
+        <button className="button" disabled={!canSave}>
           {busy ? "保存中…" : "保存面后记录"}
         </button>
       </div>

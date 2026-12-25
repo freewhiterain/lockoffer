@@ -1,14 +1,106 @@
-# LockOffer
+# LockOffer · AI 求职工作台
 
-AI-powered career copilot with deterministic long-term memory, Diff-based resume studio, voice mock interviews, real interview audio debriefs, and 48-hour pre-interview sprint packs.
+**把一次面试里没讲清楚的问题，变成下一次练习的起点。** LockOffer 将岗位要求、投递时的简历版本、面试日程和答题记录放在一起。你可以对着目标岗位练一轮，再看自己说过什么、漏了什么、哪道题值得重答。
+
+[界面预览](#界面预览) · [准备一场面试](#准备一场面试) · [长期记忆](#长期记忆) · [本地体验](#本地体验) · [源码导读](#源码导读) · [English guide](#core-capabilities)
+
+## 界面预览
+
+| 工作台 · 从下一场面试和今日练习开始 | 投递看板 · 追踪岗位、简历版本和面试时间 |
+| --- | --- |
+| ![演示工作台列出距离面试的时间、今日练习和不同考点的掌握状态](docs/screenshots/dashboard.png) | ![演示投递看板中的岗位卡片按筛选、笔试和一面等阶段排列](docs/screenshots/board.png) |
+| **模拟面试 · 实时听写与文字作答** | **面试冲刺 · 按剩余时间分配任务** |
+| ![技术一面中正在口述缓存重建方案，右侧显示六道题的进度](docs/screenshots/interview.png) | ![后端岗位的冲刺包列出回顾重点、反问、简历数字和逐题提纲](docs/screenshots/sprint.png) |
+
+截图使用演示数据。实时听写和朗读需要额外配置，文字练习可以独立使用。
+
+## 准备一场面试
+
+假设你明天要参加后端一面。岗位要求有高并发经验，你的简历写着“优化了缓存”，但上一轮没有解释清楚并发请求如何处理。
+
+1. **先找出值得追问的那句话。** 保存职位描述（JD），对照简历里的项目经历查看匹配依据和缺口。逐条审阅 AI 修改建议，确认哪些数字有出处，再选择模板导出 PDF。投递卡片可以关联当时使用的简历版本。
+2. **围绕目标岗位练一轮。** 技术面试从岗位要求、简历项目、历史薄弱点、基础知识和行为问题中分配题目。离面试越近，练习越侧重目标岗位。可以用文字回答，也可以开启语音。
+3. **回看原话，再答一次。** 在报告里对照问题、追问、自己的回答和改进建议。对同一道题重答，比较两次回答里补上了哪些细节。已有真实面试录音时，也可以上传有权使用的录音，转写后按问答复盘。
+4. **留出最后几分钟。** 打开 48 小时冲刺包，复习重点题、核对简历中的数字、准备反问。距离面试只剩 20 分钟时，[时间分配器](api/app/services/interview_engine/sprint_time.py)安排 10 分钟回顾和 5 分钟反问，最后 5 分钟留给入场。
+
+### 同一道题，第二次可以补什么
+
+> **模拟题**　同一个热门缓存键失效时，如何避免大量请求同时回源？
+>
+> **初答**　“我会加一把互斥锁。”
+>
+> **追问示例**　“拿不到锁的请求怎么办？拿到锁后还需要检查缓存吗？”
+>
+> **二刷思路**　说明谁来重建、其他请求最多等待多久、何时返回旧值。再说清如何观察回源量和请求延迟，判断改动是否有效。
+
+这是一个练习示例。实际追问随题目和回答变化。还可以在求职助手输入 `/找题 后端工程师`，从题库、可访问的资料和个人候选题中找题。[联网找题](#role-specific-interview-question-search)需要单独启用，搜索结果不会直接计入能力评估。
+
+## 长期记忆
+
+**简历里提到过 Redis，和在面试中解释清楚 Redis，是两种证据。** LockOffer 会保留证据来源，并单独判断作答记录是否足以支持某个考点的能力结论。
+
+| 从哪一步看 | 系统如何处理 | 代码 |
+| --- | --- | --- |
+| 原话从哪里来 | 保留来源，核对摘录能否在原文中找到，把同义说法归到统一考点。 | [原话核验](api/app/services/memory_engine/quotes.py) · [考点词表](api/app/services/memory_engine/taxonomy.py) |
+| 一次作答说明什么 | 根据题目难度、得分、来源可靠性和时间间隔更新掌握度估计。旧证据的影响随时间衰减。 | [贝叶斯更新](api/app/services/memory_engine/inferencer.py) |
+| 什么时候显示结论 | 检查最近 180 天的直接作答证据。证据权重不足时保持“待评估”。即使同一天反复答错，也不能单凭当天的记录判为“待补强”。 | [证据门槛与复习间隔](api/app/services/memory_engine/gate.py) |
+| 哪些结果用于下次练习 | 临时估分不写入长期记忆。符合条件的练习进入后续复习安排，来源变化后可按保留的证据重算。 | [面试证据](api/app/services/interview_engine/mock_evidence.py) · [重算](api/app/services/memory_engine/recompute.py) |
+
+想看一条规则如何被验证，可以从 [记忆推断测试](api/tests/test_memory_inference.py)、[面试题目分配测试](api/tests/test_interview_blueprint.py) 或 [冲刺时间测试](api/tests/test_sprint_time.py) 开始。
+
+## 本地体验
+
+准备 Git 和 Docker Compose v2。首次安装在新目录执行以下命令。已有部署请先阅读[升级说明](#running-and-upgrading-with-docker-compose)，保留现有凭据。
+
+```sh
+git clone https://github.com/freewhiterain/lockoffer.git
+cd lockoffer
+```
+
+1. 将 [`.env.example`](.env.example) 复制为 `.env`。为 `SECRET_KEY`、`INTERNAL_RENDER_TOKEN` 和 `POSTGRES_PASSWORD` 分别生成一个独立的随机值，每个值含 64 个十六进制字符。可在本机执行三次 `python -c "import secrets; print(secrets.token_hex(32))"`。
+2. 先用模拟服务熟悉操作。将 `.env` 中的对应项改成下面的值，限制浏览器入口仅供本机访问。
+
+```dotenv
+HTTP_PORT=127.0.0.1:8080
+PUBLIC_ORIGIN=http://127.0.0.1:8080
+LLM_PROVIDER=mock
+SPEECH_PROVIDER=mock
+DEMO_MODE=false
+SEED_DEMO_DATA=false
+```
+
+保存配置后，在仓库根目录启动服务。
+
+```sh
+docker compose config --quiet
+docker compose up --build -d
+docker compose ps
+```
+
+服务就绪后打开 [本机工作台](http://127.0.0.1:8080)，注册账号，添加一个职位，创建一份简历，再进入模拟面试。可以通过 [健康检查](http://127.0.0.1:8080/api/v1/health) 检查 API。结束体验时，在仓库根目录运行 `docker compose down`，保留数据卷。
+
+- 要**查看演示数据**，请在独立、可丢弃的本机数据库上将 `DEMO_MODE` 和 `SEED_DEMO_DATA` 都设为 `true`。重启时可能重置共享演示账号的数据。
+- **接入真实模型或语音**前，请确认哪些简历、回答和录音可以发送给服务商。模型、上传录音的转写和[实时语音](#optional-real-time-interview-audio)各有配置，启用后可能产生费用。
+
+## 源码导读
+
+| 想了解的功能 | 从这里读 |
+| --- | --- |
+| 六套中文模板、简历修改审阅与 PDF 导出 | [模板定义](web/src/components/resumes/templates.ts) · [修改校验](api/app/services/resume_ai/guards.py) · [简历导出](api/app/services/resume_export.py) |
+| 岗位匹配、投递进度、日程与 Offer 对比 | [岗位匹配](api/app/services/resume_ai/jd_match.py) · [看板](api/app/services/application_board.py) · [工作台页面](web/src/app/(workspace)) |
+| 面试选题、追问和二刷 | [面试蓝图](api/app/services/interview_engine/blueprint.py) · [追问策略](api/app/services/interview_engine/turn_policy.py) · [二刷对照](api/app/services/interview_engine/retry_evaluation.py) |
+| 资料库检索与回答引用 | [分块](api/app/services/rag/chunker.py) · [关键词与向量排名融合](api/app/services/rag/retriever.py) · [引用定位](api/app/services/rag/citations.py) |
+| 想检查评分是否稳定 | [离线样例](api/benchmarks/interview) · [评分评测](#interview-grading-benchmark) · [后端检查](#backend-checks) |
 
 ## Core Capabilities
 
-- **Deterministic Long-Term Career Memory**: 5-layer evidence-grounded memory architecture with controlled topic taxonomy, verbatim quote verification, Bayesian mastery estimation, forgetting decay, and evidence gates.
-- **Resume Studio & Smart One-Page PDF**: Unified JSON Schema editor with 6 handcrafted Chinese templates, inline AI Diff review (anti-hallucination), JD gap matching, and pixel-perfect Playwright PDF export.
-- **Adaptive Mock Interviews & Audio Debriefs**: 5-quota deterministic interview blueprint, days-until-interview strategy, immersive voice room, initial-vs-retry answer comparison, and multi-dimensional ECharts review reports.
-- **JD Inbox, Kanban Board & Schedule Conflict Detection**: Structured JD parsing, drag-and-drop application pipeline, conflict-aware interview calendar, and automated 48-hour sprint packs.
-- **Library RAG & Memory-Aware Chat**: PostgreSQL + `pgvector` hybrid RRF retrieval with clickable source citations.
+LockOffer is a self-hosted workspace for job applications and interview practice. Link a role to the resume you sent, rehearse questions tied to that role, then compare a second answer with your first. The review queue uses scored evidence and time decay to decide what needs another look.
+
+- **Applications and resumes.** Track deadlines, compare offers, review suggested edits against the job description and export one of six Chinese resume templates as a PDF.
+- **Interview practice.** Combine role requirements, resume projects and previous answers in a mock interview. Review recordings, revisit a weak answer and use a 48-hour sprint pack before the next interview.
+- **Memory and retrieval.** Inspect the source behind a topic assessment. Search your library using keyword and vector rankings with links back to the relevant passages.
+
+[Docker setup](#running-and-upgrading-with-docker-compose) · [Grading benchmark](#interview-grading-benchmark) · [Voice setup](#optional-real-time-interview-audio) · [Question search](#role-specific-interview-question-search) · [Tech stack](#tech-stack)
 
 ## Running and upgrading with Docker Compose
 
@@ -36,8 +128,9 @@ account data on restart. Set both flags to `false` on production systems.
 Disabling demo mode also blocks the shared account's password login and existing
 sessions while disabled.
 
-With the demo running locally and mock providers enabled, run
-`python scripts/smoke_test.py --base-url http://localhost` from the repository
+For an isolated local demo, set `HTTP_PORT=127.0.0.1:8080` and
+`PUBLIC_ORIGIN=http://127.0.0.1:8080`. With mock providers enabled, run
+`python scripts/smoke_test.py --base-url http://127.0.0.1:8080` from the repository
 root, adjusting the port as needed. It creates records and exports a PDF.
 Repeating the test checks the cached job response.
 
@@ -77,6 +170,9 @@ uv run --locked python -m scripts.interview_bench --live --mode voice --suite re
 uv run --locked python -m scripts.interview_bench --replay ../../output/voice/report.json --strict --out ../../output/review
 uv run --locked python -m scripts.interview_bench.regression ../../output/reserve --strict
 ```
+
+<details>
+<summary>How to read the reports, compare runs and interpret exit codes</summary>
 
 Choose a new output directory each time. Open `report.html` to inspect
 flagged cases, actual follow-ups, candidate quotes, timings and usage.
@@ -146,6 +242,8 @@ strict mode. Otherwise the command returns 0.
   flag with `--strict`. Invalid inputs or configuration give 2. HTTP 401, 402,
   403 and 429 stop further calls and preserve completed results.
 
+</details>
+
 ## Optional real-time interview audio
 
 Live dictation and question playback are off by default. To enable them for
@@ -170,6 +268,9 @@ and `web/.next/static` into the standalone directory at `public` and
 For a rolling update, deploy the API before the web client. Older API workers
 reject `prepare_dictation` on playback requests and `prepare_read_aloud`
 on session creation or dictation finish frames.
+
+<details>
+<summary>Audio streaming, connection reuse, latency and billing</summary>
 
 - **Dictation** streams up to three minutes of mono audio to
   `qwen-audio-3.1-asr-flash-streaming`. Interim captions stay separate from
@@ -239,6 +340,8 @@ account per minute and 16 simultaneous tasks across accounts. These limits
 apply per worker and do not cap total spending. At INFO level, the adapter
 logs task IDs, timings, audio duration, status and available usage counts.
 Missing usage is unknown. Use provider billing records for actual charges.
+
+</details>
 
 ## Adaptive practice and report quality
 
@@ -329,6 +432,9 @@ The private record retains account ownership for revocation and deduplication. R
 
 ### Operator review
 
+<details>
+<summary>Moderation commands, review criteria and a sample decision</summary>
+
 Run these commands from `api/` against the intended database. In Compose, prefix each command with `docker compose exec api` from the project root and use a file path inside the container. There is no public moderation API.
 
 ```sh
@@ -363,12 +469,14 @@ Copy the fingerprint from the pending output. Verify the source independently, w
 
 Pending votes are computed live. After a decision, the aggregate snapshot and any independently written question remain even if someone withdraws a contribution. Reviewed practice questions never feed the scoring engine.
 
+</details>
+
 ## Tech Stack
 
-- **Frontend**: Next.js 15 (App Router), React 19, TypeScript, Tailwind CSS 4, shadcn/ui, Framer Motion, React Flow, ECharts
-- **Backend**: Python 3.11+, FastAPI, SQLAlchemy 2.0 Async, Alembic, Pydantic v2, Playwright
+- **Frontend**: [Next.js 16](web/package.json) (App Router), React 19, TypeScript, Tailwind CSS 4, dnd-kit, React Markdown
+- **Backend**: [Python 3.11+](api/pyproject.toml), FastAPI, SQLAlchemy 2.0 Async, Alembic, Pydantic v2, Playwright
 - **Database**: PostgreSQL 16 + `pgvector`
-- **Deployment**: Docker Compose + Nginx
+- **Deployment**: [Docker Compose](docker-compose.yml) + [Nginx](nginx/default.conf)
 
 ## License
 

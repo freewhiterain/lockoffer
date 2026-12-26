@@ -2,7 +2,7 @@
 
 **把一次面试里没讲清楚的问题，变成下一次练习的起点。** LockOffer 将岗位要求、投递时的简历版本、面试日程和答题记录放在一起。你可以对着目标岗位练一轮，再看自己说过什么、漏了什么、哪道题值得重答。
 
-[界面预览](#界面预览) · [准备一场面试](#准备一场面试) · [长期记忆](#长期记忆) · [本地体验](#本地体验) · [源码导读](#源码导读) · [English guide](#core-capabilities)
+[界面预览](#界面预览) · [准备一场面试](#准备一场面试) · [系统架构](#系统架构) · [长期记忆](#长期记忆) · [本地体验](#本地体验) · [源码导读](#源码导读) · [English guide](#core-capabilities)
 
 ## 界面预览
 
@@ -34,6 +34,17 @@
 > **二刷思路**　说明谁来重建、其他请求最多等待多久、何时返回旧值。再说清如何观察回源量和请求延迟，判断改动是否有效。
 
 这是一个练习示例。实际追问随题目和回答变化。还可以在求职助手输入 `/找题 后端工程师`，从题库、可访问的资料和个人候选题中找题。[联网找题](#role-specific-interview-question-search)需要单独启用，搜索结果不会直接计入能力评估。
+
+## 系统架构
+
+[Nginx](nginx/default.conf) 将页面请求交给 Next.js，将 `/api/v1/` 请求交给 FastAPI。图中的虚线表示历史薄弱点如何影响[下一轮选题](api/app/services/interview_engine/blueprint.py)。
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/architecture/lockoffer-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="docs/architecture/lockoffer-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/architecture/lockoffer-dark.png">
+  <img src="docs/architecture/lockoffer-light.png" alt="LockOffer 系统架构。Nginx 分发页面和 API 请求，FastAPI 处理简历、投递与面试。长期记忆引擎核验作答证据，更新考点状态，为后续选题、复习、冲刺和求职助手提供依据。">
+</picture>
 
 ## 长期记忆
 

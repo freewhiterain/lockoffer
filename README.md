@@ -46,6 +46,10 @@
   <img src="docs/architecture/lockoffer-light.png" alt="LockOffer 系统架构。Nginx 分发页面和 API 请求，FastAPI 处理简历、投递与面试。长期记忆引擎核验作答证据，更新考点状态，为后续选题、复习、冲刺和求职助手提供依据。">
 </picture>
 
+### 分层架构详图
+
+![LockOffer 分层架构。Next.js 与 FastAPI 支持简历、投递、面试和复盘，记忆引擎根据作答证据安排复习。下方列出文件存储、PostgreSQL、pgvector 及外部服务。](docs/architecture/lockoffer-layers.png)
+
 ## 长期记忆
 
 **简历里提到过 Redis，和在面试中解释清楚 Redis，是两种证据。** LockOffer 会保留证据来源，并单独判断作答记录是否足以支持某个考点的能力结论。

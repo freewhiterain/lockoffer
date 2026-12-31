@@ -5,6 +5,7 @@ import { Check, Cloud, Pencil, Plus, Radio, Server, Trash2 } from "lucide-react"
 import { Dialog, Loading, Notice } from "@/components/kit";
 import { save, useAction, useResource, ConfirmRemoval } from "@/components/career/workflow";
 import s from "./settings.module.css";
+import TrialPanel from "./TrialPanel";
 
 type Model = {
   id: string;
@@ -275,6 +276,7 @@ export default function Models() {
           添加自定义模型
         </button>
       </header>
+      <TrialPanel />
       {endpoint.pending && !catalog && <Loading />}
       {endpoint.error && <Notice retry={endpoint.reload}>{endpoint.error}</Notice>}
       {task.error && <Notice>{task.error}</Notice>}

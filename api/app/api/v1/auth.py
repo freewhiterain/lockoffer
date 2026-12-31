@@ -15,7 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import abuse, trial_transport
+from app import abuse, trial_api, trial_transport
 from app.core.config import Settings, get_settings, model_scope
 from app.core.database import get_db_session
 from app.core.responses import APIError, success_response
@@ -360,3 +360,6 @@ async def logout(request: Request, user: CurrentUser, db: Database) -> dict[str,
     _store_auth_metadata(user, version + 1, {})
     await db.commit()
     return _success(request, {"logged_out": True})
+
+
+router.include_router(trial_api.routes(get_current_user))

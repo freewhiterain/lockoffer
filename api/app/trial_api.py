@@ -8,7 +8,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from app import abuse, budget, trial_transport
+from app import abuse, budget, trial_transport, trial_voice
 from app.core.config import get_settings
 
 WEEK = 7 * 86400
@@ -107,6 +107,7 @@ def balance(user):
             data["balance"] = {
                 "expires": row["expires"],
                 "total": row["credit"],
+                "voice_seconds": budget.voice_left(db, row["id"]) if trial_voice.rate() else 0,
                 "remaining": max(0, row["credit"] - totals["spent"]),
                 "left": max(0, row["tasks"] - totals["used"]),
                 "tasks": row["tasks"],

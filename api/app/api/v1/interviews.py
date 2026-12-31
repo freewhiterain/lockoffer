@@ -19,6 +19,7 @@ from fastapi import (
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
+from app import trial_voice
 from app.api.v1.auth import CurrentUser, Database, _auth_metadata
 from app.api.v1.interview_media import playback_preparation
 from app.core.responses import APIError, success_response
@@ -279,6 +280,21 @@ async def get_interview_session_report(
             ),
         },
     )
+
+
+@router.post("/sessions/{session_id}/trial-transcribe")
+async def trial_transcribe(
+    request: Request, session_id: UUID, user: CurrentUser, db: Database
+) -> dict[str, Any]:
+    if request.headers.get("content-type") != "application/octet-stream":
+        raise APIError(415, 40001, "需要单声道 PCM 音频")
+    samples = bytearray()
+    async for chunk in request.stream():
+        if len(samples) + len(chunk) > trial_voice.BYTES_PER_SECOND * trial_voice.MAX_SECONDS:
+            raise APIError(413, 41301, "录音长度不能超过 120 秒")
+        samples.extend(chunk)
+    result = await trial_voice.transcribe(db, user.id, session_id, bytes(samples))
+    return _success(request, result)
 
 
 @router.post("/sessions/{session_id}/post-checklist")

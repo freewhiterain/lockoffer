@@ -170,7 +170,20 @@ def alert(db, now):
             LOGGER.warning("Trial budget reached %s%% including reservations", threshold)
 
 
-def reserve(trial: Trial, maximum: int) -> str:
+def voice_left(db, ticket):
+    # This site-specific extension also works when WayPoint initialized the shared file.
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS speech_usage("
+        "charge TEXT PRIMARY KEY,ticket TEXT,seconds INTEGER)"
+    )
+    db.execute("CREATE INDEX IF NOT EXISTS by_invitation ON speech_usage(ticket)")
+    spent = db.execute(
+        "SELECT COALESCE(SUM(seconds),0) FROM speech_usage WHERE ticket=?", (ticket,)
+    ).fetchone()[0]
+    return max(0, 1800 - spent)
+
+
+def reserve(trial: Trial, maximum: int, *, seconds: int = 0) -> str:
     if type(maximum) is not int or not 0 < maximum <= PER_TASK:
         raise Unavailable("单次调用超过预算")
     with transaction() as (db, now):
@@ -185,6 +198,12 @@ def reserve(trial: Trial, maximum: int) -> str:
             "INSERT INTO charges VALUES(?,?,?,?,?,?,?,?,'held')",
             (charge, trial.ticket, trial.site, trial.uid, trial.task, maximum, maximum, now),
         )
+        if seconds:
+            if type(seconds) is not int or not 0 < seconds <= min(
+                120, voice_left(db, trial.ticket)
+            ):
+                raise Unavailable("剩余语音时长不足")
+            db.execute("INSERT INTO speech_usage VALUES(?,?,?)", (charge, trial.ticket, seconds))
         alert(db, now)
         return charge
 

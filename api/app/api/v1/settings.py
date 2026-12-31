@@ -7,8 +7,10 @@ from urllib.parse import urlparse
 from uuid import uuid4
 
 from fastapi import APIRouter, Request, status
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app import trial_voice
 from app.api.v1.auth import CurrentUser, Database
 from app.core.config import get_settings
 from app.core.responses import APIError, success_response
@@ -500,7 +502,10 @@ async def ping_ai_provider(
 
 @router.get("/speech")
 async def get_speech_settings(request: Request, user: CurrentUser) -> dict[str, Any]:
-    return success_response(_speech_config_public(user), request_id=request.state.request_id)
+    config = _speech_config_public(user)
+    if trial_voice.rate():
+        config["trial_seconds"] = await run_in_threadpool(trial_voice.remaining,user.id)
+    return success_response(config,request_id=request.state.request_id)
 
 
 @router.put("/speech")

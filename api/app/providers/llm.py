@@ -426,7 +426,7 @@ def create_llm_provider(
     *,
     http_client: httpx.AsyncClient | None = None,
 ) -> LLMProvider:
-    settings = settings or get_settings()
+    settings = settings.for_actor() if settings is not None else get_settings()
     if settings.llm_provider == "mock":
         return MockLLMProvider()
     api_key = settings.llm_api_key.get_secret_value()
@@ -504,7 +504,7 @@ def resolve_user_llm(
     profile_id: str | None = None,
 ) -> ResolvedLLM:
     """Resolve a user's selected profile without changing the legacy factory behavior."""
-    settings = settings or get_settings()
+    settings = settings.for_actor() if settings is not None else get_settings()
     preferences = user.preferences if user and isinstance(user.preferences, dict) else {}
     config = preferences.get("_llm_config", {})
     config = config if isinstance(config, dict) else {}

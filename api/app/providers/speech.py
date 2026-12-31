@@ -216,7 +216,7 @@ def resolve_user_speech_config(user, settings: Settings | None = None) -> dict:
 
 
 def create_user_asr_provider(user, settings: Settings | None = None) -> FileTranscriber:
-    settings = settings or get_settings()
+    settings = settings.for_actor() if settings is not None else get_settings()
     config = resolve_user_speech_config(user, settings)
     provider = config["asr_provider"]
     if provider == "openai_compatible":
@@ -512,7 +512,7 @@ class DashScopeFileSpeechProvider:
 
 
 def create_speech_provider(settings: Settings | None = None) -> FileTranscriber:
-    settings = settings or get_settings()
+    settings = settings.for_actor() if settings is not None else get_settings()
     if settings.speech_provider == "mock":
         return MockSpeechProvider()
     return DashScopeFileSpeechProvider(

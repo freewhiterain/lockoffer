@@ -158,7 +158,7 @@ def create_embedding_provider(
     provider: Literal["mock", "openai_compatible"] | None = None,
     http_client: httpx.AsyncClient | None = None,
 ) -> EmbeddingProvider:
-    settings = settings or get_settings()
+    settings = settings.for_actor() if settings is not None else get_settings()
     api_key = settings.embedding_api_key.get_secret_value()
     selected = provider or ("openai_compatible" if api_key else "mock")
     if selected == "mock":

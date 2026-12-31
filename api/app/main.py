@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp
 
+from app import abuse
 from app.api.v1.router import api_v1_router
 from app.core.config import get_settings
 from app.core.http_metrics import HttpMetricsMiddleware
@@ -38,12 +39,20 @@ class ObservedAPI(FastAPI):
 
 app = ObservedAPI(title="LockOffer API", version="0.1.0", lifespan=lifespan)
 app.include_router(api_v1_router, prefix="/api/v1")
+app.include_router(abuse.router)
+app.add_middleware(abuse.Ingress)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "X-Request-ID",
+        "X-Human-Token",
+        "X-Email-Code",
+    ],
     expose_headers=["Content-Disposition", "X-Resume-Pages", "X-Request-ID", "Server-Timing"],
 )
 

@@ -8,12 +8,14 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import abuse
 from app.core.config import Settings, get_settings, model_scope
 from app.core.database import get_db_session
 from app.core.responses import APIError, success_response
@@ -225,6 +227,7 @@ Database = Annotated[AsyncSession, Depends(get_db_session)]
 
 @router.post("/register", status_code=201)
 async def register(body: RegisterBody, request: Request, db: Database) -> dict[str, Any]:
+    await run_in_threadpool(abuse.signup, request, body.email)
     if body.email == _DEMO_EMAIL:
         raise APIError(409, 40901, "该邮箱为演示账号保留")
     existing = await db.scalar(select(User).where(func.lower(User.email) == body.email))
@@ -250,9 +253,11 @@ async def register(body: RegisterBody, request: Request, db: Database) -> dict[s
 
 @router.post("/login")
 async def login(body: LoginBody, request: Request, db: Database) -> dict[str, Any]:
+    await abuse.login(request, body.email)
     user = await db.scalar(select(User).where(func.lower(User.email) == body.email))
     if user is None or not verify_password(user.password_hash, body.password):
         raise APIError(401, 40101, "邮箱或密码错误")
+    await run_in_threadpool(abuse.success, request)
     version, sessions = _auth_metadata(user)
     tokens = _issue_token_pair(
         user, settings=get_settings(), session_version=version, sessions=sessions

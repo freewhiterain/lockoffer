@@ -1,3 +1,4 @@
+import { verify } from "./verification";
 import { clearAuthSession, loadAuthSession, saveAuthSession, type AuthSession } from "./auth";
 
 export class ApiError extends Error {
@@ -70,6 +71,12 @@ async function send(path: string, options: RequestOptions): Promise<Response> {
     return fetch(url, { ...init, headers: new Headers(headers) });
   };
   let response = await attempt(accessToken ?? session?.access_token);
+  if (response.status === 428 && ["/auth/register", "/auth/login"].includes(path)) {
+    const email = path === "/auth/register" ? JSON.parse(String(init.body)).email : undefined;
+    const extra = await verify(apiBaseUrl(), email);
+    for (const [key, value] of Object.entries(extra)) headers.set(key, value);
+    response = await attempt(accessToken ?? session?.access_token);
+  }
   if (
     response.status === 401 &&
     session &&

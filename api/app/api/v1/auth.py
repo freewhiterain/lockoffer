@@ -15,7 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import abuse
+from app import abuse, trial_transport
 from app.core.config import Settings, get_settings, model_scope
 from app.core.database import get_db_session
 from app.core.responses import APIError, success_response
@@ -215,10 +215,15 @@ async def get_current_user(
 
 
 async def authenticated_actor(
+    request: Request,
     user: Annotated[User, Depends(get_current_user)],
 ) -> AsyncIterator[User]:
+    task = None
+    if "/interviews/sessions/" in request.url.path and request.method == "POST":
+        task = request.path_params.get("session_id")
     with model_scope(user.id):
-        yield user
+        async with trial_transport.scope(user.id, task):
+            yield user
 
 
 CurrentUser = Annotated[User, Depends(authenticated_actor)]

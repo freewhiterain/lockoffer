@@ -9,6 +9,8 @@ from uuid import UUID
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app import trial_transport
+
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -30,11 +32,12 @@ class Settings(BaseSettings):
             return self
         if self.model_owner_id is not None and _actor.get() == self.model_owner_id:
             return self
+        trial = trial_transport.sponsored(_actor.get())
         return self.model_copy(
             update={
-                "llm_provider": "mock",
+                "llm_provider": "openai_compatible" if trial else "mock",
                 "speech_provider": "mock",
-                "llm_api_key": SecretStr(""),
+                "llm_api_key": SecretStr(trial_transport.MARKER if trial else ""),
                 "embedding_api_key": SecretStr(""),
                 "dashscope_api_key": SecretStr(""),
                 "qwen_realtime_user_ids": frozenset(),

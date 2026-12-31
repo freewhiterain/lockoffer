@@ -109,3 +109,45 @@ async def test_failure_or_redirect_holds_full_reservation(account):
         response = await api.post("chat/completions", json={"model": "demo"})
         assert response.status_code == 502
     assert charges() == [(43000, "unknown")] * 2
+
+
+@pytest.mark.asyncio
+async def test_provider_factory_obeys_account_and_task(account, monkeypatch):
+    def endpoint(request):
+        assert request.headers["authorization"] == "Bearer fake-upstream"
+        return httpx.Response(
+            200,
+            json={
+                "id": "trial",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "demo",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "ok"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15},
+            },
+        )
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kwargs: httpx.MockTransport(endpoint))
+
+    from app.core.config import Settings, model_scope
+    from app.providers.llm import MockLLMProvider, create_llm_provider
+
+    settings = Settings(
+        _env_file=None,
+        model_owner_id=uuid4(),
+        llm_model_fast="demo",
+        llm_base_url="https://test.invalid/v1",
+    )
+    with model_scope(account):
+        async with meter.scope(account, str(uuid4())):
+            assert settings.for_actor().speech_provider == "mock"
+            provider = create_llm_provider(settings)
+            assert await provider.complete([{"role": "user", "content": "test"}]) == "ok"
+        assert isinstance(create_llm_provider(settings), MockLLMProvider)
+    assert charges() == [(21, "final")]

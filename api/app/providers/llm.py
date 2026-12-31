@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from app import trial_transport
 from app.core.capacity import Capacity
 from app.core.config import Settings, get_settings
 from app.models import User
@@ -261,7 +262,9 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
         http_client: httpx.AsyncClient | None = None,
         timeout: float = 90.0,
         reasoning_effort: str | None = None,
+        sponsored: bool = False,
     ) -> None:
+        self._sponsored = sponsored
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key
         self._default_model = default_model
@@ -286,6 +289,12 @@ class OpenAICompatibleProvider(_StructuredOutputMixin):
 
     @asynccontextmanager
     async def _client(self) -> AsyncIterator[httpx.AsyncClient]:
+        if self._sponsored:
+            async with httpx.AsyncClient(
+                transport=trial_transport.TrialTransport(), timeout=self._timeout, trust_env=False
+            ) as client:
+                yield client
+            return
         if self._http_client is not None:
             yield self._http_client
             return
@@ -436,6 +445,7 @@ def create_llm_provider(
         base_url=settings.llm_base_url,
         api_key=api_key,
         default_model=settings.llm_model_fast,
+        sponsored=api_key == trial_transport.MARKER,
         http_client=http_client,
     )
 

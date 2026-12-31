@@ -1,3 +1,6 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -19,6 +22,26 @@ class Settings(BaseSettings):
 
     app_env: Literal["development", "test", "production"] = "development"
     demo_mode: bool = False
+    model_owner_id: UUID | None = Field(default=None, exclude=True, repr=False)
+
+    def for_actor(self) -> "Settings":
+        # Never mutate the process-wide settings or put the model key in a token.
+        if self.model_owner_id is None and self.app_env != "production":
+            return self
+        if self.model_owner_id is not None and _actor.get() == self.model_owner_id:
+            return self
+        return self.model_copy(
+            update={
+                "llm_provider": "mock",
+                "speech_provider": "mock",
+                "llm_api_key": SecretStr(""),
+                "embedding_api_key": SecretStr(""),
+                "dashscope_api_key": SecretStr(""),
+                "qwen_realtime_user_ids": frozenset(),
+                "question_search_url": "",
+            }
+        )
+
     secret_key: SecretStr = SecretStr("development-only-secret-do-not-use-in-production-123456")
     internal_render_token: SecretStr = SecretStr("development-render-token-change-before-deploy")
     database_url: str = "postgresql+asyncpg://lockoffer:lockoffer_pass@localhost:5432/lockoffer"
@@ -74,6 +97,22 @@ class Settings(BaseSettings):
         return self
 
 
+_actor: ContextVar[UUID | None] = ContextVar("verified_user", default=None)
+
+
+@contextmanager
+def model_scope(user_id: UUID) -> Iterator[None]:
+    token = _actor.set(user_id)
+    try:
+        yield
+    finally:
+        _actor.reset(token)
+
+
 @lru_cache(maxsize=1)
-def get_settings() -> Settings:
+def _server_settings() -> Settings:
     return Settings()
+
+
+def get_settings() -> Settings:
+    return _server_settings().for_actor()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
@@ -13,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import Settings, get_settings
+from app.core.config import Settings, get_settings, model_scope
 from app.core.database import get_db_session
 from app.core.responses import APIError, success_response
 from app.core.security import (
@@ -211,7 +212,14 @@ async def get_current_user(
     return user
 
 
-CurrentUser = Annotated[User, Depends(get_current_user)]
+async def authenticated_actor(
+    user: Annotated[User, Depends(get_current_user)],
+) -> AsyncIterator[User]:
+    with model_scope(user.id):
+        yield user
+
+
+CurrentUser = Annotated[User, Depends(authenticated_actor)]
 Database = Annotated[AsyncSession, Depends(get_db_session)]
 
 

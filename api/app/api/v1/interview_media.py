@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.types import Message, Receive, Scope, Send
 
 from app.api.v1.auth import CurrentUser, Database, get_current_user
-from app.core.config import get_settings
+from app.core.config import get_settings, model_scope
 from app.core.responses import APIError
 from app.models import User
 from app.providers.qwen_stream import Dictation, QwenStream, SpeechStreamError
@@ -112,10 +112,11 @@ async def _authorize(
     credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=start.access_token)
     user = await get_current_user(credentials, db)
     uid = user.id
-    prepare = playback_preparation(user)
-    await current_prompt(
-        db, user, session_id, turn_id, start.expected_followup_index, "qwen_dictation"
-    )
+    with model_scope(uid):
+        prepare = playback_preparation(user)
+        await current_prompt(
+            db, user, session_id, turn_id, start.expected_followup_index, "qwen_dictation"
+        )
     return uid, (session_id, turn_id, start.expected_followup_index), prepare
 
 
@@ -195,7 +196,7 @@ class LiveDraft:
 async def _dictate(socket: WebSocket, db: Database, session_id: UUID, turn_id: UUID) -> None:
     try:
         uid, target, prepare = await _authorize(socket, db, session_id, turn_id)
-        with slots.acquire(uid, "qwen_dictation"):
+        with model_scope(uid), slots.acquire(uid, "qwen_dictation"):
             draft = LiveDraft(socket, target, prepare)
             async with asyncio.timeout(215):
                 await _until_one_finishes(draft.listen(), draft.publish(uid))

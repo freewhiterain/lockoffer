@@ -50,6 +50,7 @@ export default function VoiceAnswer({
   const speech = speechState ?? localSpeech;
   const [error, setError] = useState("");
   const [phase, setPhase] = useState<"idle" | "listening" | "opening" | "transcribing">("idle");
+  const [trial, setTrial] = useState(false);
   const [preview, setPreview] = useState("");
   const [level, setLevel] = useState(0);
   const [seconds, setSeconds] = useState(0);
@@ -61,7 +62,8 @@ export default function VoiceAnswer({
   );
   const capture = useRef<{ finish?: () => void; release: () => void } | null>(null);
   const recording = phase === "listening";
-  const openingLabel = speech.data?.qwen_dictation ? "准备听写…" : "请求权限…";
+  const useTrial = trial && !!speech.data?.trial_seconds;
+  const openingLabel = !useTrial && speech.data?.qwen_dictation ? "准备听写…" : "请求权限…";
 
   useEffect(() => () => capture.current?.release(), []);
   useEffect(() => {
@@ -97,6 +99,7 @@ export default function VoiceAnswer({
     try {
       result = await captureVoice(speech.data, target, {
         signal,
+        useTrial,
         autoVad,
         prepareReadAloud: autoRead && autoSubmit,
         onListening: (finish) => {
@@ -111,12 +114,20 @@ export default function VoiceAnswer({
     } catch (error) {
       if (!signal.aborted) {
         releaseRecording();
+        if (useTrial) {
+          setTrial(false);
+          speech.reload();
+        }
         setError(message(error));
       }
       return;
     }
     if (signal.aborted) return;
     releaseRecording();
+    if (useTrial) {
+      setTrial(false);
+      speech.reload();
+    }
     const text = result?.text?.trim();
     if (!text) {
       setError(result?.warning || "没有识别到语音，可以重试或直接输入。");
@@ -192,8 +203,15 @@ export default function VoiceAnswer({
             )}
           </button>
         </div>
-        <small>{speechLabel(speech.data)}</small>
+        <small>{useTrial ? "体验转写 · 每次最多 120 秒" : speechLabel(speech.data)}</small>
       </div>
+      {!!speech.data?.trial_seconds && (
+        <label className="row">
+          <input type="checkbox" checked={trial} disabled={active || busy}
+            onChange={event => setTrial(event.target.checked)} />
+          使用体验额度，将本次录音发送至阿里云转写（剩余 {speech.data.trial_seconds} 秒）
+        </label>
+      )}
       {preview && (
         <p className="muted" style={{ overflowWrap: "anywhere" }}>
           实时字幕 · {preview}

@@ -535,6 +535,7 @@ export interface ModelSettingsResponse {
 }
 
 export interface SpeechSettings {
+  trial_seconds?: number;
   qwen_available?: boolean;
   qwen_dictation?: boolean;
   qwen_read_aloud?: boolean;

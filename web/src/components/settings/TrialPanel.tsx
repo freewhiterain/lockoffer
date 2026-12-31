@@ -6,7 +6,7 @@ import { trialCall, money } from "./trialClient";
 import TrialAdmin from "./TrialAdmin";
 import styles from "./TrialPanel.module.css";
 
-type Balance = { remaining: number; total: number; today: number; left: number; tasks: number; expires: number };
+type Balance = { voice_seconds?: number; remaining: number; total: number; today: number; left: number; tasks: number; expires: number };
 type Access = { owner: boolean; enabled: boolean; balance: Balance | null };
 
 export default function TrialPanel() {
@@ -53,6 +53,7 @@ export default function TrialPanel() {
             <div className={styles.row}><span>剩余额度</span><strong>{money(b.remaining)}</strong></div>
             <progress aria-label="剩余额度" value={b.remaining} max={b.total} />
             <p>今天可用 {money(b.today)} · 还可新开 {b.left} / {b.tasks} 个任务</p>
+            {!!b.voice_seconds && <p>面试转写剩余 {b.voice_seconds} 秒，与文字共用金额上限。</p>}
             <p>有效期至 {new Date(b.expires*1000).toLocaleString("zh-CN")}，余额含预留扣减。</p>
           </> : data.enabled && !data.owner && (
             <form className={styles.row} onSubmit={e=>{e.preventDefault();void refresh(true);}}>
